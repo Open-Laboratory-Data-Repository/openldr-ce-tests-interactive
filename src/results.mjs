@@ -1,6 +1,6 @@
 // The kit's results rules (openldr_ce docs/testing/cli-run/results.mjs at cc5160760), ported.
 // A results row is "| ID | baseline | score | Via | Note |".
-import { cells, unescapeCell } from './table.mjs';
+import { cells, unescapeCell, line } from './table.mjs';
 
 const ROW = /^\|\s*([A-Z][0-9]+)\s*\|/;
 const KINDS = ['PASS', 'FAIL', 'BUG', 'BLOCKED', 'GIVEN'];
@@ -89,3 +89,79 @@ export const secretPatterns = [
   /\b(sk|pk|ghp|gho|xox[bpa])[-_][A-Za-z0-9_-]{10,}/, // prefixed keys and tokens
   /\b(password|passwd|secret|token|api[ _-]?key|client secret)\b\s*(is|was|:|=)\s*\S*[0-9!@#$%^&*][^\s|]*/i,
 ];
+
+export function secretLines(text) {
+  return text.split('\n').flatMap((l, i) => {
+    const hit = secretPatterns.some((re) => {
+      const m = l.match(re);
+      // A git commit ID (7 to 40 hex) is not a secret.
+      return m && !/^[0-9a-f]{7,40}$/.test(m[0]);
+    });
+    return hit ? [i + 1] : [];
+  });
+}
+
+const WHERE = ['Model (exact ID)', 'Started (date, time)', 'Releases', 'Install kind and settings',
+  'Preflight', 'Last row done', 'Stopped at (if stopped)', 'Total score', 'PASS / FAIL / BUG / BLOCKED counts'];
+const STOPPED = 'Stopped at (if stopped)';
+
+// A new results file: the "Where a run is" block, then one table per section with every score empty.
+// The baseline cell stays empty during the run: its notes say how each row was solved.
+export function buildResults(checklist) {
+  const out = ['# Checklist run through the CLI', '', '## Where a run is', '', '| | Value |', '|---|---|',
+    ...WHERE.map((k) => `| ${k} | |`), ''];
+  for (const s of checklist.sections) {
+    out.push(`## ${s.letter}. ${s.title}`, '', '| ID | Dec 4 Claude | CLI run | Via | Note |',
+      '|----|--------------|---------|-----|------|');
+    for (const id of s.ids) out.push(`| ${id} | | | | |`);
+    out.push('');
+  }
+  return out.join('\n');
+}
+
+// The checklist's one line that points at the earlier goal audit, which names how rows were solved.
+const AUDIT_POINTER = /^They come from the goal audit\b.*goal-audit-[0-9-]+\.md/;
+
+// Drops the baseline columns from every table whose header has them, and the pointer to the earlier goal
+// audit. The columns are learned from each table's header line only, then applied to all its lines, so a
+// data cell that reads "Claude" changes nothing.
+export function stripChecklist(md, columns = ['Claude', 'Codex']) {
+  let drop = null;
+  return md.split('\n').filter((text) => !AUDIT_POINTER.test(text)).map((text) => {
+    if (!text.startsWith('|')) { drop = null; return text; }
+    const c = cells(text);
+    if (drop === null) drop = c.map((x, i) => (columns.includes(x) ? i : -1)).filter((i) => i >= 0);
+    if (drop.length === 0) return text;
+    return line(c.filter((_, i) => !drop.includes(i)));
+  }).join('\n');
+}
+
+// Rows whose line is there with an empty score. A row whose line is broken or gone is a problem, not a gap.
+export function unscoredIds(md, ids) {
+  const scores = readScores(md);
+  return ids.filter((id) => scores.has(id) && scoreKind(scores.get(id).score) === 'empty');
+}
+
+// The first root row scored FAIL or BUG, or null.
+export function rootStop(md, rootIds) {
+  const scores = readScores(md);
+  return rootIds.find((id) => ['fail', 'bug'].includes(scoreKind(scores.get(id)?.score ?? ''))) ?? null;
+}
+
+// Read from the "Where a run is" block only, so a row note cannot fake it.
+export function stoppedAt(md) {
+  return whereRunIs(md)[STOPPED] ?? '';
+}
+
+// Fills the Stopped at line of the "Where a run is" block and changes nothing else.
+export function setStoppedAt(md, text) {
+  const lines = md.split('\n');
+  const start = lines.findIndex((l) => l.trim() === '## Where a run is');
+  if (start < 0) throw new Error('the results file has no Where a run is block');
+  const value = String(text).replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|').trim();
+  for (let i = start + 1; i < lines.length && !lines[i].startsWith('## '); i += 1) {
+    const c = lines[i].startsWith('|') ? cells(lines[i]) : [];
+    if (c[0] === STOPPED) { lines[i] = line([STOPPED, value]); return lines.join('\n'); }
+  }
+  throw new Error('the results file has no Stopped at line');
+}

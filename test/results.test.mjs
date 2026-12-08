@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scoreKind, readScores, problems, whereRunIs, secretPatterns } from '../src/results.mjs';
+import { readFileSync } from 'node:fs';
+import {
+  scoreKind, readScores, problems, whereRunIs, secretPatterns,
+  buildResults, stripChecklist, unscoredIds, rootStop, stoppedAt, setStoppedAt, secretLines,
+} from '../src/results.mjs';
+import { parseChecklist } from '../src/checklist.mjs';
+
+const real = readFileSync(new URL('../checklists/openldr-ce/checklist.md', import.meta.url), 'utf8');
 
 // Ported from openldr_ce docs/testing/cli-run/results.test.mjs at cc5160760.
 const head = '| ID | Dec 4 Claude | CLI run | Via | Note |\n|----|----|----|----|----|\n';
@@ -74,4 +81,126 @@ test('whereRunIs reads only its own block', () => {
   const md = '| Stopped at (if stopped) | fake |\n\n## Where a run is\n\n| Model (exact ID) | m |\n\n## A. X\n\n| Stopped at (if stopped) | also fake |\n';
   assert.deepEqual(whereRunIs(md), { 'Model (exact ID)': 'm' });
   assert.deepEqual(whereRunIs('| Model (exact ID) | m |\n'), {});
+});
+
+// Task 1 (stage 2a): the rest of the kit's results rules, ported with their tests.
+
+test('buildResults gives every row an empty score', () => {
+  const c = parseChecklist(real);
+  const md = buildResults(c);
+  const scores = readScores(md);
+  assert.equal(scores.size, 197);
+  for (const id of c.ids) assert.equal(scores.get(id).score, '');
+  assert.match(md, /Where a run is/);
+  assert.deepEqual(problems(md, c.ids), []);
+});
+
+test('buildResults writes the kit\'s layout byte for byte', () => {
+  const c = parseChecklist('## A. One\n\n| ID | Step | Pass when | Needs | Claude |\n|--|--|--|--|--|\n| A1 | x | y | | PASS |\n');
+  assert.equal(buildResults(c), [
+    '# Checklist run through the CLI', '', '## Where a run is', '', '| | Value |', '|---|---|',
+    '| Model (exact ID) | |', '| Started (date, time) | |', '| Releases | |', '| Install kind and settings | |',
+    '| Preflight | |', '| Last row done | |', '| Stopped at (if stopped) | |', '| Total score | |',
+    '| PASS / FAIL / BUG / BLOCKED counts | |', '',
+    '## A. One', '', '| ID | Dec 4 Claude | CLI run | Via | Note |', '|----|--------------|---------|-----|------|',
+    '| A1 | | | | |', '',
+  ].join('\n'));
+});
+
+test('the results file carries no baseline notes', () => {
+  assert.doesNotMatch(buildResults(parseChecklist(real)), /Add field|Laboratory\.tsx/);
+});
+
+test('stripChecklist removes the Claude and Codex columns everywhere', () => {
+  const stripped = stripChecklist(real);
+  assert.doesNotMatch(stripped, /\| Claude \||\| Codex \|/);
+  assert.doesNotMatch(stripped, /Laboratory\.tsx|Add field/);
+  assert.match(stripped, /^\| A1 \| Prepare the host .*\| Docker runs; .*\| \|$/m);
+  const c = parseChecklist(stripped);
+  assert.equal(c.ids.length, 197);
+  assert.deepEqual(c.roots, ['A1', 'A2', 'A3', 'A4', 'A5']);
+});
+
+test('stripChecklist leaves tables without baseline columns as they are', () => {
+  const part = (md) => md.slice(md.indexOf('## Scores'), md.indexOf('## Before each run'));
+  assert.equal(part(stripChecklist(real)), part(real));
+});
+
+test('stripChecklist drops the pointer to the earlier goal audit', () => {
+  const stripped = stripChecklist(real);
+  assert.doesNotMatch(stripped, /goal-audit/);
+  assert.match(stripped, /Missing features are what these rows are for/);
+});
+
+test('stripChecklist takes the baseline column names it is given', () => {
+  const md = '| ID | Step | Mine |\n|--|--|--|\n| A1 | x | old note |\n';
+  assert.equal(stripChecklist(md, ['Mine']), '| ID | Step |\n| -- | -- |\n| A1 | x |\n');
+  assert.equal(stripChecklist(md), md);
+});
+
+test('unscoredIds lists only gaps', () => {
+  const md = head + row('C5') + row('C6', 'PASS') + row('C8');
+  assert.deepEqual(unscoredIds(md, ['C5', 'C6', 'C7', 'C8']), ['C5', 'C8']);
+});
+
+test('a row with an END line but an empty score is still to do', () => {
+  assert.deepEqual(unscoredIds(head + row('A1') + row('A2', 'PASS', 'CLI', 'ok'), ['A1', 'A2']), ['A1']);
+});
+
+test('GIVEN is a known score that counts as done', () => {
+  assert.deepEqual(unscoredIds(head + row('A1', 'GIVEN', '', 'from an earlier run'), ['A1']), []);
+  assert.deepEqual(problems(head + row('A1', 'GIVEN', '', 'x'), ['A1']), []);
+});
+
+test('rootStop names a root row scored FAIL or BUG', () => {
+  const roots = ['A1', 'A2', 'A3', 'A4', 'A5'];
+  const ok = ['A1', 'A2', 'A4', 'A5'].map((id) => row(id, 'PASS')).join('');
+  assert.equal(rootStop(head + ok + row('A3', 'BUG: x'), roots), 'A3');
+  assert.equal(rootStop(head + ok + row('A3', 'PASS') + row('C1', 'FAIL: x'), roots), null);
+  assert.equal(rootStop(head + row('A1', '`FAIL: x`'), roots), 'A1');
+});
+
+test('stoppedAt reads the Stopped at line of the Where a run is block', () => {
+  const md = setStoppedAt(buildResults(parseChecklist(real)), 'preflight: v0.1.22 not published');
+  assert.equal(stoppedAt(md), 'preflight: v0.1.22 not published');
+  assert.equal(stoppedAt(buildResults(parseChecklist(real))), '');
+});
+
+test('a Stopped at line inside a section table is not the run\'s', () => {
+  const md = buildResults(parseChecklist(real)) + '\n| Stopped at (if stopped) | fake |\n';
+  assert.equal(stoppedAt(md), '');
+});
+
+test('setStoppedAt fills the Stopped at line and keeps the rest', () => {
+  const before = buildResults(parseChecklist(real));
+  const out = setStoppedAt(before, 'operator stop');
+  assert.equal(stoppedAt(out), 'operator stop');
+  assert.equal(out.split('\n').length, before.split('\n').length);
+  assert.equal(out.replace('| Stopped at (if stopped) | operator stop |', '| Stopped at (if stopped) | |'), before);
+});
+
+test('a | in the Stopped at text is escaped', () => {
+  const out = setStoppedAt(buildResults(parseChecklist(real)), 'a | b');
+  assert.match(out, /\| Stopped at \(if stopped\) \| a \\\| b \|/);
+  assert.equal(stoppedAt(out), 'a | b');
+});
+
+test('secretLines flags lines that look like a password or key', () => {
+  assert.deepEqual(secretLines(head + row('C1', 'PASS', 'MCP', 'temporary password was bP5mJZQf4UqZvkeS')), [3]);
+  assert.deepEqual(secretLines('ok\nthe password is Hunter2!pass\n'), [2]);
+  assert.deepEqual(secretLines('key sk-ant-abc_def-ghijklmnop1 used\n'), [1]);
+  assert.deepEqual(secretLines(head + row('C1', 'PASS', 'MCP', 'the temporary password was shown once')), []);
+  assert.deepEqual(secretLines('| Model (exact ID) | claude-sonnet-5-5 |\nfixtures at 68efeed28\n'), []);
+});
+
+test('a data cell named like a baseline column does not move the stripped columns', () => {
+  const md = '| ID | Step | Claude | Codex |\n|--|--|--|--|\n| A1 | Claude | PASS (old note 1) | PASS (old note 2) |\n| A2 | x | FAIL (old note 3) | PASS (old note 4) |\n';
+  const out = stripChecklist(md);
+  assert.equal(out, '| ID | Step |\n| -- | -- |\n| A1 | Claude |\n| A2 | x |\n');
+  assert.doesNotMatch(out, /old note/);
+});
+
+test('a checklist row that mentions a goal audit stays', () => {
+  const md = '| ID | Step | Claude |\n|--|--|--|\n| A1 | read goal-audit-x.md | PASS |\n\nThey come from the goal audit of 2026-12-04 (`docs/testing/goal-audit-2026-12-04.md`).\n';
+  assert.equal(stripChecklist(md), '| ID | Step |\n| -- | -- |\n| A1 | read goal-audit-x.md |\n\n');
 });

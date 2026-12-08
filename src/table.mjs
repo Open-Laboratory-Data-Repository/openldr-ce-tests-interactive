@@ -10,3 +10,8 @@ export function cells(line) {
 export function unescapeCell(text) {
   return text.replace(/\\\|/g, '|');
 }
+
+// Writes cells back as a table line, an empty cell as "| |".
+export function line(c) {
+  return `|${c.map((x) => (x === '' ? ' ' : ` ${x} `)).join('|')}|`;
+}
