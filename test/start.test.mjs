@@ -80,7 +80,7 @@ function world({ kit = null, obstacles = [], spawn } = {}) {
     return state.launchResult ?? { id: '2026-12-09-1000-claude' };
   };
   const starter = createStarter({ checklistsDir: checklists, stateDir: join(base, 'state'), kitDir: '/kit', roots, deps, removal, launch: spawn ? undefined : launch, spawn });
-  return { base, install, checklists, roots, state, starter, rdeps, releaseLaunch: () => release?.() };
+  return { base, install, checklists, roots, state, starter, rdeps, deps, releaseLaunch: () => release?.() };
 }
 
 test('the checklists are the folders with a run block, with their agents, models and rows, and no agent home', async () => {
@@ -119,7 +119,9 @@ test('the preview gives ti run its reasons: reuse of the whole list, the kit run
   takeLocks(w.roots.locks, [resourceKey({ folder: w.install })], { run: 'other', owner: { pid: 1, bootId: 'b', start: null }, alive: () => true });
   const held = await w.starter.preview({ checklist: 'mini', rows: 'C2', install: 'clean' });
   assert.equal(held.body.blockers.length, 1);
-  assert.match(held.body.blockers[0], /^Not started: the locks are held by another run\.\n {2}folder:.*install: run other$/);
+  const [head, ...lines] = held.body.blockers[0].split('\n');
+  assert.equal(head, 'Not started: the locks are held by another run.');
+  assert.deepEqual(lines.map((l) => l.replace(/folder:\S+install/, 'folder:install')).sort(), ['  folder:install: run other', '  run:other: run other']);
 });
 
 test('an install in the way: clean offers its removal, reuse cannot start', async () => {
@@ -138,10 +140,10 @@ test('remove with the preview token removes; a stale token is 409 and nothing is
   const w = world({ obstacles: ['old install folder'] });
   mkdirSync(w.install);
   const { token } = (await w.starter.preview({ checklist: 'mini', rows: null, install: 'clean' })).body.removal;
-  const stale = await w.starter.remove({ checklist: 'mini', token: 'f'.repeat(64) });
+  const stale = await w.starter.remove({ checklist: 'mini', token: 'f'.repeat(64), agent: 'claude', model: 'm1' });
   assert.equal(stale.status, 409);
   assert.deepEqual(w.state.removed, []);
-  const ok = await w.starter.remove({ checklist: 'mini', token });
+  const ok = await w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: 'm1' });
   assert.equal(ok.status, 200);
   assert.equal(ok.body.ok, true);
   assert.deepEqual(w.state.removed, [w.install]);
@@ -152,11 +154,11 @@ test('remove while the kit run is busy or a lock is held is 409 with the reason,
   mkdirSync(w.install);
   const { token } = (await w.starter.preview({ checklist: 'mini', rows: null, install: 'clean' })).body.removal;
   w.state.kit = 'kit run X is going';
-  const busy = await w.starter.remove({ checklist: 'mini', token });
+  const busy = await w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: 'm1' });
   assert.deepEqual([busy.status, busy.body.error], [409, 'Not removed: the kit run is going: kit run X is going']);
   w.state.kit = null;
   takeLocks(w.roots.locks, [resourceKey({ folder: w.install })], { run: 'other', owner: { pid: 1, bootId: 'b', start: null }, alive: () => true });
-  const held = await w.starter.remove({ checklist: 'mini', token });
+  const held = await w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: 'm1' });
   assert.equal(held.status, 409);
   assert.match(held.body.error, /^Not removed: the locks are held by another run\./);
   assert.deepEqual(w.state.removed, []);
@@ -169,7 +171,7 @@ test('two starts at once launch one run; the second is told a run is starting', 
   while (!w.state.launched.length) await new Promise((r) => setImmediate(r));
   const second = await w.starter.start({ checklist: 'mini', agent: 'claude', rows: 'C1', install: 'clean' }, 'local');
   assert.deepEqual([second.status, second.body], [409, { error: 'A run is starting.' }]);
-  const blocked = await w.starter.remove({ checklist: 'mini', token: 'x' });
+  const blocked = await w.starter.remove({ checklist: 'mini', token: 'x', agent: 'claude', model: 'm1' });
   assert.deepEqual([blocked.status, blocked.body], [409, { error: 'A run is starting.' }]);
   w.releaseLaunch();
   assert.deepEqual(await first, { status: 201, body: { id: '2026-12-09-1000-claude' } });
@@ -184,11 +186,11 @@ test('a start while an install is being removed is 409, for the whole removal', 
   const { token } = (await w.starter.preview({ checklist: 'mini', rows: null, install: 'clean' })).body.removal;
   let release;
   w.rdeps.rm = async () => { await new Promise((r) => { release = r; }); };
-  const removing = w.starter.remove({ checklist: 'mini', token });
+  const removing = w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: 'm1' });
   while (!release) await new Promise((r) => setImmediate(r));
   const s = await w.starter.start({ checklist: 'mini', agent: 'claude', rows: null, install: 'clean' }, 'local');
   assert.deepEqual([s.status, s.body], [409, { error: 'An install is being removed.' }]);
-  const again = await w.starter.remove({ checklist: 'mini', token });
+  const again = await w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: 'm1' });
   assert.deepEqual([again.status, again.body], [409, { error: 'An install is being removed.' }]);
   release();
   assert.equal((await removing).status, 200);
@@ -271,7 +273,7 @@ test('remove refuses while any lock is held, even a run lock on nothing of this 
   mkdirSync(w.install);
   const { token } = (await w.starter.preview({ checklist: 'mini', rows: null, install: 'clean' })).body.removal;
   takeLocks(w.roots.locks, [], { run: 'elsewhere', owner: { pid: 1, bootId: 'b', start: null }, alive: () => true });
-  const r = await w.starter.remove({ checklist: 'mini', token });
+  const r = await w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: 'm1' });
   assert.equal(r.status, 409);
   assert.equal(r.body.error, 'Not removed: the locks are held by another run.\n  run:elsewhere: run elsewhere');
   assert.deepEqual(w.state.removed, []);
@@ -283,7 +285,7 @@ test('while a removal runs it holds the install locks on disk: a terminal ti run
   const { token } = (await w.starter.preview({ checklist: 'mini', rows: null, install: 'clean' })).body.removal;
   let release;
   w.rdeps.rm = async () => { await new Promise((r) => { release = r; }); };
-  const removing = w.starter.remove({ checklist: 'mini', token });
+  const removing = w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: 'm1' });
   while (!release) await new Promise((r) => setImmediate(r));
   const key = resourceKey({ folder: w.install });
   const other = { pid: 2, bootId: 'b', start: null };
@@ -366,4 +368,20 @@ test('startRun keeps waiting after SIGKILL until the child has really exited', a
   assert.deepEqual(kills, ['SIGTERM', 'SIGKILL']);
   assert.ok(exitedAt > 0 && Date.now() >= exitedAt, 'answered only after the exit');
   assert.equal(r.error, `The run did not start. See ${r.log}.`);
+});
+
+// Removal is the first half of Remove and start: the agent it would start is checked before anything goes,
+// so an install is never removed for a start that is then refused.
+test('remove checks the agent and model it will start with, before removing anything', async () => {
+  const w = world({ obstacles: ['x exists'] });
+  mkdirSync(w.install, { recursive: true });
+  const { token } = (await w.starter.preview({ checklist: 'mini', rows: 'C2', install: 'clean' })).body.removal;
+  assert.equal((await w.starter.remove({ checklist: 'mini', token })).status, 400);
+  assert.equal((await w.starter.remove({ checklist: 'mini', token, agent: 'nobody', model: 'm1' })).status, 400);
+  assert.equal((await w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: '--bad' })).status, 400);
+  w.deps.probeOk = () => 'the claude probe has not passed for model m9';
+  const r = await w.starter.remove({ checklist: 'mini', token, agent: 'claude', model: 'm9' });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'Not removed: the claude probe has not passed for model m9');
+  assert.deepEqual(w.state.removed, []);
 });

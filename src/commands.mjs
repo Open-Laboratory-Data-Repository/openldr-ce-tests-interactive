@@ -108,7 +108,7 @@ function stillAlive(dir, deps, record = readRunOrNull(dir)) {
 }
 
 // The run settings with the model the run will use, so the probe fingerprint covers exactly that model.
-const withModel = (run, agent, model) => ({ ...run, agents: { ...run.agents, [agent]: { ...run.agents[agent], model } } });
+export const withModel = (run, agent, model) => ({ ...run, agents: { ...run.agents, [agent]: { ...run.agents[agent], model } } });
 
 const pids = (list) => list.map((pid) => `PID ${pid}`).join(', ');
 

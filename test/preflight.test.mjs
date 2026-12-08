@@ -117,7 +117,7 @@ test('truncated or malformed results with no Stopped at make the kit busy', () =
 });
 
 const tcp = (host, port) => ({ host, port, proto: 'tcp' });
-const reuse = (over = {}) => deps({ exists: () => true, publishedPortsUnder: async () => [tcp('0.0.0.0', 8081), tcp('::', 8081)], ...over });
+const reuse = (over = {}) => deps({ exists: () => true, dockerTarget: async () => 'unix:///run/docker.sock', publishedPortsUnder: async () => [tcp('0.0.0.0', 8081), tcp('::', 8081)], ...over });
 // A fake port probe that records which loopback hosts it was asked about.
 const probe = (busy, asked = []) => async (p, o = {}) => { asked.push([p, o.hosts ?? ['127.0.0.1', '::1']]); return busy.includes(p); };
 
@@ -147,6 +147,39 @@ test('reuse: a mapping on IPv4 only still probes IPv6, and the reverse', async (
   const asked6 = [];
   await environmentInTheWay(env, { install: 'reuse', ...reuse({ publishedPortsUnder: async () => [tcp('::1', 8081)], portTaken: probe([], asked6) }) });
   assert.deepEqual(asked6[0], [8081, ['127.0.0.1']]);
+});
+
+// The desktop app is never removed by the tool, so under clean it stands in the way until the operator removes it.
+test('clean: a manual path that exists is in the way, named once, with what to do', async () => {
+  const withApp = { ...env, absent: { ...env.absent, paths: [...env.absent.paths, '~/.local/share/openldr-desktop'] }, manual: ['~/.local/share/openldr-desktop', '~/.local/bin/openldr-standalone'] };
+  const lines = await environmentInTheWay(withApp, deps({ exists: (p) => p.endsWith('/share/openldr-desktop') || p.endsWith('/bin/openldr-standalone') }));
+  assert.deepEqual(lines, [
+    '~/.local/share/openldr-desktop is the desktop app: remove it yourself, then check again',
+    '~/.local/bin/openldr-standalone is the desktop app: remove it yourself, then check again',
+  ]);
+  assert.deepEqual(await environmentInTheWay(withApp, { install: 'reuse', ...reuse({ portTaken: probe([]) }) }), []);
+});
+
+// A mapping only says the install owns a local port when docker itself is on this computer.
+test('reuse: a remote docker connection, or one not found, exempts no port', async () => {
+  for (const dockerTarget of [async () => 'tcp://10.0.0.5:2376', async () => { throw new Error('context "x" does not exist'); }]) {
+    const listed = [];
+    const lines = await environmentInTheWay(env, { install: 'reuse', ...reuse({ dockerTarget, portTaken: probe([8081]), publishedPortsUnder: async (d) => { listed.push(d); return [tcp('0.0.0.0', 8081), tcp('::', 8081)]; } }) });
+    assert.deepEqual(lines, ['port 8081 is taken']);
+    assert.deepEqual(listed, []);
+  }
+});
+
+test('reuse: the port listing runs on the pinned local connection only', async () => {
+  const envs = [];
+  const old = process.env.DOCKER_CONTEXT;
+  process.env.DOCKER_CONTEXT = 'elsewhere';
+  try {
+    await environmentInTheWay(env, { install: 'reuse', ...reuse({ portTaken: probe([]), publishedPortsUnder: async (d, e) => { envs.push(e); return []; } }) });
+  } finally { if (old === undefined) delete process.env.DOCKER_CONTEXT; else process.env.DOCKER_CONTEXT = old; }
+  assert.equal(envs.length, 1);
+  assert.equal(envs[0].DOCKER_HOST, 'unix:///run/docker.sock');
+  assert.equal('DOCKER_CONTEXT' in envs[0], false);
 });
 
 test('reuse: with no install there is nothing to reuse', async () => {

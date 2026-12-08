@@ -104,6 +104,8 @@ const startList = [{
   ],
 }];
 startList.push({ ...startList[0], id: "smoke", name: "Smoke copy" });
+startList.push({ ...startList[0], id: "app", name: "Desktop app left" });
+const APP = "~/.local/bin/openldr-standalone is the desktop app. Remove it with the guide's Remove steps, then check again.";
 const IN_THE_WAY = "Not started: an earlier install is in the way.\n  ~/cu-test exists";
 function startPreview(b, dirty) {
   const all = ["A1", "A2", "B1", "C1", "C2"];
@@ -114,11 +116,14 @@ function startPreview(b, dirty) {
   if (b.install === "reuse" && picked === null) blockers.push("Reuse needs some rows.");
   if (picked?.includes("B")) blockers.push("Not started: the kit run is going: kit run 2026-12-09T09:00:00 is going");
   if (b.install === "clean" && dirty) blockers.push(IN_THE_WAY);
+  // Only the desktop app is left: nothing the tool may remove, so only why Clean stays blocked.
+  if (b.checklist === "app")
+    return { chosen, setup, blockers: ["Not started: an earlier install is in the way.\n  ~/.local/bin/openldr-standalone is the desktop app: remove it yourself, then check again"], removal: { items: [], blockers: [APP], token: "tok3" } };
   if (b.checklist === "smoke")
     return { chosen, setup, blockers, removal: blockers.includes(IN_THE_WAY) ? { items: [{ kind: "path", path: "/fixture/second", id: "3:4" }], blockers: [], token: "tok2" } : null };
   const removal = b.install === "clean" && dirty ? {
     items: [
-      { kind: "compose", project: "site", dir: "/home/u/cu-test/site", configFiles: ["/home/u/cu-test/site/compose.yml"], containers: ["abc site-db-1"] },
+      { kind: "compose", project: "site", dir: "/home/u/cu-test/site", configFiles: ["/home/u/cu-test/site/compose.yml"], containers: ["abc site-db-1"], volumes: ["site_db-data", "site_logs"] },
       { kind: "path", path: "~/cu-test", id: "1:2" },
     ],
     blockers: [],
@@ -538,6 +543,7 @@ try {
     await p.getByText("To start clean, these will be removed:").waitFor();
     await p.getByText("Containers and volumes of compose project site in /home/u/cu-test/site").waitFor();
     await p.getByText("~/cu-test", { exact: true }).waitFor();
+    await p.getByText("Containers and volumes of compose project site in /home/u/cu-test/site (volumes: site_db-data, site_logs)").waitFor();
     assert(await p.getByRole("button", { name: "Start run" }).isDisabled());
     if (process.env.TI_SHOTS) await p.screenshot({ path: process.env.TI_SHOTS + "/start-clean-" + width + ".png", fullPage: true });
     // Another checklist: the first one's list and token are gone at once, while its own preview is slow.
@@ -561,6 +567,13 @@ try {
     await second.getByText("/fixture/second", { exact: true }).waitFor();
     assert.equal(await second.getByText("~/cu-test", { exact: true }).count(), 0);
     await second.getByRole("button", { name: "Cancel" }).click();
+    // Only the desktop app in the way: the page says it is not removed and offers no removal.
+    await p.getByRole("combobox", { name: "Checklist" }).click();
+    await p.getByRole("option", { name: "Desktop app left" }).click();
+    await p.getByText("Not removed: " + APP).waitFor();
+    if (process.env.TI_SHOTS) await p.screenshot({ path: process.env.TI_SHOTS + "/start-app-" + width + ".png", fullPage: true });
+    assert.equal(await p.getByRole("button", { name: "Remove and start clean" }).count(), 0);
+    assert(await p.getByRole("button", { name: "Start run" }).isDisabled());
     await p.goto(base + "/?start");
     await p.getByText("To start clean, these will be removed:").waitFor();
     // Remove and start clean: the first confirm meets a changed install, the second removes and starts.
@@ -574,6 +587,7 @@ try {
     await p.getByRole("dialog").getByRole("button", { name: "Remove and start" }).click();
     await p.waitForURL(/\?run=example$/);
     assert.deepEqual(removes.map((r) => r.token), ["tok1", "tok1"]);
+    assert.deepEqual(removes.map((r) => [r.agent, r.model]), [["claude", "claude-sonnet-5-5"], ["claude", "claude-sonnet-5-5"]]);
     assert.deepEqual(starts.at(-1), { checklist: "openldr-ce", agent: "claude", model: "claude-sonnet-5-5", rows: null, install: "clean" });
     // Some rows: section C brings its setup rows; Reuse then starts just C.
     await p.goto(base + "/?start");

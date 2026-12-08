@@ -110,6 +110,27 @@ export function parsePorts(text) {
   return out;
 }
 
+// The small fixed environment every docker call of a removal runs with: one pinned connection, DOCKER_HOST,
+// and no DOCKER_CONTEXT or other variable of the server's own that could point docker somewhere else.
+export function dockerEnv(host) {
+  const env = Object.fromEntries(['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+  return { ...env, DOCKER_HOST: host };
+}
+
+// The docker connection the server's own settings point at, resolved once, in docker's own order: an explicit
+// DOCKER_CONTEXT first, then DOCKER_HOST, then the chosen context's endpoint.
+export function dockerTarget() {
+  if (!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST) return Promise.resolve(process.env.DOCKER_HOST);
+  return new Promise((done, fail) => {
+    execFile('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], { timeout: 15000 }, (err, stdout, stderr) => {
+      if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
+      const host = stdout.trim();
+      if (!host) { fail(new Error('the current context names no endpoint')); return; }
+      done(host);
+    });
+  });
+}
+
 // The loopback hosts portTaken probes, each with the published hosts that reach it.
 const LOOPBACK = { '127.0.0.1': ['0.0.0.0', '127.0.0.1'], '::1': ['::', '::1'] };
 
@@ -133,11 +154,15 @@ export function publishedPortsUnder(dir, execEnv) {
 // paths the environment names as absent must be gone. A listing that fails is an obstacle, not a pass.
 // Under reuse the install is wanted: its paths and containers are not obstacles, and a lock port that answers
 // is the install's own when one of its containers publishes it. A missing install folder is the obstacle.
-export async function environmentInTheWay(env, { install = 'clean', exists = existsSync, portTaken: taken = portTaken, containersUnder: under = containersUnder, publishedPortsUnder: published = publishedPortsUnder } = {}) {
+export async function environmentInTheWay(env, { install = 'clean', exists = existsSync, portTaken: taken = portTaken, containersUnder: under = containersUnder, publishedPortsUnder: published = publishedPortsUnder, dockerTarget: target = dockerTarget } = {}) {
   if (!env) return [];
-  if (install === 'reuse') return reuseInTheWay(env, { exists, taken, published });
+  if (install === 'reuse') return reuseInTheWay(env, { exists, taken, published, target });
   const out = [];
-  for (const p of env.absent?.paths ?? []) if (exists(expandHome(p))) out.push(`${p} exists`);
+  // A manual path (the desktop app) is never removed by the tool: it stands in the way until the operator removes it.
+  const manual = env.manual ?? [];
+  const isManual = (p) => manual.some((m) => expandHome(m) === expandHome(p));
+  for (const p of env.absent?.paths ?? []) if (!isManual(p) && exists(expandHome(p))) out.push(`${p} exists`);
+  for (const p of manual) if (exists(expandHome(p))) out.push(`${p} is the desktop app: remove it yourself, then check again`);
   for (const port of env.lock?.ports ?? []) if (await taken(port)) out.push(`port ${port} is taken`);
   for (const folder of env.absent?.containersFrom ?? []) {
     let names;
@@ -150,12 +175,18 @@ export async function environmentInTheWay(env, { install = 'clean', exists = exi
   return out;
 }
 
-async function reuseInTheWay(env, { exists, taken, published }) {
+async function reuseInTheWay(env, { exists, taken, published, target }) {
   const out = [];
   const maps = [];
+  // A mapping proves a local port is the install's own only when docker runs on this computer: a remote or
+  // unknown connection lists another machine's ports, so then every lock port is probed as it is.
+  let host = null;
+  try { host = String(await target()); } catch { host = null; }
+  const local = host?.startsWith('unix://') ? dockerEnv(host) : null;
   for (const folder of env.absent?.containersFrom ?? []) {
     if (!exists(expandHome(folder))) { out.push(`nothing to reuse: ${folder} does not exist`); continue; }
-    try { maps.push(...await published(expandHome(folder))); } catch (e) { out.push(`containers could not be listed: ${e.message}`); }
+    if (!local) continue;
+    try { maps.push(...await published(expandHome(folder), local)); } catch (e) { out.push(`containers could not be listed: ${e.message}`); }
   }
   // A loopback host is the install's own only where a running container publishes that TCP port to it.
   for (const port of env.lock?.ports ?? []) {

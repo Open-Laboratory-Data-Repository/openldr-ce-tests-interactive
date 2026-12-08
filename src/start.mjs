@@ -6,7 +6,7 @@ import { closeSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadChecklistFolder } from './checklist.mjs';
-import { lockKeys, locksText, runPlan, startBlockers } from './commands.mjs';
+import { lockKeys, locksText, runPlan, startBlockers, withModel } from './commands.mjs';
 import { freeRunLocks, takeLocks } from './locks.mjs';
 import { localStamp } from './preflight.mjs';
 import { readRun } from './run-folder.mjs';
@@ -136,16 +136,22 @@ export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, re
     return { status: 200, body: { chosen: scope ? scope.chosen : [...folder.checklist.ids], setup: scope ? scope.setup : [], blockers, removal: offer } };
   }
 
-  async function remove({ checklist, token } = {}) {
+  // agent and model: the run Remove and start goes on to; checked first, so nothing is removed for a start
+  // that would then be refused.
+  async function remove({ checklist, token, agent, model } = {}) {
     const dir = folderOf(checklist);
     if (!dir) return { status: 404, body: { error: 'no such checklist' } };
     if (typeof token !== 'string') return bad('no token');
+    if (model !== undefined && model !== null && (typeof model !== 'string' || !MODEL.test(model))) return bad('bad model');
     if (busy) return { status: 409, body: { error: busyText() } };
     busy = 'remove';
     try {
       const plan = runPlan({ checklistDir: dir, deps: loadDeps });
       if (plan.error) return { status: 409, body: { error: plan.error } };
       const run = plan.run;
+      if (typeof agent !== 'string' || !Object.hasOwn(run.agents ?? {}, agent)) return bad('not an agent of this checklist');
+      const probe = deps.probeOk(agent, withModel(run, agent, model ?? run.agents[agent].model), deps.prepareHome(agent, roots.homes));
+      if (probe) return { status: 409, body: { error: `Not removed: ${probe}` } };
       if (run.environment) {
         const kit = deps.kitBusy();
         if (kit) return { status: 409, body: { error: `Not removed: the kit run is going: ${kit}` } };

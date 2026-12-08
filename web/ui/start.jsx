@@ -47,7 +47,8 @@ export function rowsText(c, picked) {
 
 function removalLine(item) {
   return item.kind === "compose"
-    ? "Containers and volumes of compose project " + item.project + " in " + item.dir
+    ? "Containers and volumes of compose project " + item.project + " in " + item.dir +
+        (item.volumes?.length ? " (volumes: " + item.volumes.join(", ") + ")" : "")
     : item.path;
 }
 
@@ -170,7 +171,7 @@ export function StartScreen({ status = () => {} }) {
     setWorking(true);
     setMessage("");
     try {
-      const r = await post("/api/start/remove", { checklist: plan.start.checklist, token: plan.token });
+      const r = await post("/api/start/remove", { checklist: plan.start.checklist, token: plan.token, agent: plan.start.agent, model: plan.start.model });
       if (r.status === 409 && !r.body.error) {
         setMessage(CHANGED);
         previewAgain();
@@ -342,22 +343,28 @@ export function StartScreen({ status = () => {} }) {
             </>
           )}
         </section>
-        {removal && removal.items.length > 0 && (
+        {removal && (removal.items.length > 0 || removal.blockers.length > 0) && (
           <section className="panel pad removal" aria-label="Removal">
-            <p>To start clean, these will be removed:</p>
-            <ul>
-              {removal.items.map((item) => (
-                <li key={item.kind + (item.project ?? item.path)}>{removalLine(item)}</li>
-              ))}
-            </ul>
+            {removal.items.length > 0 && (
+              <>
+                <p>To start clean, these will be removed:</p>
+                <ul>
+                  {removal.items.map((item) => (
+                    <li key={item.kind + (item.project ?? item.path)}>{removalLine(item)}</li>
+                  ))}
+                </ul>
+              </>
+            )}
             {removal.blockers.map((b) => (
               <p key={b} className="warn pre">
                 {"Not removed: " + b}
               </p>
             ))}
-            <Button variant="destructive" disabled={!canRemove} onClick={openConfirm}>
-              Remove and start clean
-            </Button>
+            {removal.items.length > 0 && (
+              <Button variant="destructive" disabled={!canRemove} onClick={openConfirm}>
+                Remove and start clean
+              </Button>
+            )}
           </section>
         )}
         {(blockers.length > 0 || message || problem) && (

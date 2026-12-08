@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, readdirSync, readFileSync, statSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { resourceKey, takeLocks, reclaimLocks, listLocks, freeRunLocks, unlockLocks } from '../src/locks.mjs';
+import { resourceKey, takeLocks, reclaimLocks, listLocks, freeRunLocks, unlockLocks, locksFree } from '../src/locks.mjs';
 import { tmp } from './helpers.mjs';
 
 const ownerA = { pid: 1, bootId: 'b', start: 1 };
@@ -58,7 +58,30 @@ test('a run cannot lock a folder inside one another run holds, or the folder aro
   takeLocks(dir, ['folder:/h/cu-test'], { run: 'r1', owner: ownerA, now: t, alive: aliveOf(1) });
   assert.equal(takeLocks(dir, ['folder:/h/cu-test/site'], { run: 'r2', owner: ownerB, now: t, alive: aliveOf(1, 2) }).ok, false);
   assert.equal(takeLocks(dir, ['folder:/h'], { run: 'r2', owner: ownerB, now: t, alive: aliveOf(1, 2) }).ok, false);
-  assert.equal(takeLocks(dir, ['folder:/h/cu-test-2'], { run: 'r2', owner: ownerB, now: t, alive: aliveOf(1, 2) }).ok, true);
+});
+
+// One run at a time (operator, 2026-12-09): any lock of another run blocks a new run, its preview and a resume.
+test('one run at a time: a run with disjoint keys, or none, is refused while another run holds a lock', () => {
+  const dir = tmp();
+  takeLocks(dir, ['port:8081'], { run: 'r1', owner: ownerA, now: t, alive: aliveOf(1) });
+  for (const keys of [['folder:/h/cu-test-2'], []]) {
+    const r = takeLocks(dir, keys, { run: 'r2', owner: ownerB, now: t, alive: aliveOf(1, 2) });
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.held.map((h) => h.lock.run), ['r1', 'r1']);
+    assert.equal(locksFree(dir, keys, { alive: aliveOf(1) }).ok, false);
+  }
+  freeRunLocks(dir, 'r1', { owner: ownerA });
+  assert.equal(locksFree(dir, ['folder:/h/cu-test-2'], { alive: aliveOf() }).ok, true);
+  assert.equal(takeLocks(dir, ['folder:/h/cu-test-2'], { run: 'r2', owner: ownerB, now: t, alive: aliveOf(2) }).ok, true);
+});
+
+test('one run at a time: resume is refused while another run holds any lock', () => {
+  const dir = tmp();
+  takeLocks(dir, ['port:9000'], { run: 'r2', owner: ownerB, now: t, alive: aliveOf(2) });
+  const r = reclaimLocks(dir, 'r1', { keys: ['port:8081'], owner: ownerA, alive: aliveOf(1, 2) });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /r2/);
+  assert.deepEqual(listLocks(dir, { alive: aliveOf(2) }).map((l) => l.lock.run), ['r2', 'r2']);
 });
 
 test('a partial take leaves nothing behind', () => {
@@ -114,18 +137,18 @@ test('another run cannot reclaim them', () => {
   takeLocks(dir, ['port:8081'], { run: 'r1', owner: ownerA, now: t, alive: aliveOf(1) });
   const r = reclaimLocks(dir, 'r2', { keys: ['port:8081'], owner: ownerB, alive: aliveOf(2) });
   assert.equal(r.ok, false);
-  assert.match(r.reason, /port:8081.*held/);
+  assert.match(r.reason, /run r1 is going/);
   assert.equal(listLocks(dir, { alive: aliveOf(2) })[0].lock.run, 'r1');
 });
 
 test('freeRunLocks frees only that run\'s locks held by that owner', () => {
   const dir = tmp();
   takeLocks(dir, ['port:8081', 'port:8082'], { run: 'r1', owner: ownerA, now: t, alive: aliveOf(1) });
-  takeLocks(dir, ['port:8083'], { run: 'r2', owner: ownerB, now: t, alive: aliveOf(1, 2) });
   freeRunLocks(dir, 'r1', { owner: ownerB });
-  assert.equal(listLocks(dir, { alive: aliveOf(1, 2) }).length, 5);
+  freeRunLocks(dir, 'r2', { owner: ownerA });
+  assert.equal(listLocks(dir, { alive: aliveOf(1) }).length, 3);
   freeRunLocks(dir, 'r1', { owner: ownerA });
-  assert.deepEqual(listLocks(dir, { alive: aliveOf(2) }).map((l) => l.key).sort(), ['port:8083', 'run:r2']);
+  assert.deepEqual(listLocks(dir, { alive: aliveOf() }), []);
 });
 
 test('unlockLocks frees what the operator confirmed, and only while its owner is gone', () => {
@@ -211,16 +234,14 @@ test('every run holds a run lock, so a run with no shared resources is still gua
   assert.equal(reclaimLocks(dir, 'smoke', { keys: [], owner: ownerB, alive: aliveOf(2) }).ok, true);
 });
 
-test('reclaim takes back missing keys only when none of them is held elsewhere', () => {
+test('reclaim takes back missing keys only when no other run holds a lock', () => {
   const dir = tmp();
   takeLocks(dir, ['port:8081', 'port:8082'], { run: 'r1', owner: ownerA, now: t, alive: aliveOf(1) });
-  const p82 = listLocks(dir, { alive: aliveOf() }).filter((l) => l.key === 'port:8082');
-  unlockLocks(dir, p82, { alive: aliveOf() });
+  unlockLocks(dir, listLocks(dir, { alive: aliveOf() }), { alive: aliveOf() });
   takeLocks(dir, ['port:8082'], { run: 'r2', owner: ownerB, now: t, alive: aliveOf(2) });
   const r = reclaimLocks(dir, 'r1', { keys: ['port:8081', 'port:8082'], owner: { pid: 3, bootId: 'b', start: 3 }, alive: aliveOf(2, 3) });
   assert.equal(r.ok, false);
-  assert.match(r.reason, /port:8082.*held/);
-  assert.deepEqual(listLocks(dir, { alive: aliveOf() }).find((l) => l.key === 'port:8081').lock.owner, ownerA);
+  assert.match(r.reason, /r2/);
   freeRunLocks(dir, 'r2', { owner: ownerB });
   assert.equal(reclaimLocks(dir, 'r1', { keys: ['port:8081', 'port:8082'], owner: { pid: 3, bootId: 'b', start: 3 }, alive: aliveOf(3) }).ok, true);
   assert.deepEqual(listLocks(dir, { alive: aliveOf(3) }).filter((l) => l.lock.run === 'r1').map((l) => l.key).sort(), ['port:8081', 'port:8082', 'run:r1']);

@@ -8,7 +8,9 @@ import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, readl
 import { execFile, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { expandHome, isInside } from './paths.mjs';
-import { containersUnder, environmentInTheWay, publishedPortsUnder } from './preflight.mjs';
+import { containersUnder, environmentInTheWay, publishedPortsUnder, dockerEnv, dockerTarget } from './preflight.mjs';
+
+export { dockerTarget };
 
 // The docker ps rows: ID, name, project, working folder, config files, tab separated. A row with a project
 // is kept even without a folder, so a project with such a member can be refused; one with neither is not compose.
@@ -20,27 +22,6 @@ export function parseComposeListing(stdout) {
     out.push({ id, name, project, dir: wd, configFiles: files.split(',').map((f) => f.trim()).filter(Boolean) });
   }
   return out;
-}
-
-// The small fixed environment every docker call of a removal runs with: one pinned connection, DOCKER_HOST,
-// and no DOCKER_CONTEXT or other variable of the server's own that could point docker somewhere else.
-function dockerEnv(host) {
-  const env = Object.fromEntries(['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
-  return { ...env, DOCKER_HOST: host };
-}
-
-// The docker connection the server's own settings point at, resolved once, in docker's own order: an explicit
-// DOCKER_CONTEXT first, then DOCKER_HOST, then the chosen context's endpoint.
-export function dockerTarget() {
-  if (!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST) return Promise.resolve(process.env.DOCKER_HOST);
-  return new Promise((done, fail) => {
-    execFile('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], { timeout: 15000 }, (err, stdout, stderr) => {
-      if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
-      const host = stdout.trim();
-      if (!host) { fail(new Error('the current context names no endpoint')); return; }
-      done(host);
-    });
-  });
 }
 
 // Every container, running or not, that docker compose made, wherever its folder is: each with its ID, name,
@@ -56,6 +37,47 @@ export function composeContainers(host) {
   });
 }
 
+// The named volumes docker labels with this compose project, on the pinned connection.
+export function composeVolumes(host, project) {
+  return new Promise((done, fail) => {
+    execFile('docker', ['volume', 'ls', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.Name}}'], { timeout: 15000, env: dockerEnv(host) }, (err, stdout, stderr) => {
+      if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
+      done(stdout.split('\n').map((l) => l.trim()).filter(Boolean));
+    });
+  });
+}
+
+// The volumes these containers mount, anonymous ones included, on the pinned connection.
+export function mountedVolumes(host, ids) {
+  if (!ids.length) return Promise.resolve([]);
+  const format = '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}';
+  return new Promise((done, fail) => {
+    execFile('docker', ['inspect', '--format', format, ...ids], { timeout: 15000, env: dockerEnv(host) }, (err, stdout, stderr) => {
+      if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
+      done(stdout.split(/\s+/).filter(Boolean));
+    });
+  });
+}
+
+// The non-external named volumes the project's config declares, by the names compose resolves for them. Read only:
+// docker compose config prints the resolved config and changes nothing.
+export function declaredVolumes(host, { project, dir, configFiles }) {
+  const args = ['compose', '-p', project, ...configFiles.flatMap((f) => ['-f', f]), 'config', '--format', 'json'];
+  return new Promise((done, fail) => {
+    execFile('docker', args, { cwd: dir, timeout: 15000, env: dockerEnv(host), maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
+      let config;
+      try { config = JSON.parse(stdout); } catch { fail(new Error('docker compose config did not print JSON')); return; }
+      const out = [];
+      for (const [key, v] of Object.entries(config.volumes ?? {})) {
+        if (v?.external) continue;
+        out.push(typeof v?.name === 'string' && v.name ? v.name : `${project}_${key}`);
+      }
+      done(out);
+    });
+  });
+}
+
 function aliveNow(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
@@ -65,6 +87,9 @@ export function removalDeps(stateDir) {
     exists: existsSync,
     dockerTarget,
     listContainers: composeContainers,
+    listVolumes: composeVolumes,
+    mountedVolumes,
+    declaredVolumes,
     fileHash: (f) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return null; } },
     // The default .env compose reads from the project folder: its hash only, never its values.
     envHash: (dir) => {
@@ -166,7 +191,19 @@ async function composeItems(env, deps, blockers, host) {
     if (unread) { blockers.push(`compose project ${project}: config ${unread} could not be read, so it is not removed`); continue; }
     const envHash = deps.envHash(dir);
     if (!envHash) { blockers.push(`compose project ${project}: ${join(dir, '.env')} could not be read, so it is not removed`); continue; }
-    items.push({ kind: 'compose', project, dir, configFiles, configHashes, envHash, containers: members.map((c) => `${c.id} ${c.name}`).sort() });
+    // docker compose down -v also removes volumes: the project's labelled ones, the anonymous ones attached to its
+    // containers, and the non-external ones its config declares, by their resolved names. All of them are shown and
+    // bound into the token; when any of the three cannot be listed, the project is not removed.
+    let volumes;
+    try {
+      const ids = members.map((c) => c.id);
+      const sets = await Promise.all([deps.listVolumes(host, project), deps.mountedVolumes(host, ids), deps.declaredVolumes(host, { project, dir, configFiles })]);
+      volumes = [...new Set(sets.flat())].sort();
+    } catch (e) {
+      blockers.push(`compose project ${project}: its volumes could not be listed (${e.message}), so it is not removed`);
+      continue;
+    }
+    items.push({ kind: 'compose', project, dir, configFiles, configHashes, envHash, containers: members.map((c) => `${c.id} ${c.name}`).sort(), volumes });
   }
   return items;
 }

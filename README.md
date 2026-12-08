@@ -103,6 +103,9 @@ before it starts, all at once. Every run also holds a lock on itself. Locks live
 `~/tests-interactive/locks`. A finished, failed or stopped run frees its locks. A run paused for the
 kit run keeps them, so `ti resume` can go on with the same environment.
 
+One run at a time: while any run holds a lock, every other `ti run`, `ti resume` and start from the
+page is refused, even when the two would share no folder or port.
+
 A lock never ends by itself. If a runner dies, its locks stay held and `ti status` shows them as stale.
 `ti resume` on that run takes them back. `ti unlock --stale` frees them by hand. Both refuse while any
 process of the run is still alive: the runner, the agent, or anything the agent started.
@@ -231,17 +234,19 @@ On the page, "Runs" has a "Start a run" link. It opens the Start screen:
   records the version each install reports. It signs in as a full run's later sections do, with the
   sign-ins the install keeps. No password is asked for or stored.
 - **Clean** starts from no install, as a full run always has. When something is in the way, the page
-  lists what it would remove: the containers and volumes of the compose projects under the
-  checklist's `containersFrom` folders (`docker compose down -v`), and the paths its
-  `environment.absent` names. Nothing else is ever removed.
-- "Remove and start clean" asks you to confirm once more, then removes the list you saw, one item at
-  a time. If the list as a whole changed since you saw it, nothing is removed and the page shows the
-  new list. Each item is also checked again right before it goes: if that item changed, or something
+  lists what it would remove: the containers and named volumes of the compose projects under the
+  checklist's `containersFrom` folders (`docker compose down -v`, each volume listed by name), and the
+  paths its `environment.absent` names. Nothing else is ever removed.
+- "Remove and start clean" asks you to confirm once more. It first checks the agent and model the
+  run will use, so nothing is removed for a start that would be refused. Then it removes the list you
+  saw, one item at a time. If the list as a whole changed since you saw it, nothing is removed and the
+  page shows the new list. Each item is also checked again right before it goes: if that item changed, or something
   starts to block removal, the removal stops there. Items already removed stay removed, and the rest
   are left alone.
-- Never removed: the desktop app, or any path in `environment.manual`. It needs `sudo`, so the page
-  names it and Clean stays blocked until you remove it yourself. Removal also waits while the kit run,
-  any `ti run`, or any lock is going, and while a process works inside a listed folder.
+- Never removed: the desktop app, or any path in `environment.manual`. It needs `sudo`, so while it is
+  there the page names it and Clean stays blocked until you remove it yourself. Removal also waits
+  while the kit run, any `ti run`, or any lock is going, and while a process works inside a listed
+  folder.
 - Each removal step is written to `removals.jsonl` in `--state`, with its time and exit code. What
   still stands in the way afterwards is shown on the page. If anything is left, the run does not
   start.

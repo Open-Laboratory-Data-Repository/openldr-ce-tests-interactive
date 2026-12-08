@@ -42,6 +42,10 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
   const inodes = new Map(present.map((n, i) => [at(n), { dev: 1, ino: 100 + i }]));
   const hashes = new Map(containers.map((c) => [c.configFiles[0], `h-${c.project}`]));
   const envs = new Map();
+  // The named volumes docker labels with each compose project; a test adds one to stand for a new volume.
+  const volumes = new Map([['site', ['site_db-data']], ['central', []]]);
+  const mounted = new Map();
+  const declared = new Map();
   const deps = {
     exists,
     stat: (p) => inodes.get(p) ?? null,
@@ -49,6 +53,12 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
     dockerTarget: async () => target.host,
     // Every compose container docker knows, wherever its folder is.
     listContainers: async (host) => { calls.hosts.push(host); return containers; },
+    // The volumes of one compose project, by its label, on the same connection.
+    listVolumes: async (host, project) => { calls.hosts.push(host); return volumes.get(project) ?? []; },
+    // Volumes the project's containers mount, by container ID: anonymous ones carry no project label.
+    mountedVolumes: async (host, ids) => { calls.hosts.push(host); return ids.flatMap((id) => mounted.get(id) ?? []); },
+    // The non-external named volumes the project's config declares, by their resolved names.
+    declaredVolumes: async (host, item) => { calls.hosts.push(host); return declared.get(item.project) ?? []; },
     // A config file's content hash; a test changes one to stand for an edited compose.yml.
     fileHash: (f) => hashes.get(f) ?? null,
     // The project's .env: 'none' when there is none, null when it cannot be read.
@@ -62,7 +72,7 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
     stateDir: state,
     now: () => new Date('2026-12-08T10:00:00Z'),
   };
-  return { env, deps, at, calls, state, containers, inodes, hashes, envs, proc, target };
+  return { env, deps, at, calls, state, containers, inodes, hashes, envs, proc, target, volumes, mounted, declared };
 }
 
 test('compose projects come before paths, and a manual path is a blocker, never an item', async () => {
@@ -71,13 +81,54 @@ test('compose projects come before paths, and a manual path is a blocker, never 
   const site = join(w.at('install'), 'site');
   const central = join(w.at('install'), 'central');
   assert.deepEqual(plan.items, [
-    { kind: 'compose', project: 'site', dir: site, configFiles: [join(site, 'compose.yml')], configHashes: ['h-site'], envHash: 'none', containers: ['aaa site-db-1', 'ccc site-api-1'] },
-    { kind: 'compose', project: 'central', dir: central, configFiles: [join(central, 'compose.yml')], configHashes: ['h-central'], envHash: 'none', containers: ['bbb central-api-1'] },
+    { kind: 'compose', project: 'site', dir: site, configFiles: [join(site, 'compose.yml')], configHashes: ['h-site'], envHash: 'none', containers: ['aaa site-db-1', 'ccc site-api-1'], volumes: ['site_db-data'] },
+    { kind: 'compose', project: 'central', dir: central, configFiles: [join(central, 'compose.yml')], configHashes: ['h-central'], envHash: 'none', containers: ['bbb central-api-1'], volumes: [] },
     { kind: 'path', path: w.at('install'), id: '1:100' },
     { kind: 'path', path: w.at('data'), id: '1:101' },
   ]);
   assert.deepEqual(plan.blockers, [`${w.at('app')} is the desktop app. Remove it with the guide's Remove steps, then check again.`]);
   assert.match(plan.token, /^[0-9a-f]{64}$/);
+});
+
+// docker compose down -v removes the project's named volumes too: they are shown, listed on the pinned
+// connection, and part of the token, so a volume that appears after the preview stops the removal.
+test('a compose item lists its volumes on the pinned connection, and a new volume changes the token', async () => {
+  const w = world();
+  const plan = await removalPlan(w.env, w.deps);
+  assert.ok(w.calls.hosts.length >= 3 && w.calls.hosts.every((h) => h === 'unix:///run/docker.sock'));
+  w.volumes.set('central', ['central_shared']);
+  const r = await removeInstall(w.env, plan.token, w.deps);
+  assert.equal(r.status, 409);
+  assert.deepEqual(w.calls.run, []);
+});
+
+test('volumes that cannot be listed block the removal of that project', async () => {
+  for (const dep of ['listVolumes', 'mountedVolumes', 'declaredVolumes']) {
+    const w = world();
+    w.deps[dep] = async () => { throw new Error('permission denied'); };
+    const plan = await removalPlan(w.env, w.deps);
+    assert.deepEqual(plan.items.filter((i) => i.kind === 'compose'), [], dep);
+    assert.ok(plan.blockers.includes('compose project site: its volumes could not be listed (permission denied), so it is not removed'), dep);
+  }
+});
+
+// down -v removes the attached anonymous volumes and the declared named ones by their resolved names, label or
+// not: the list shows all of them once, and a new one of either kind stops the removal.
+test('the volumes shown are every one down -v can remove: labelled, attached anonymous, declared with a custom name', async () => {
+  const w = world();
+  w.mounted.set('aaa', ['3f9c0anon', 'site_db-data']);
+  w.declared.set('site', ['custom-reports', 'site_db-data']);
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.items.find((i) => i.project === 'site').volumes, ['3f9c0anon', 'custom-reports', 'site_db-data']);
+  const v = world();
+  const first = await removalPlan(v.env, v.deps);
+  v.mounted.set('ccc', ['7a1anon']);
+  assert.equal((await removeInstall(v.env, first.token, v.deps)).status, 409);
+  const u = world();
+  const again = await removalPlan(u.env, u.deps);
+  u.declared.set('central', ['shared-media']);
+  assert.equal((await removeInstall(u.env, again.token, u.deps)).status, 409);
+  assert.deepEqual(v.calls.run.concat(u.calls.run), []);
 });
 
 test('a process whose folder or open file is under a listed path is a blocker', async () => {
@@ -331,6 +382,7 @@ echo "ctx=$DOCKER_CONTEXT host=$DOCKER_HOST args=$*" >> ${log}
 case "$1 $2" in
   "context inspect") echo "unix:///fake/docker.sock" ;;
   "ps -a") printf 'id1\tsite-db-1\tsite\t/x/site\t/x/site/compose.yml\n' ;;
+  "volume ls") printf 'site_db-data\nsite_cache\n' ;;
 esac
 exit 0
 `);
@@ -344,16 +396,46 @@ exit 0
     const host = await d.dockerTarget();
     assert.equal(host, 'unix:///fake/docker.sock');
     assert.deepEqual((await d.listContainers(host)).map((c) => c.id), ['id1']);
+    assert.deepEqual(await d.listVolumes(host, 'site'), ['site_db-data', 'site_cache']);
     assert.equal(await d.run('docker', ['compose', '-p', 'site', 'down', '-v'], { cwd: bin, dockerHost: host }), 0);
     const lines = readFileSync(log, 'utf8').trim().split('\n');
     assert.equal(lines[0], 'ctx=fixture-context host= args=context inspect --format {{.Endpoints.docker.Host}}');
     for (const l of lines.slice(1)) assert.match(l, /^ctx= host=unix:\/\/\/fake\/docker\.sock args=/);
-    assert.equal(lines.length, 3);
+    assert.equal(lines[2], 'ctx= host=unix:///fake/docker.sock args=volume ls --filter label=com.docker.compose.project=site --format {{.Name}}');
+    assert.equal(lines.length, 4);
   } finally {
     process.env.PATH = saved.PATH;
     if (saved.DOCKER_CONTEXT === undefined) delete process.env.DOCKER_CONTEXT; else process.env.DOCKER_CONTEXT = saved.DOCKER_CONTEXT;
     if (saved.DOCKER_HOST !== undefined) process.env.DOCKER_HOST = saved.DOCKER_HOST;
   }
+});
+
+test('the real volume calls find attached anonymous and declared custom-named volumes, not external ones (fake docker program)', async () => {
+  const bin = tmp();
+  const log = join(bin, 'calls.log');
+  writeFileSync(join(bin, 'docker'), `#!/bin/sh
+echo "host=$DOCKER_HOST cwd=$(pwd) args=$*" >> ${log}
+case "$1" in
+  inspect) echo "3f9c0anon site_db-data " ;;
+  compose) echo '{"name":"site","volumes":{"db-data":{"name":"site_db-data"},"reports":{"name":"custom-reports"},"plain":{},"shared":{"name":"shared-media","external":true}}}' ;;
+esac
+exit 0
+`);
+  chmodSync(join(bin, 'docker'), 0o755);
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  try {
+    const d = removalDeps(tmp());
+    const host = 'unix:///fake/docker.sock';
+    assert.deepEqual(await d.mountedVolumes(host, ['aaa', 'ccc']), ['3f9c0anon', 'site_db-data']);
+    assert.deepEqual(await d.mountedVolumes(host, []), []);
+    assert.deepEqual(await d.declaredVolumes(host, { project: 'site', dir: bin, configFiles: ['/x/site/compose.yml'] }), ['site_db-data', 'custom-reports', 'site_plain']);
+    const lines = readFileSync(log, 'utf8').trim().split('\n');
+    assert.deepEqual(lines, [
+      `host=${host} cwd=${process.cwd()} args=inspect --format {{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}} aaa ccc`,
+      `host=${host} cwd=${bin} args=compose -p site -f /x/site/compose.yml config --format json`,
+    ]);
+  } finally { process.env.PATH = saved; }
 });
 
 test('an explicit DOCKER_CONTEXT wins over DOCKER_HOST, as docker itself decides (fake docker program)', async () => {
