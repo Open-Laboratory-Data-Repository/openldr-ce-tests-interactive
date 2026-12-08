@@ -42,4 +42,5 @@ fixed model name and `{{RUN}}/brief.md` for the brief's path in the checkout.
   `~/.config/autostart` (V7), the CLI sign-in folder `~/.config/openldr`, and the desktop app's and
   launcher's folders from the web guide `desktop-app.md` "Where the data is".
 - `environment.absent` is what a clean start must not find: `~/cu-test`, those app and launcher
-  folders, the app's autostart file, and containers whose compose folder is under `~/cu-test`.
+  folders, the app's autostart file, the X99 display's socket and lock (another X server on :99 is
+  live, not leftover), and containers whose compose folder is under `~/cu-test`.

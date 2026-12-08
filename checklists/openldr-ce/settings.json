@@ -85,7 +85,9 @@
           "~/.local/share/openldr",
           "~/.local/share/openldr-desktop",
           "~/.config/OpenLDR Desktop",
-          "~/.config/autostart/openldr-desktop.desktop"
+          "~/.config/autostart/openldr-desktop.desktop",
+          "/tmp/.X11-unix/X99",
+          "/tmp/.X99-lock"
         ],
         "containersFrom": [
           "~/cu-test"

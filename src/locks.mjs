@@ -51,12 +51,12 @@ function createExclusive(path, text) {
   closeSync(fd);
 }
 
-// Runs fn while holding the mutex, which records the owner of this ti command. Each holder removes it
-// when done. No ti command ever removes another's mutex: one left by a killed command is deleted by
-// hand, with every ti command stopped.
-function withMutex(dir, fn, { owner, alive, waitMs = 5000 }) {
+// Runs fn while holding the mutex (the file name in dir, .mutex by default), which records the owner of
+// this ti command. Each holder removes it when done. No ti command ever removes another's mutex: one left
+// by a killed command is deleted by hand, with every ti command stopped.
+export function withMutex(dir, fn, { owner, alive = defaultAlive, waitMs = 5000, name = MUTEX } = {}) {
   prepare(dir);
-  const path = join(dir, MUTEX);
+  const path = join(dir, name);
   const until = Date.now() + waitMs;
   const me = owner ?? ownerNow();
   for (;;) {
