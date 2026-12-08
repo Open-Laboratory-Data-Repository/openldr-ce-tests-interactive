@@ -27,6 +27,7 @@ import { whenStarted } from "../view.mjs";
 import { Run } from "./run";
 import { Library } from "./library";
 import { Compare } from "./compare";
+import { StartScreen } from "./start";
 function Runs({ status }) {
   const [list, setList] = useState(null),
     [error, setError] = useState(false),
@@ -72,8 +73,8 @@ function Runs({ status }) {
             <Link variant="outline" href="/?compare">
               Compare runs
             </Link>
-            <Link variant="default" href="/?checklists&start">
-              Run checklist
+            <Link variant="default" href="/?start">
+              Start a run
             </Link>
           </div>
         }
@@ -275,6 +276,8 @@ function App() {
             <Library />
           ) : id ? (
             <Run id={id} status={setStatus} />
+          ) : query.has("start") ? (
+            <StartScreen status={setStatus} />
           ) : query.has("compare") ? (
             <Compare status={setStatus} />
           ) : (

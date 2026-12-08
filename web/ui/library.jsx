@@ -140,8 +140,9 @@ function Setup({ choices, initial }) {
           </Field>
         )}
         <p className="meta">
-          Runs start from the CLI. This page cannot launch an agent or set its
-          effort.
+          A checklist kept in this browser runs from the CLI. This page cannot
+          launch an agent with it or set its effort. Checklists on the server
+          start from <a className="underline" href="/?start">Start a run</a>.
         </p>
         <Button
           className="justify-self-start"

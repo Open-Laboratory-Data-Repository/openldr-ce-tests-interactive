@@ -92,6 +92,40 @@ const partial = {
   rows: [partialRow("A1", "A", "setup", "pass"), partialRow("A2", "A", "chosen", "pass"), partialRow("B1", "B", "out", "out")],
   scores: { ...v.scores, counts: { pass: 1, fail: 0, bug: 0, blocked: 0, given: 0 }, total: 1, scored: 1, agent: 1, unattended: 1, reviewed: 1, reviewedRows: 0, blockedReviewed: [] },
 };
+// The Start screen's server: one checklist; an install in the way of Clean until it is removed.
+const startList = [{
+  id: "openldr-ce",
+  name: "OpenLDR CE",
+  agents: { claude: { model: "claude-sonnet-5-5" }, codex: { model: "gpt-6.2-sol" } },
+  sections: [
+    { letter: "A", title: "Install", rows: [{ id: "A1", step: "**root** Prepare." }, { id: "A2", step: "**root** Install." }] },
+    { letter: "B", title: "Account", rows: [{ id: "B1", step: "Sign in." }] },
+    { letter: "C", title: "Users", rows: [{ id: "C1", step: "Add a user." }, { id: "C2", step: "List users." }] },
+  ],
+}];
+startList.push({ ...startList[0], id: "smoke", name: "Smoke copy" });
+const IN_THE_WAY = "Not started: an earlier install is in the way.\n  ~/cu-test exists";
+function startPreview(b, dirty) {
+  const all = ["A1", "A2", "B1", "C1", "C2"];
+  const picked = b.rows === null ? null : b.rows.split(",").map((w) => w.trim());
+  const chosen = picked === null ? all : all.filter((id) => picked.includes(id) || picked.includes(id[0]));
+  const setup = picked === null ? [] : all.filter((id) => !chosen.includes(id) && (id[0] === "A" || (chosen.some((c) => c[0] === "C") && id === "B1")));
+  const blockers = [];
+  if (b.install === "reuse" && picked === null) blockers.push("Reuse needs some rows.");
+  if (picked?.includes("B")) blockers.push("Not started: the kit run is going: kit run 2026-12-09T09:00:00 is going");
+  if (b.install === "clean" && dirty) blockers.push(IN_THE_WAY);
+  if (b.checklist === "smoke")
+    return { chosen, setup, blockers, removal: blockers.includes(IN_THE_WAY) ? { items: [{ kind: "path", path: "/fixture/second", id: "3:4" }], blockers: [], token: "tok2" } : null };
+  const removal = b.install === "clean" && dirty ? {
+    items: [
+      { kind: "compose", project: "site", dir: "/home/u/cu-test/site", configFiles: ["/home/u/cu-test/site/compose.yml"], containers: ["abc site-db-1"] },
+      { kind: "path", path: "~/cu-test", id: "1:2" },
+    ],
+    blockers: [],
+    token: "tok1",
+  } : null;
+  return { chosen, setup, blockers, removal };
+}
 try {
   const firstRow = { ...v.rows[0] };
   for (const width of [390, 1440]) {
@@ -108,6 +142,10 @@ try {
     const compares = [];
     const verdicts = [];
     const uploads = [];
+    const starts = [];
+    const previews = [];
+    const removes = [];
+    let dirty = true;
     await p.exposeFunction("reportPolicyViolation", (v) =>
       errors.push("CSP: " + v),
     );
@@ -121,6 +159,24 @@ try {
       const req = route.request(),
         path = new URL(req.url()).pathname;
       requests.push([req.method(), path]);
+      if (path === "/api/checklists") return route.fulfill({ json: startList });
+      if (path === "/api/start/preview") {
+        previews.push(req.postDataJSON());
+        const answer = startPreview(req.postDataJSON(), dirty);
+        // The second checklist answers slowly, so a stale answer would show if the page kept it.
+        if (req.postDataJSON().checklist === "smoke") await new Promise((r) => setTimeout(r, 1500));
+        return route.fulfill({ json: answer });
+      }
+      if (path === "/api/start/remove") {
+        removes.push(req.postDataJSON());
+        if (removes.length === 1) return route.fulfill({ status: 409, json: { ok: false, status: 409, steps: [], left: [] } });
+        dirty = false;
+        return route.fulfill({ json: { ok: true, status: 200, steps: [{ what: "remove ~/cu-test", code: 0 }], left: [] } });
+      }
+      if (path === "/api/start") {
+        starts.push(req.postDataJSON());
+        return route.fulfill({ status: 201, json: { id: "example" } });
+      }
       if (path.endsWith("/review/pictures") && req.method() === "POST") {
         uploads.push(Object.fromEntries(new URL(req.url()).searchParams));
         return route.fulfill({ status: 201, json: { name: "A1-0123456789abcdef.png" } });
@@ -471,6 +527,81 @@ try {
     const panel = await p.locator(".run-setup").boundingBox();
     assert(Math.abs(panel.x * 2 + panel.width - width) < 2);
     assert.equal(await p.locator("main").getByRole("link", { name: "Runs" }).count(), 0);
+    // The Start screen: pick section C, see its setup rows, start it reusing the install.
+    await p.goto(base + "/");
+    await p.getByRole("link", { name: "Start a run" }).click();
+    await p.getByRole("heading", { name: "Start a run" }).waitFor();
+    assert(p.url().endsWith("/?start"));
+    // Whole checklist: Reuse is not offered, with its reason; Clean shows what it would remove.
+    assert(await p.getByRole("radio", { name: /Reuse/ }).isDisabled());
+    await p.getByText("Reuse needs some rows.").waitFor();
+    await p.getByText("To start clean, these will be removed:").waitFor();
+    await p.getByText("Containers and volumes of compose project site in /home/u/cu-test/site").waitFor();
+    await p.getByText("~/cu-test", { exact: true }).waitFor();
+    assert(await p.getByRole("button", { name: "Start run" }).isDisabled());
+    if (process.env.TI_SHOTS) await p.screenshot({ path: process.env.TI_SHOTS + "/start-clean-" + width + ".png", fullPage: true });
+    // Another checklist: the first one's list and token are gone at once, while its own preview is slow.
+    await p.getByRole("combobox", { name: "Checklist" }).click();
+    await p.getByRole("option", { name: "Smoke copy" }).click();
+    await p.waitForTimeout(400);
+    assert.equal(await p.getByText("~/cu-test", { exact: true }).count(), 0, "the first checklist's list is gone");
+    assert.equal(await p.getByRole("button", { name: "Remove and start clean" }).count(), 0);
+    await p.getByText("/fixture/second", { exact: true }).waitFor();
+    // An empty or malformed model holds both actions back, and says why.
+    await p.getByLabel("Model", { exact: true }).fill("");
+    await p.getByText("Give a model ID").waitFor();
+    assert(await p.getByRole("button", { name: "Remove and start clean" }).isDisabled());
+    await p.getByLabel("Model", { exact: true }).fill("--bad");
+    assert(await p.getByRole("button", { name: "Remove and start clean" }).isDisabled());
+    // With a good model again, the dialog lists only the second checklist's plan.
+    await p.getByLabel("Model", { exact: true }).fill("claude-sonnet-5-5");
+    await p.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent === "Remove and start clean" && !b.disabled));
+    await p.getByRole("button", { name: "Remove and start clean" }).click();
+    const second = p.getByRole("dialog");
+    await second.getByText("/fixture/second", { exact: true }).waitFor();
+    assert.equal(await second.getByText("~/cu-test", { exact: true }).count(), 0);
+    await second.getByRole("button", { name: "Cancel" }).click();
+    await p.goto(base + "/?start");
+    await p.getByText("To start clean, these will be removed:").waitFor();
+    // Remove and start clean: the first confirm meets a changed install, the second removes and starts.
+    await p.getByRole("button", { name: "Remove and start clean" }).click();
+    const before = previews.length;
+    await p.getByRole("dialog").getByRole("button", { name: "Remove and start" }).click();
+    await p.getByText("The install changed since you opened this. Check the list again.").waitFor();
+    for (let i = 0; i < 40 && previews.length <= before; i++) await p.waitForTimeout(50);
+    assert(previews.length > before, "the preview is fetched again after a 409");
+    await p.getByRole("button", { name: "Remove and start clean" }).click();
+    await p.getByRole("dialog").getByRole("button", { name: "Remove and start" }).click();
+    await p.waitForURL(/\?run=example$/);
+    assert.deepEqual(removes.map((r) => r.token), ["tok1", "tok1"]);
+    assert.deepEqual(starts.at(-1), { checklist: "openldr-ce", agent: "claude", model: "claude-sonnet-5-5", rows: null, install: "clean" });
+    // Some rows: section C brings its setup rows; Reuse then starts just C.
+    await p.goto(base + "/?start");
+    await p.getByRole("radio", { name: "Some rows" }).click();
+    await p.getByRole("button", { name: "C. Users", exact: true }).click();
+    await p.getByText("Your rows (2)").waitFor();
+    await p.getByText("Setup (3)").waitFor();
+    assert.equal((await p.locator(".setup-rows").textContent()).replace(/\s+/g, " ").trim().endsWith("A1 A2 B1"), true);
+    assert(Number(await p.locator(".setup-rows").evaluate((e) => getComputedStyle(e).opacity)) < 1);
+    await p.getByRole("radio", { name: /Reuse/ }).click();
+    await p.getByText(/each setup row is checked first/).waitFor();
+    if (process.env.TI_SHOTS) await p.screenshot({ path: process.env.TI_SHOTS + "/start-rows-" + width + ".png", fullPage: true });
+    const startButton = p.getByRole("button", { name: "Start run" });
+    await p.waitForFunction(() => !document.querySelector(".start-run")?.disabled);
+    await startButton.click();
+    await p.waitForURL(/\?run=example$/);
+    assert.deepEqual(starts.at(-1), { checklist: "openldr-ce", agent: "claude", model: "claude-sonnet-5-5", rows: "C", install: "reuse" });
+    // Single rows of an opened section; a blocker shows its text and holds Start back.
+    await p.goto(base + "/?start");
+    await p.getByRole("radio", { name: "Some rows" }).click();
+    await p.getByRole("button", { name: "Rows of C" }).click();
+    await p.getByRole("checkbox", { name: /C2/ }).click();
+    await p.getByText("Your rows (1)").waitFor();
+    await p.getByRole("button", { name: "B. Account", exact: true }).click();
+    await p.getByText("Not started: the kit run is going: kit run 2026-12-09T09:00:00 is going").waitFor();
+    assert(await p.getByRole("button", { name: "Start run" }).isDisabled());
+    assert.equal(previews.at(-1).rows, "B, C2");
+    assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the Start screen fits the width");
     // A partial run: its scope under the title, the chosen rows by section, then Setup, then the fold.
     await p.goto(base + "/?run=partial");
     await p.getByText("Partial run · 1 row · 1 setup row · reuse").waitFor();

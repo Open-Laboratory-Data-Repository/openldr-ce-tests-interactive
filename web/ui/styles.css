@@ -687,3 +687,84 @@ body[data-ui-scroll-lock] {
 /* A partial run: setup rows and rows not in this run are dimmed; they are outside the score. */
 .scope-line { margin-top: 0.125rem; }
 .setup .row-title, .out .row-title { opacity: 0.6; }
+
+/* The Start screen. */
+.stack-tight {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.stack-tight > legend {
+  margin-bottom: 8px;
+}
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.section-picks {
+  display: grid;
+  gap: 6px;
+}
+.section-pick-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.section-pick-head > button:first-child {
+  max-width: calc(100% - 80px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  justify-content: flex-start;
+}
+.row-picks {
+  display: grid;
+  gap: 6px;
+  padding: 4px 0 6px 12px;
+}
+.row-pick {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.9rem;
+}
+.row-pick input {
+  margin-top: 4px;
+}
+.start-preview {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.start-preview .ids {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+.setup-rows {
+  opacity: 0.6;
+}
+.removal ul,
+.removal-list {
+  list-style: disc;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+.removal {
+  display: grid;
+  gap: 8px;
+}
+.removal > button {
+  justify-self: start;
+}
+.pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
