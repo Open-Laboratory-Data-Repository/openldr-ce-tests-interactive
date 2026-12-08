@@ -1,0 +1,305 @@
+// The view of a run folder made by ti run: same shape as the kit view, plus the agent feed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { appendFileSync, writeFileSync, symlinkSync, mkdirSync, rmSync, readFileSync, statSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadChecklistFolder } from '../src/checklist.mjs';
+import { loadKitRun } from '../src/kit-run.mjs';
+import { loadRunFolder, toolDetail, runSummary, withEvidence } from '../src/run-view.mjs';
+import { banners } from '../web/view.mjs';
+import { fixtureFolder, fixtureRunFolder, tmp } from './helpers.mjs';
+
+const require_readdir = (p) => readdirSync(p);
+const roots = () => { const r = tmp(); return { runsRoot: join(r, 'runs'), operatorRoot: join(r, 'operator') }; };
+const at = (s) => `2026-12-08T10:00:${String(s).padStart(2, '0')}.000Z`;
+const ev = (s, e) => ({ t: at(s), section: 'A', row: 'A1', attempt: 'A-1', ...e });
+const load = (made, over = {}) => loadRunFolder({ dir: made.dir, operatorDir: made.operatorDir, alive: () => false, now: new Date('2026-12-08T10:05:00'), ...over });
+
+test('a run folder\'s view matches the kit view\'s shape', async () => {
+  const made = await fixtureRunFolder(roots());
+  const v = load(made);
+  const kit = loadKitRun({ dir: fileURLToPath(new URL('./fixtures/kit-run', import.meta.url)), folder: loadChecklistFolder(fixtureFolder({})), alive: false });
+  for (const k of Object.keys(kit)) assert.ok(k in v, `missing ${k}`);
+  assert.deepEqual(Object.keys(v.rows[0]).sort(), Object.keys(kit.rows[0]).sort());
+  assert.deepEqual(Object.keys(v.scores).sort(), Object.keys(kit.scores).sort());
+  assert.equal(v.agent, 'claude');
+  assert.equal(v.kind, 'folder');
+  assert.equal(v.id, made.id);
+  assert.equal(v.title, 'Mini');
+  assert.equal(v.model, 'claude-sonnet-5-5');
+  assert.equal(v.scores.total, 2);
+  assert.equal(v.scores.baseline.label, 'Dec 4 Claude');
+});
+
+test('the feed carries labels and no raw arguments', async () => {
+  const made = await fixtureRunFolder({
+    ...roots(),
+    lines: [
+      ev(1, { kind: 'say', text: 'I will start the install.' }),
+      ev(2, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_1', args: { command: 'cat ~/notes-place.txt' }, more: [] }),
+      ev(3, { kind: 'result', id: 'toolu_1', text: 'the file says hello-there', error: false }),
+    ],
+  });
+  const v = load(made);
+  const tool = v.feed.find((e) => e.kind === 'tool');
+  assert.equal(tool.label, 'Ran a command');
+  assert.match(tool.eventId, /^[0-9]+$/);
+  const result = v.feed.find((e) => e.kind === 'result');
+  assert.equal(result.text, '');
+  const text = JSON.stringify(v);
+  assert.equal(text.includes('notes-place'), false);
+  assert.equal(text.includes('hello-there'), false);
+  assert.ok(v.feed.some((e) => e.kind === 'say' && e.text === 'I will start the install.'));
+});
+
+test('the tool detail is cleaned again when served', async () => {
+  const made = await fixtureRunFolder({
+    ...roots(),
+    lines: [
+      ev(1, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_9', args: { command: 'echo password=hunter2x' }, more: [{ name: 'timeout', size: 4, kind: 'number' }] }),
+      ev(2, { kind: 'say', text: 'between' }),
+      ev(3, { kind: 'result', id: 'toolu_9', attempt: 'A-1', text: 'token=abc123defg', error: false }),
+    ],
+  });
+  const v = load(made);
+  const d = toolDetail(made.dir, v.feed.find((e) => e.kind === 'tool').eventId);
+  assert.equal(d.tool, 'Bash');
+  assert.equal(d.label, 'Ran a command');
+  assert.equal(d.args.command.includes('hunter2x'), false);
+  assert.match(d.args.command, /\[hidden\]/);
+  assert.deepEqual(d.more, [{ name: 'timeout', size: 4, kind: 'number' }]);
+  assert.equal(d.result.text.includes('abc123defg'), false);
+  assert.equal(d.result.error, false);
+});
+
+test('a tool detail is only found at the start of a tool line', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [ev(1, { kind: 'say', text: 'hello' }), ev(2, { kind: 'tool', server: null, tool: 'Read', label: 'Read a file', id: 'toolu_2', args: {}, more: [] })] });
+  assert.equal(toolDetail(made.dir, '0'), null);
+  assert.equal(toolDetail(made.dir, '5'), null);
+  assert.equal(toolDetail(made.dir, '99999999'), null);
+  assert.equal(toolDetail(made.dir, 'x'), null);
+});
+
+test('a broken events.jsonl line gives the page a plain error summary with no content from the line', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [ev(1, { kind: 'say', text: 'fine' }), 'not json {"secret":"zzz-leak"}'] });
+  const v = load(made);
+  assert.ok(v.problems.includes('events.jsonl: 1 line could not be read'));
+  assert.equal(JSON.stringify(v).includes('zzz-leak'), false);
+});
+
+test('only the last 200 events are read', async () => {
+  const lines = Array.from({ length: 300 }, (_, i) => ({ t: `2026-12-08T10:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`, section: 'A', row: null, attempt: 'A-1', kind: 'say', text: `event ${i}` }));
+  const made = await fixtureRunFolder({ ...roots(), lines });
+  const v = load(made);
+  const said = v.feed.filter((e) => e.kind === 'say').map((e) => e.text);
+  assert.equal(said.length, 200);
+  assert.equal(said[0], 'event 299');
+  assert.equal(said.includes('event 99'), false);
+});
+
+test('a run paused for the kit run shows the reason as a banner', async () => {
+  const made = await fixtureRunFolder({ ...roots(), record: { state: 'paused', stoppedReason: 'the kit run is going: a kit runner process is alive' } });
+  const v = load(made);
+  assert.equal(v.state, 'paused');
+  assert.equal(v.banner, 'The run is paused: the kit run is going: a kit runner process is alive');
+  assert.ok(banners(v).includes(v.banner));
+});
+
+test('a running run whose runner is gone says so, and a live one is running', async () => {
+  const made = await fixtureRunFolder(roots());
+  const gone = load(made);
+  assert.equal(gone.state, 'stopped');
+  assert.match(gone.banner, /runner is gone/);
+  const live = load(made, { alive: () => true });
+  assert.equal(live.state, 'running');
+  assert.equal(live.banner, null);
+});
+
+test('the scores and the open row come from the run folder', async () => {
+  const made = await fixtureRunFolder(roots());
+  appendFileSync(join(made.dir, 'progress.log'), '2026-12-08T10:01:00 START A1\n');
+  const v = load(made, { alive: () => true });
+  assert.equal(v.current.id, 'A1');
+  writeFileSync(join(made.dir, 'results.md'), (await import('node:fs')).readFileSync(join(made.dir, 'results.md'), 'utf8').replace(/^\| A1 \|.*$/m, '| A1 | | PASS | CLI | ok |'));
+  const v2 = load(made, { alive: () => true });
+  assert.equal(v2.scores.scored, 1);
+  assert.equal(v2.rows[0].state, 'open');
+  appendFileSync(join(made.dir, 'progress.log'), '2026-12-08T10:02:00 END A1 PASS\n');
+  const v3 = load(made, { alive: () => true });
+  assert.equal(v3.rows[0].state, 'pass');
+  assert.equal(v3.current, null);
+});
+
+test('banner reasons are cleaned and bounded', async () => {
+  const long = `token=zzsecret99 ${'x'.repeat(6000)}`;
+  const paused = load(await fixtureRunFolder({ ...roots(), record: { state: 'paused', stoppedReason: long } }));
+  assert.equal(paused.banner.includes('zzsecret99'), false);
+  assert.ok(paused.banner.length < 4200);
+  const failed = load(await fixtureRunFolder({ ...roots(), record: { state: 'failed', failure: 'password: hunter2x' } }));
+  assert.equal(failed.banner.includes('hunter2x'), false);
+  const odd = load(await fixtureRunFolder({ ...roots(), record: { state: 'paused', stoppedReason: { nested: 'hunter2x' } } }));
+  assert.equal(JSON.stringify(odd).includes('hunter2x'), false);
+});
+
+test('event times that are not plain UTC stamps are left out', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [
+    { ...ev(1, { kind: 'say', text: 'odd time' }), t: 'password=hunter2x' },
+    ev(2, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_t', args: { command: 'ls' }, more: [] }),
+  ] });
+  const v = load(made);
+  assert.equal(JSON.stringify(v).includes('hunter2x'), false);
+  assert.equal(v.feed.find((e) => e.text === 'odd time').t, '');
+  const tool = v.feed.find((e) => e.kind === 'tool');
+  assert.equal(tool.t, at(2));
+  assert.equal(toolDetail(made.dir, tool.eventId).t, at(2));
+});
+
+test('the tool detail follows the writer\'s rules: unknown fields stay metadata, opaque results stay hidden', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [
+    ev(1, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_a', args: { command: 'ls', stdin_text: 'zz-typed-in' }, more: [] }),
+    ev(2, { kind: 'result', id: 'toolu_a', text: 'zz-listing', error: false }),
+    ev(3, { kind: 'tool', server: null, tool: 'Read', label: 'Read a file', id: 'toolu_b', args: { file_path: '/tmp/x' }, more: [] }),
+    ev(4, { kind: 'result', id: 'toolu_b', text: 'zz-file-body', error: false }),
+    ev(5, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_c', args: { command: 'pwd' }, more: [] }),
+    ev(6, { kind: 'result', id: 'toolu_c', text: '/home/run', error: false }),
+  ] });
+  const v = load(made);
+  const tools = v.feed.filter((e) => e.kind === 'tool');
+  const byId = Object.fromEntries(tools.map((e) => [toolDetail(made.dir, e.eventId).args.command ?? 'read', toolDetail(made.dir, e.eventId)]));
+  const a = byId.ls;
+  assert.equal(JSON.stringify(a).includes('zz-typed-in'), false);
+  assert.deepEqual(a.more.map((f) => f.name), ['stdin_text']);
+  assert.equal(a.result.text, '[hidden]');
+  assert.equal(byId.read.result.text, '[hidden]');
+  assert.equal(byId.pwd.result.text, '/home/run');
+});
+
+test('a secret command that the writer hid stays hidden in the detail', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [
+    ev(1, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_s', args: '[hidden]', more: [] }),
+    ev(2, { kind: 'result', id: 'toolu_s', text: 'zz-out', error: false }),
+  ] });
+  const d = toolDetail(made.dir, load(made).feed.find((e) => e.kind === 'tool').eventId);
+  assert.equal(d.args, '[hidden]');
+  assert.equal(d.result.text, '[hidden]');
+});
+
+test('linked or odd run files are not read', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [ev(1, { kind: 'say', text: 'mine' })] });
+  const sibling = tmp();
+  writeFileSync(join(sibling, 'events.jsonl'), `${JSON.stringify(ev(1, { kind: 'say', text: 'zz-sibling-event' }))}\n`);
+  writeFileSync(join(sibling, 'run.json'), JSON.stringify({ state: 'paused', stoppedReason: 'zz-sibling-run' }));
+  rmSync(join(made.dir, 'events.jsonl'));
+  symlinkSync(join(sibling, 'events.jsonl'), join(made.dir, 'events.jsonl'));
+  rmSync(join(made.dir, 'run.json'));
+  symlinkSync(join(sibling, 'run.json'), join(made.dir, 'run.json'));
+  const v = load(made);
+  const text = JSON.stringify(v);
+  assert.equal(text.includes('zz-sibling'), false);
+  assert.ok(v.problems.some((p) => p.startsWith('run.json:')));
+  assert.ok(v.problems.some((p) => p.startsWith('events.jsonl:')));
+  assert.equal(toolDetail(made.dir, '0'), null);
+  rmSync(join(made.dir, 'events.jsonl'));
+  mkdirSync(join(made.dir, 'events.jsonl'));
+  assert.ok(load(made).problems.some((p) => p.startsWith('events.jsonl:')));
+});
+
+test('a linked evidence folder is not listed or served', async () => {
+  const made = await fixtureRunFolder({ ...roots(), evidence: { 'A1-shot.png': 'own' } });
+  assert.deepEqual(withEvidence(made.dir, (p) => (require_readdir(p))), ['A1-shot.png']);
+  const sibling = tmp();
+  writeFileSync(join(sibling, 'A1-other.png'), 'zz');
+  rmSync(join(made.dir, 'evidence'), { recursive: true });
+  symlinkSync(sibling, join(made.dir, 'evidence'));
+  assert.equal(withEvidence(made.dir, () => 'opened'), null);
+  assert.deepEqual(load(made).rows[0].evidence, []);
+});
+
+test('the event tail reads a bounded number of bytes and keeps offsets right', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [ev(1, { kind: 'say', text: 'before' })] });
+  const file = join(made.dir, 'events.jsonl');
+  appendFileSync(file, `${'x'.repeat(3 * 1024 * 1024)}\n`);
+  appendFileSync(file, `${JSON.stringify(ev(2, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_z', args: { command: 'pwd' }, more: [] }))}\n`);
+  appendFileSync(file, `${'y'.repeat(1024 * 1024)}`);
+  const v = load(made);
+  const tool = v.feed.find((e) => e.kind === 'tool');
+  assert.ok(tool, 'the tool line before the unfinished tail is still read');
+  assert.equal(toolDetail(made.dir, tool.eventId).args.command, 'pwd');
+  assert.equal(v.feed.some((e) => e.text === 'before'), false, 'lines past the byte budget are not read');
+  assert.ok(v.problems.includes('events.jsonl: 1 long or unfinished line was left out'));
+  // An unfinished file far past the budget gives no feed, only the problem line.
+  appendFileSync(file, `${'z'.repeat(9 * 1024 * 1024)}`);
+  assert.ok(statSync(file).size > 13 * 1024 * 1024);
+  const big = load(made);
+  assert.deepEqual(big.feed, []);
+  assert.ok(big.problems.some((p) => p.startsWith('events.jsonl: 1 long or unfinished line')));
+});
+
+test('the run summary for the list reads no events', async () => {
+  const made = await fixtureRunFolder({ ...roots(), agent: 'codex', record: { state: 'paused', stoppedReason: 'kit' } });
+  mkdirSync(join(made.dir, 'events.jsonl'), { recursive: true });
+  const s = runSummary({ dir: made.dir, alive: () => false });
+  assert.deepEqual(Object.keys(s).sort(), ['agent', 'id', 'scored', 'startedAt', 'state', 'title', 'total', 'unattended']);
+  assert.equal(s.agent, 'codex');
+  assert.equal(s.state, 'paused');
+  assert.equal(s.title, 'Mini');
+  assert.equal(s.total, 2);
+  assert.equal(s.scored, 0);
+  assert.equal(readFileSync(join(made.dir, 'run.json'), 'utf8').includes('paused'), true);
+});
+
+test('the tool detail uses the run\'s pinned secret commands', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [
+    ev(1, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_k', args: { command: 'openldr setup zzpinned now' }, more: [] }),
+    ev(2, { kind: 'result', id: 'toolu_k', text: 'zz-out', error: false }),
+  ] });
+  const file = join(made.dir, 'settings.json');
+  const settings = JSON.parse(readFileSync(file, 'utf8'));
+  settings.run.secretCommands = ['setup zzpinned'];
+  writeFileSync(file, JSON.stringify(settings));
+  const d = toolDetail(made.dir, load(made).feed.find((e) => e.kind === 'tool').eventId);
+  assert.equal(d.args, '[hidden]');
+  assert.equal(JSON.stringify(d).includes('zzpinned'), false);
+  assert.equal(d.result.text, '[hidden]');
+});
+
+test('a call the writer kept fields back from keeps its result hidden', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [
+    ev(1, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_m', args: { command: 'pwd' }, more: [{ name: 'stdin_text', size: 9, kind: 'string' }] }),
+    ev(2, { kind: 'result', id: 'toolu_m', text: 'zz-after-held-field', error: false }),
+  ] });
+  const d = toolDetail(made.dir, load(made).feed.find((e) => e.kind === 'tool').eventId);
+  assert.equal(d.args.command, 'pwd');
+  assert.deepEqual(d.more.map((f) => f.name), ['stdin_text']);
+  assert.equal(d.result.text, '[hidden]');
+});
+
+test('the result scan finds a result after many short lines and stops at its byte budget', async () => {
+  const filler = Array.from({ length: 3000 }, (_, i) => ev(2, { kind: 'say', text: `line ${i}` }));
+  const made = await fixtureRunFolder({ ...roots(), lines: [
+    ev(1, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_f', args: { command: 'pwd' }, more: [] }),
+    ...filler,
+    ev(3, { kind: 'result', id: 'toolu_f', text: '/far', error: false }),
+  ] });
+  // The tool line is the file's first line, so its event ID is offset 0.
+  assert.equal(toolDetail(made.dir, '0').result.text, '/far');
+  const late = await fixtureRunFolder({ ...roots(), lines: [
+    ev(1, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_g', args: { command: 'pwd' }, more: [] }),
+  ] });
+  appendFileSync(join(late.dir, 'events.jsonl'), `${'q'.repeat(9 * 1024 * 1024)}\n${JSON.stringify(ev(3, { kind: 'result', id: 'toolu_g', text: '/late', error: false }))}\n`);
+  assert.equal(toolDetail(late.dir, '0').result, null);
+});
+
+test('an over-long result line is skipped even when it ends in a later chunk', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [
+    ev(1, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_o', args: { command: 'pwd' }, more: [] }),
+  ] });
+  // The line is just over the 1 MB line cap, and its last 60 KB come in the final chunk read.
+  const head = JSON.stringify(ev(2, { kind: 'result', id: 'toolu_o', text: '', error: false }));
+  const pad = 1024 * 1024 + 10 - head.length;
+  const line = head.replace('"text":""', `"text":"${'w'.repeat(pad)}"`);
+  appendFileSync(join(made.dir, 'events.jsonl'), `${line}\n`);
+  assert.ok(Buffer.byteLength(line) > 1024 * 1024);
+  assert.equal(toolDetail(made.dir, '0').result, null);
+});

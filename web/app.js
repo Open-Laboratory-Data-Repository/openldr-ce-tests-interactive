@@ -1,5 +1,5 @@
 // The live page. Read only: it shows the run the server streams, and asks before showing held evidence.
-import { rowLabel, clock, coverageLine, banners, createSelection, openSections, liveCurrent } from '/view.mjs';
+import { rowLabel, clock, coverageLine, banners, createSelection, openSections, liveCurrent, feedTag, feedClock, whenStarted } from '/view.mjs';
 
 const $ = (id) => document.getElementById(id);
 function el(tag, props = {}, ...kids) {
@@ -13,8 +13,10 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 
-const STATE_TEXT = { running: 'Running', idle: 'Quiet', stopped: 'Stopped', finished: 'Finished', missing: 'No run yet' };
-const KIND_TAG = { log: 'Log', system: 'Runner', say: 'Agent' };
+const STATE_TEXT = { running: 'Running', idle: 'Quiet', stopped: 'Stopped', finished: 'Finished', missing: 'No run yet', paused: 'Paused', failed: 'Failed', starting: 'Starting' };
+// The run this page shows: ?run=<id>. With none, the page lists the runs.
+const runId = new URLSearchParams(location.search).get('run');
+const api = runId ? `/api/runs/${encodeURIComponent(runId)}` : null;
 const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
 const CHIP = { pass: 'pass', fail: 'fail', bug: 'bug', blocked: 'blocked', given: 'given', todo: 'todo', open: 'now', ended: 'ended', interrupted: 'interrupted' };
 const FEED_SHOWN = 80;
@@ -84,6 +86,7 @@ function render(v) {
   $('run-state').textContent = stateText;
   $('run-state').dataset.mode = v.state;
   $('model').textContent = v.model || 'Model not written yet';
+  $('agent').textContent = v.agent && v.kind === 'folder' ? `Agent ${v.agent}` : '';
 
   const s = v.scores;
   const counts = `${s.counts.pass} pass · ${s.counts.fail} fail · ${s.counts.bug} bug · ${s.counts.blocked} blocked`;
@@ -146,9 +149,59 @@ function renderFeed(v) {
   const key = JSON.stringify(v.feed.slice(0, FEED_SHOWN));
   if (key === feedKey) return;
   feedKey = key;
+  const box = $('activity');
+  const focus = focusedKey(box);
   $('activity').replaceChildren(...v.feed.slice(0, FEED_SHOWN).map((e) => el('div', { class: 'event' },
-    el('time', { datetime: e.t, text: e.t.slice(11, 19) }),
-    el('p', {}, el('span', { class: `tag ${e.kind}`, text: KIND_TAG[e.kind] ?? e.kind }), e.text))));
+    el('time', { datetime: e.t, text: feedClock(e.t) }),
+    // A score line's tag is "score": "verdict" already names the result cards.
+    el('p', {}, el('span', { class: `tag ${e.kind === 'verdict' ? 'score' : e.kind}`, text: feedTag(e.kind) }), feedBody(e)))));
+  restoreFocus(box, focus);
+}
+
+// A tool line is a button that opens its cleaned call; a result line says only how the call ended.
+function feedBody(e) {
+  if (e.kind === 'tool' && e.eventId) {
+    const b = el('button', { type: 'button', class: 'tool-link', 'data-key': `tool:${e.eventId}`, text: e.label });
+    b.addEventListener('click', () => openTool(e));
+    return b;
+  }
+  if (e.kind === 'result') return e.error ? 'The call ended with an error.' : 'The call finished.';
+  return e.text;
+}
+
+// The cleaned call, in the row dialog's evidence area. The server cleaned it again before sending.
+async function openTool(e) {
+  endRow();
+  const dialog = $('row-dialog');
+  dialog.dataset.mode = 'tool';
+  $('row-title').textContent = 'Tool call';
+  $('row-step').textContent = e.label;
+  const token = selection.take();
+  const box = $('evidence-view');
+  box.replaceChildren(el('p', { class: 'muted', text: 'Loading' }));
+  if (!dialog.open) dialog.showModal();
+  let res;
+  let d;
+  try {
+    res = await fetch(`${api}/tools/${encodeURIComponent(e.eventId)}`, { cache: 'no-store' });
+    if (res.status === 200) d = await res.json();
+  } catch {
+    if (selection.current(token)) box.replaceChildren(el('p', { class: 'problem', text: 'The server could not be reached.' }));
+    return;
+  }
+  if (!selection.current(token)) return;
+  if (!d) return box.replaceChildren(el('p', { class: 'problem', text: res.status === 404 ? 'This call is no longer in the run.' : `The server answered ${res.status}.` }));
+  const parts = [el('p', { class: 'muted', text: [d.server, d.tool].filter(Boolean).join(' · ') + (d.row ? ` · row ${d.row}` : '') })];
+  parts.push(el('h3', { text: 'Arguments' }));
+  const args = typeof d.args === 'string' ? d.args : JSON.stringify(d.args, null, 2);
+  parts.push(el('pre', { text: args === '{}' ? 'None shown' : args }));
+  if (d.more?.length) {
+    parts.push(el('h3', { text: 'Not shown' }));
+    parts.push(el('ul', {}, ...d.more.map((f) => el('li', { text: `${f.name}: ${f.kind}, ${f.size} bytes` }))));
+  }
+  parts.push(el('h3', { text: d.result?.error ? 'Result (error)' : 'Result' }));
+  parts.push(el('pre', { text: d.result ? d.result.text : 'No result yet' }));
+  box.replaceChildren(el('div', { class: 'tool-detail' }, ...parts));
 }
 
 // The squares are rebuilt only when a row's state or the current row changes. Only the sections near the
@@ -211,6 +264,7 @@ function renderResults(v) {
 
 function openRow(id) {
   endRow();
+  $('row-dialog').dataset.mode = 'row';
   const r = view.rows.find((x) => x.id === id);
   $('row-title').textContent = `Row ${r.id}`;
   $('row-step').textContent = r.step;
@@ -241,7 +295,7 @@ async function showEvidence(row, e, note, token) {
   clearEvidence();
   const box = $('evidence-view');
   box.replaceChildren(el('p', { class: 'muted', text: 'Loading' }));
-  const url = `/api/runs/kit/evidence/${encodeURIComponent(e.ref)}`;
+  const url = `${api}/evidence/${encodeURIComponent(e.ref)}`;
   let res;
   let body;
   try {
@@ -286,7 +340,7 @@ function heldCard(row, e, card, note, token) {
     button.disabled = true;
     let res;
     try {
-      res = await fetch(`/api/runs/kit/evidence/${encodeURIComponent(e.ref)}/release`, {
+      res = await fetch(`${api}/evidence/${encodeURIComponent(e.ref)}/release`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: card.version, run: card.run }),
       });
     } catch {
@@ -310,7 +364,7 @@ function link(up) {
 // EventSource retries by itself after a network drop. If the server refused the stream, it gives up, so
 // the page starts a new one a little later.
 function connect() {
-  const es = new EventSource('/api/runs/kit/stream');
+  const es = new EventSource(`${api}/stream`);
   es.addEventListener('run', (ev) => { try { render(JSON.parse(ev.data)); } catch { /* a broken event waits for the next */ } });
   es.addEventListener('open', () => link(true));
   es.addEventListener('error', () => {
@@ -318,4 +372,26 @@ function connect() {
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 5000);
   });
 }
-connect();
+// The runs list: the kit run, then each run folder, newest first.
+async function showRuns() {
+  $('run-ui').hidden = true;
+  $('runs-list').hidden = false;
+  document.title = 'Checklist runs';
+  let list;
+  try {
+    const res = await fetch('/api/runs', { cache: 'no-store' });
+    list = await res.json();
+    link(true);
+  } catch {
+    link(false);
+    $('runs').replaceChildren(el('p', { class: 'problem', text: 'The server could not be reached.' }));
+    return;
+  }
+  $('runs').replaceChildren(...list.map((r) => el('a', { class: 'run-card', href: `/?run=${encodeURIComponent(r.id)}` },
+    el('b', { text: r.id === 'kit' ? `${r.title} · kit run` : r.title }),
+    el('span', { class: 'run-score', text: `${r.scored} / ${r.total}` }),
+    el('span', { class: 'run-meta', text: [r.id === 'kit' ? 'The kit\'s own run' : `Agent ${r.agent}`, STATE_TEXT[r.state] ?? r.state, whenStarted(r.startedAt)].filter(Boolean).join(' · ') }),
+    el('span', { class: 'run-id', text: r.id }))));
+}
+
+if (api) connect(); else showRuns();

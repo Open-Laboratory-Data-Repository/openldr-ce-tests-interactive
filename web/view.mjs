@@ -33,7 +33,12 @@ export function coverageLine(baseline) {
 export function banners(view) {
   const out = [];
   if (view.state === 'missing') out.push('No kit run found yet. The page updates when one starts.');
-  if (view.state === 'stopped') out.push(view.stoppedAt ? `The run stopped: ${view.stoppedAt}` : 'The run stopped.');
+  // A run folder's own banner (paused, failed, runner gone) comes first; it already says the state.
+  if (view.banner) out.push(view.banner);
+  else if (view.state === 'stopped') {
+    const why = view.stoppedAt || view.stopReason;
+    out.push(why ? `The run stopped: ${why}` : 'The run stopped.');
+  }
   if (view.state === 'finished') out.push('The run finished.');
   if (view.current?.overLimit) out.push(`${view.current.id} is past its ${Math.round(view.current.limitMs / 60000)} minute limit.`);
   return out;
@@ -62,4 +67,33 @@ export function liveCurrent(current, sinceMs) {
   if (!current) return null;
   const elapsedMs = current.elapsedMs + Math.max(0, sinceMs);
   return { ...current, elapsedMs, overLimit: elapsedMs > current.limitMs };
+}
+
+const FEED_TAGS = { log: 'Log', system: 'Runner', say: 'Agent', tool: 'Tool', result: 'Result', verdict: 'Score' };
+
+// The tag a feed line shows for its kind.
+export function feedTag(kind) {
+  return FEED_TAGS[kind] ?? kind;
+}
+
+const two = (n) => String(n).padStart(2, '0');
+const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+// A feed time as this computer's clock. Run folder events carry UTC times; the kit's log lines carry
+// local stamps already.
+export function feedClock(t) {
+  const s = String(t ?? '');
+  if (UTC_TIME.test(s)) {
+    const d = new Date(s);
+    return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  }
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(s) ? s.slice(11, 19) : '';
+}
+
+// When a run started, as a local date and minute. The kit writes its own free text, which stays as it is.
+export function whenStarted(t) {
+  const s = String(t ?? '');
+  if (!UTC_TIME.test(s)) return s;
+  const d = new Date(s);
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }

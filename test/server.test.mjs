@@ -2,13 +2,13 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { resolveEvidence } from '../src/evidence.mjs';
 import { createServer, startupLine } from '../src/server.mjs';
 import { originAllowed, sameTailnetOwner } from '../src/access.mjs';
-import { fixtureFolder, tmp } from './helpers.mjs';
+import { fixtureFolder, fixtureRunFolder, tmp } from './helpers.mjs';
 
 const fixture = fileURLToPath(new URL('./fixtures/kit-run', import.meta.url));
 const folder = loadChecklistFolder(fixtureFolder({}));
@@ -82,7 +82,7 @@ test('the run view is served with its evidence mode and safe headers', async () 
 
 test('the run list carries the kit run', async () => {
   const [run] = (await get('/api/runs')).json();
-  assert.deepEqual(Object.keys(run).sort(), ['id', 'scored', 'state', 'title', 'total', 'unattended']);
+  assert.deepEqual(Object.keys(run).sort(), ['agent', 'id', 'scored', 'startedAt', 'state', 'title', 'total', 'unattended']);
   assert.equal(run.id, 'kit');
 });
 
@@ -241,4 +241,142 @@ test('a state folder inside the kit folder is refused before anything is made', 
 test('the startup line names the kit folder, and says when it is not there', () => {
   assert.equal(startupLine(7090, fixture), `ti: on this computer at http://127.0.0.1:7090, reading ${fixture}`);
   assert.equal(startupLine(7090, '/nonexistent-kit'), 'ti: on this computer at http://127.0.0.1:7090, reading /nonexistent-kit (not there yet)');
+});
+
+// A server with run folders: two runs of the Mini checklist, the newer with a tool event.
+async function withFolders({ evidenceMode } = {}) {
+  const root = tmp();
+  const runsRoot = join(root, 'runs');
+  const operatorRoot = join(root, 'operator');
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const older = await fixtureRunFolder({ runsRoot, operatorRoot, now: new Date('2026-12-08T09:00:00'), evidence: { 'A1-shot.png': png }, record: { state: 'finished' } });
+  const newer = await fixtureRunFolder({
+    runsRoot, operatorRoot, agent: 'codex', now: new Date('2026-12-08T11:00:00'), evidence: { 'A1-shot.png': png },
+    lines: [{ t: '2026-12-08T11:00:01.000Z', section: 'A', row: 'A1', attempt: 'A-1', kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'call_1', args: { command: 'echo password=hunter2x' }, more: [] }],
+  });
+  const srv = await start({ kitDir: fixture, runsRoot, operatorRoot, evidenceMode, runAlive: () => false });
+  return { srv, runsRoot, older, newer, get: (path) => request(srv, 'GET', path), post: (path, body) => request(srv, 'POST', path, { body, headers: { 'content-type': 'application/json', origin: srv.origin } }) };
+}
+
+test('the runs list has the kit run and the folders', async () => {
+  const w = await withFolders();
+  const list = (await w.get('/api/runs')).json();
+  assert.deepEqual(list.map((r) => r.id), ['kit', w.newer.id, w.older.id]);
+  assert.equal(list[1].agent, 'codex');
+  assert.equal(list[1].title, 'Mini');
+  assert.equal(list[1].total, 2);
+  assert.equal(list[2].state, 'finished');
+});
+
+test('a run folder is served without its path, with the agent feed', async () => {
+  const w = await withFolders();
+  const res = await w.get(`/api/runs/${w.newer.id}`);
+  assert.equal(res.status, 200);
+  const v = res.json();
+  assert.equal(v.dir, undefined);
+  assert.equal(res.text.includes(w.runsRoot), false);
+  assert.equal(v.feed.find((e) => e.kind === 'tool').label, 'Ran a command');
+  assert.equal(res.text.includes('hunter2x'), false);
+});
+
+test('a bad or escaping run id gives 404', async () => {
+  const w = await withFolders();
+  const outside = tmp();
+  symlinkSync(outside, join(w.runsRoot, '2026-12-08-1200-mini-link'));
+  mkdirSync(join(w.runsRoot, 'not-a-run'));
+  for (const id of ['..', '..%2F..%2Fetc', '2026-12-08-1200-nothing-here', '2026-12-08-1200-mini-link', 'not-a-run', '2026-12-08-1200-Mini', `${w.newer.id}%00`]) {
+    assert.equal((await w.get(`/api/runs/${id}`)).status, 404, id);
+    assert.equal((await w.get(`/api/runs/${id}/tools/0`)).status, 404, id);
+  }
+});
+
+test('the tool detail route gives the cleaned call, and the kit has none', async () => {
+  const w = await withFolders();
+  const v = (await w.get(`/api/runs/${w.newer.id}`)).json();
+  const id = v.feed.find((e) => e.kind === 'tool').eventId;
+  const res = await w.get(`/api/runs/${w.newer.id}/tools/${id}`);
+  assert.equal(res.status, 200);
+  const d = res.json();
+  assert.equal(d.tool, 'Bash');
+  assert.equal(res.text.includes('hunter2x'), false);
+  assert.equal(d.result, null);
+  assert.equal((await w.get(`/api/runs/${w.newer.id}/tools/7`)).status, 404);
+  assert.equal((await w.get('/api/runs/kit/tools/0')).status, 404);
+});
+
+test('a release for one run folder does not release the same file name in another', async () => {
+  const w = await withFolders({ evidenceMode: 'strict' });
+  const refOfRun = async (id) => (await w.get(`/api/runs/${id}`)).json().rows.find((r) => r.id === 'A1').evidence[0].ref;
+  const a = await refOfRun(w.older.id);
+  const b = await refOfRun(w.newer.id);
+  const card = (await w.get(`/api/runs/${w.older.id}/evidence/${a}`)).json();
+  assert.equal(card.decision, 'approval');
+  assert.equal((await w.post(`/api/runs/${w.older.id}/evidence/${a}/release`, { version: card.version, run: card.run })).status, 204);
+  assert.equal((await w.get(`/api/runs/${w.older.id}/evidence/${a}`)).status, 200);
+  assert.equal((await w.get(`/api/runs/${w.newer.id}/evidence/${b}`)).status, 423);
+  assert.equal((await w.post(`/api/runs/${w.newer.id}/evidence/${b}/release`, { version: card.version, run: card.run })).status, 409);
+});
+
+test('a run folder streams its view', async () => {
+  const w = await withFolders();
+  const text = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: w.srv.port, path: `/api/runs/${w.newer.id}/stream`, headers: { host: `127.0.0.1:${w.srv.port}` } }, (res) => {
+      let buf = '';
+      res.on('data', (c) => { buf += c; if (buf.includes('\n\n')) { req.destroy(); resolve(buf); } });
+      res.on('end', () => resolve(buf));
+    });
+    req.on('error', (e) => (e.code === 'ECONNRESET' ? null : reject(e)));
+    req.end();
+  });
+  assert.match(text, /^event: run\ndata: /);
+  assert.equal(JSON.parse(text.split('data: ')[1]).id, w.newer.id);
+});
+
+test('a run folder whose evidence folder is a link serves no evidence from it', async () => {
+  const w = await withFolders();
+  const ref = (await w.get(`/api/runs/${w.older.id}`)).json().rows.find((r) => r.id === 'A1').evidence[0].ref;
+  const sibling = tmp();
+  writeFileSync(join(sibling, 'A1-shot.png'), 'zz-sibling');
+  const { rmSync } = await import('node:fs');
+  rmSync(join(w.older.dir, 'evidence'), { recursive: true });
+  symlinkSync(sibling, join(w.older.dir, 'evidence'));
+  assert.equal((await w.get(`/api/runs/${w.older.id}/evidence/${ref}`)).status, 404);
+  assert.deepEqual((await w.get(`/api/runs/${w.older.id}`)).json().rows.find((r) => r.id === 'A1').evidence, []);
+});
+
+test('the runs list still lists a run whose event log cannot be read', async () => {
+  const w = await withFolders();
+  const { rmSync } = await import('node:fs');
+  rmSync(join(w.newer.dir, 'events.jsonl'));
+  mkdirSync(join(w.newer.dir, 'events.jsonl'));
+  const list = (await w.get('/api/runs')).json();
+  assert.equal(list.find((r) => r.id === w.newer.id).agent, 'codex');
+});
+
+test('an open stream never follows a run folder swapped for a link', async () => {
+  const w = await withFolders();
+  const { renameSync, cpSync: copy } = await import('node:fs');
+  const sibling = join(tmp(), 'swap');
+  copy(w.newer.dir, sibling, { recursive: true });
+  const runFile = join(sibling, 'run.json');
+  writeFileSync(runFile, JSON.stringify({ ...JSON.parse(readFileSync(runFile, 'utf8')), state: 'paused', stoppedReason: 'zz-swapped-in' }));
+  const text = await new Promise((resolve, reject) => {
+    let buf = '';
+    let swapped = false;
+    const req = http.request({ host: '127.0.0.1', port: w.srv.port, path: `/api/runs/${w.newer.id}/stream`, headers: { host: `127.0.0.1:${w.srv.port}` } }, (res) => {
+      res.on('data', (c) => {
+        buf += c;
+        if (!swapped && buf.includes('\n\n')) {
+          swapped = true;
+          renameSync(w.newer.dir, `${w.newer.dir}-away`);
+          symlinkSync(sibling, w.newer.dir);
+          setTimeout(() => { req.destroy(); resolve(buf); }, 400);
+        }
+      });
+    });
+    req.on('error', (e) => (e.code === 'ECONNRESET' ? null : reject(e)));
+    req.end();
+  });
+  assert.equal(text.includes('zz-swapped-in'), false);
+  assert.equal((await w.get(`/api/runs/${w.newer.id}`)).status, 404);
 });

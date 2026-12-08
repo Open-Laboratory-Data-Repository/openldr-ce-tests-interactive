@@ -20,13 +20,14 @@ const MAX_BYTES = 20 * 1024 * 1024;
 // It is opened once without following links; the type check, the hash and the bytes all come from that
 // one descriptor, so a file swapped after the check is never served under an older release.
 // O_NONBLOCK keeps a named pipe from stalling the open. Anything else is null.
-export function resolveEvidence(root, name, { maxBytes = MAX_BYTES } = {}) {
+// anchored: root is already a held-open folder (/proc/self/fd/N) and is used as it is, not resolved.
+export function resolveEvidence(root, name, { maxBytes = MAX_BYTES, anchored = false } = {}) {
   if (typeof name !== 'string' || !SAFE_NAME.test(name)) return null;
   const known = TYPES[extname(name).toLowerCase()];
   if (!known) return null;
   let fd = null;
   try {
-    const path = join(realpathSync(root), name);
+    const path = join(anchored ? root : realpathSync(root), name);
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > maxBytes) return null;

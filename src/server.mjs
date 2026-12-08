@@ -1,9 +1,11 @@
 // The page server: the run view, its live stream and its evidence. Read only, except for releases.
 import http from 'node:http';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, realpathSync, readdirSync, openSync, closeSync, readlinkSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from './checklist.mjs';
 import { loadKitRun, kitAlive, evidenceName, kitRunIdentity } from './kit-run.mjs';
+import { loadRunFolder, toolDetail, runSummary, withEvidence, readRegular } from './run-view.mjs';
+import { parseChecklist } from './checklist.mjs';
 import { resolveEvidence, evidenceDecision, rowOf } from './evidence.mjs';
 import { createReleases, stateOverlapsKit } from './releases.mjs';
 import { cleanText } from './clean.mjs';
@@ -25,6 +27,7 @@ const SECURITY = {
   'referrer-policy': 'no-referrer',
 };
 const JSON_TYPE = 'application/json; charset=utf-8';
+const RUN_ID = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9-]+$/;
 
 function send(res, status, body, type = JSON_TYPE, extra = {}) {
   res.writeHead(status, { ...SECURITY, 'content-type': type, 'cache-control': 'no-store', ...extra });
@@ -45,34 +48,90 @@ function readBody(req) {
   });
 }
 
-export function createServer({ kitDir, folder, stateDir, evidenceMode, identify, allowedOrigins, pollMs = 2000, alive }) {
+export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot, evidenceMode, identify, allowedOrigins, pollMs = 2000, alive, runAlive }) {
   // Checked before the state folder is made or its mode changed: the kit folder is never written.
   if (stateOverlapsKit(stateDir, kitDir)) throw new Error('--state must be outside --kit, which is read only');
   const releases = createReleases(stateDir);
-  const mode = evidenceMode ?? folder.settings.evidence;
   const origins = () => (typeof allowedOrigins === 'function' ? allowedOrigins() : allowedOrigins);
-  const ids = folder.checklist.ids;
-  const evidenceDir = join(kitDir, 'evidence');
-  const view = () => loadKitRun({ dir: kitDir, folder, alive: alive ?? kitAlive({ dir: kitDir }) });
+
+  // The kit run, as stage 1 served it.
+  const kitIds = folder.checklist.ids;
+  const kitHandle = {
+    id: 'kit',
+    view: () => loadKitRun({ dir: kitDir, folder, alive: alive ?? kitAlive({ dir: kitDir }) }),
+    mode: evidenceMode ?? folder.settings.evidence,
+    heldRows: folder.settings.heldRows,
+    identity: () => kitRunIdentity(kitDir),
+    evidenceFile: (ref) => {
+      const name = evidenceName(kitDir, ref, kitIds);
+      const file = name && withEvidence(kitDir, (root) => resolveEvidence(root, name, { anchored: true }));
+      return file ? { ...file, row: rowOf(name) } : null;
+    },
+    tool: () => null,
+  };
+
+  // A run folder: its id is checked by shape, and it must be a real folder directly in the runs root.
+  // Every read opens it again without following a link, checks the kernel's own path for the open folder,
+  // and reads through that descriptor (/proc/self/fd/N), so a folder renamed or swapped for a link after
+  // the check is never read, even by an open stream's next snapshot.
+  function inRun(id, fn) {
+    if (!runsRoot || !RUN_ID.test(id)) return null;
+    let fd;
+    let want;
+    try {
+      want = join(realpathSync(runsRoot), id);
+      fd = openSync(want, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    } catch { return null; }
+    try {
+      let at;
+      try { at = readlinkSync(`/proc/self/fd/${fd}`); } catch { return null; }
+      if (at !== want) return null;
+      return fn(`/proc/self/fd/${fd}`);
+    } finally { closeSync(fd); }
+  }
+  const gone = () => { throw Object.assign(new Error('the run folder is gone'), { status: 404 }); };
+  function folderHandle(id) {
+    const fixed = inRun(id, (dir) => {
+      try {
+        return {
+          settings: JSON.parse(readRegular(join(dir, 'settings.json'))),
+          ids: parseChecklist(readRegular(join(dir, 'checklist.md'))).ids,
+        };
+      } catch { return null; }
+    });
+    if (!fixed) return null;
+    const { settings, ids } = fixed;
+    const live = runAlive ? { alive: runAlive } : {};
+    return {
+      id,
+      view: () => inRun(id, (dir) => loadRunFolder({ dir, id, operatorDir: join(operatorRoot ?? '', id), ...live })) ?? gone(),
+      summary: () => inRun(id, (dir) => runSummary({ dir, id, ...live })) ?? gone(),
+      mode: evidenceMode ?? settings.evidence,
+      heldRows: Array.isArray(settings.heldRows) ? settings.heldRows : [],
+      // A release is bound to this run folder: another folder never shares its id.
+      identity: () => `run:${id}`,
+      evidenceFile: (ref) => inRun(id, (dir) => {
+        const name = evidenceName(dir, ref, ids);
+        const file = name && withEvidence(dir, (root) => resolveEvidence(root, name, { anchored: true }));
+        return file ? { ...file, row: rowOf(name) } : null;
+      }),
+      tool: (eventId) => inRun(id, (dir) => toolDetail(dir, eventId)),
+    };
+  }
+  const handleOf = (id) => (id === 'kit' ? kitHandle : folderHandle(id));
+
   // The page gets the view without the folder path on this computer.
-  const full = () => {
-    const { dir: _dir, ...rest } = view();
-    return { ...rest, evidenceMode: mode };
+  const full = (h) => {
+    const { dir: _dir, ...rest } = h.view();
+    return { ...rest, evidenceMode: h.mode };
   };
 
-  // The file behind a reference, checked once: its bytes, hash and type come from one read.
-  const evidenceFile = (ref) => {
-    const name = evidenceName(kitDir, ref, ids);
-    const file = name && resolveEvidence(evidenceDir, name);
-    return file ? { ...file, row: rowOf(name) } : null;
-  };
-
-  function evidence(res, ref) {
-    const file = evidenceFile(ref);
+  function evidence(res, h, ref) {
+    const file = h.evidenceFile(ref);
     if (!file) return send(res, 404, { error: 'no such evidence' });
-    const run = kitRunIdentity(kitDir);
+    const run = h.identity();
     const decision = evidenceDecision({
-      mode, heldRows: folder.settings.heldRows, row: file.row, name: file.name, version: file.version,
+      mode: h.mode, heldRows: h.heldRows, row: file.row, name: file.name, version: file.version,
       releases: run ? releases.list(run) : [],
     });
     // The card names the run and the version the operator is shown; a release must repeat both.
@@ -81,7 +140,7 @@ export function createServer({ kitDir, folder, stateDir, evidenceMode, identify,
     return send(res, 200, file.bytes, file.contentType);
   }
 
-  async function release(req, res, ref, who) {
+  async function release(req, res, h, ref, who) {
     if (!originAllowed(req.headers.origin, origins())) return send(res, 403, { error: 'wrong origin' });
     if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'send JSON' });
     let body;
@@ -89,18 +148,34 @@ export function createServer({ kitDir, folder, stateDir, evidenceMode, identify,
       return send(res, e.status ?? 400, { error: e.status ? 'body too large' : 'bad JSON' }, JSON_TYPE, { connection: 'close' });
     }
     if (typeof body?.version !== 'string' || typeof body?.run !== 'string') return send(res, 400, { error: 'version and run needed' });
-    const file = evidenceFile(ref);
+    const file = h.evidenceFile(ref);
     if (!file) return send(res, 404, { error: 'no such evidence' });
     // The identity and the version checked here are the ones stored. Any mismatch is one plain conflict:
     // the page fetches the card again and the operator confirms what it then shows.
-    const run = kitRunIdentity(kitDir);
+    const run = h.identity();
     if (!run || body.run !== run || body.version !== file.version) return send(res, 409, { error: 'conflict' });
     releases.add({ runId: run, name: file.name, version: file.version, who: String(who) });
     res.writeHead(204, SECURITY);
     return res.end();
   }
 
-  function stream(req, res) {
+  // The kit run first, then the run folders, newest first (their ids start with the date and time).
+  // A folder's entry comes from its summary, which never reads the event log.
+  function list() {
+    const out = [];
+    const k = kitHandle.view();
+    out.push({ id: 'kit', title: k.title, agent: 'kit', state: k.state, scored: k.scores.scored, total: k.scores.total, unattended: k.scores.unattended, startedAt: k.startedAt });
+    let names = [];
+    try { names = runsRoot ? readdirSync(runsRoot) : []; } catch { names = []; }
+    for (const id of names.filter((n) => RUN_ID.test(n)).sort().reverse()) {
+      const h = folderHandle(id);
+      if (!h) continue;
+      try { out.push(h.summary()); } catch { continue; }
+    }
+    return out;
+  }
+
+  function stream(req, res, h) {
     res.writeHead(200, { ...SECURITY, 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     // A slow reader never piles up snapshots: while the socket is full nothing is written, and the next
     // poll after it drains sends the newest view.
@@ -118,7 +193,7 @@ export function createServer({ kitDir, folder, stateDir, evidenceMode, identify,
       let v;
       let key;
       try {
-        v = full();
+        v = full(h);
         key = JSON.stringify(v.current ? { ...v, current: { ...v.current, elapsedMs: 0, overLimit: false } } : v);
       } catch { return; }
       if (key === last) return;
@@ -143,18 +218,29 @@ export function createServer({ kitDir, folder, stateDir, evidenceMode, identify,
         try { body = readFileSync(new URL(file, WEB)); } catch { return send(res, 404, { error: 'not found' }); }
         return send(res, 200, body, type);
       }
-      if (path === '/api/runs') {
-        const v = view();
-        return send(res, 200, [{ id: v.id, title: v.title, state: v.state, scored: v.scores.scored, total: v.scores.total, unattended: v.scores.unattended }]);
+      if (path === '/api/runs') return send(res, 200, list());
+      const m = /^\/api\/runs\/([^/]+)(?:\/(stream)|\/evidence\/([^/]+)|\/tools\/([^/]+))?$/.exec(path);
+      if (m) {
+        const h = handleOf(m[1]);
+        if (!h) return send(res, 404, { error: 'not found' });
+        if (m[2]) return stream(req, res, h);
+        if (m[3]) return evidence(res, h, m[3]);
+        if (m[4]) {
+          const d = h.tool(m[4]);
+          return d ? send(res, 200, d) : send(res, 404, { error: 'no such tool call' });
+        }
+        let v;
+        try { v = full(h); } catch (e) {
+          if (e.status === 404) return send(res, 404, { error: 'not found' });
+          throw e;
+        }
+        return send(res, 200, v);
       }
-      if (path === '/api/runs/kit') return send(res, 200, full());
-      if (path === '/api/runs/kit/stream') return stream(req, res);
-      const m = /^\/api\/runs\/kit\/evidence\/([^/]+)$/.exec(path);
-      if (m) return evidence(res, m[1]);
     }
     if (req.method === 'POST') {
-      const m = /^\/api\/runs\/kit\/evidence\/([^/]+)\/release$/.exec(path);
-      if (m) return release(req, res, m[1], who);
+      const m = /^\/api\/runs\/([^/]+)\/evidence\/([^/]+)\/release$/.exec(path);
+      const h = m && handleOf(m[1]);
+      if (h) return release(req, res, h, m[2], who);
     }
     return send(res, 404, { error: 'not found' });
   }
@@ -173,10 +259,10 @@ export function startupLine(port, kitDir) {
 }
 
 // Loopback is the operator; the Tailscale address serves only the same Tailscale person.
-export async function serve({ port = 7090, kitDir, checklistDir, stateDir, evidenceMode }) {
+export async function serve({ port = 7090, kitDir, checklistDir, stateDir, evidenceMode, runsRoot, operatorRoot }) {
   if (evidenceMode !== undefined && !MODES.includes(evidenceMode)) throw new Error(`--evidence must be one of ${MODES.join(', ')}`);
   const folder = loadChecklistFolder(checklistDir);
-  const common = { kitDir, folder, stateDir, evidenceMode };
+  const common = { kitDir, folder, stateDir, evidenceMode, runsRoot, operatorRoot };
   const local = createServer({ ...common, identify: async () => 'local', allowedOrigins: [`http://127.0.0.1:${port}`, `http://localhost:${port}`] });
   await new Promise((resolve, reject) => { local.once('error', reject); local.listen(port, '127.0.0.1', resolve); });
   console.log(startupLine(port, kitDir));

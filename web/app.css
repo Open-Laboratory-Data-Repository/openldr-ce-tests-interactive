@@ -186,3 +186,25 @@ textarea { resize: vertical; }
 .event .tag.say { color: var(--green); }
 .event .tag.system { color: var(--amber); }
 .current-empty { color: var(--muted); }
+
+/* The runs list, shown with no ?run= in the address. */
+.runs-sub { margin-top: 8px; }
+.runs { display: grid; gap: 10px; margin-top: 20px; }
+.run-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; align-items: baseline; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--fg); text-decoration: none; }
+.run-card:hover, .run-card:focus-visible { border-color: var(--accent); }
+.run-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.run-card b { font-size: 16px; }
+.run-card .run-id { grid-column: 1; color: var(--dim); font: 12px ui-monospace, monospace; overflow-wrap: anywhere; }
+.run-card .run-score { grid-column: 2; grid-row: 1 / span 2; font-size: 20px; font-weight: 670; font-variant-numeric: tabular-nums; }
+.run-card .run-meta { grid-column: 1; color: var(--muted); font-size: 13px; }
+.back { color: var(--accent); font-size: 13px; }
+/* Agent feed lines: a tool call opens its cleaned detail. */
+.event .tag.tool { color: var(--accent); }
+.event .tag.result { color: var(--dim); }
+.event .tag.score { color: var(--green); }
+.event button.tool-link { padding: 0; min-height: 24px; background: transparent; border: 0; color: var(--fg); text-align: left; text-decoration: underline dotted var(--dim); text-underline-offset: 3px; }
+.event button.tool-link:hover { color: var(--accent); }
+dialog[data-mode="tool"] .facts, dialog[data-mode="tool"] .ev-title, dialog[data-mode="tool"] #row-evidence { display: none; }
+.tool-detail h3 { margin-top: 14px; font-size: 13px; color: var(--muted); }
+.tool-detail pre { margin-top: 6px; }
+.tool-detail ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }

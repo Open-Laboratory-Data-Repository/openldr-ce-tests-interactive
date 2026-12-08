@@ -1,0 +1,519 @@
+// The run view the page shows, built the same way for the kit's own run (kit-run.mjs) and for a run folder
+// made by ti run (loadRunFolder here). Read only.
+import { readdirSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
+import { join, extname, basename } from 'node:path';
+import { createHmac, randomBytes } from 'node:crypto';
+import { parseChecklist } from './checklist.mjs';
+import { readScores, problems as resultProblems, whereRunIs, scoreKind } from './results.mjs';
+import { parseProgress } from './progress.mjs';
+import { cleanText } from './clean.mjs';
+import { cleanEvent } from './events.mjs';
+import { ownerAlive } from './owner.mjs';
+
+const FEED_MAX = 300;
+const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
+const POINTS = { pass: 1, fail: -1 };
+const TEXT_MAX = 4000;
+const LABEL_MAX = 60;
+const TOOL_LABEL_MAX = 200;
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const EVENTS_SHOWN = 200;
+const EVENT_LINE_MAX = 1024 * 1024;
+const RESULT_SCAN_MAX = 8 * 1024 * 1024;
+// The most bytes read from the end of events.jsonl for the feed, and from any other run file.
+const TAIL_BYTES = 4 * 1024 * 1024;
+const FILE_MAX = 64 * 1024 * 1024;
+const STAMP = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,3})?Z$/;
+const stampOf = (t) => (typeof t === 'string' && STAMP.test(t) ? t : '');
+const ROW = /^[A-Z][0-9]+$/;
+const rowOfEvent = (r) => (typeof r === 'string' && ROW.test(r) ? r : null);
+
+// Opens a file directly in its folder for reading: never through a link, and never anything but a
+// regular file (a pipe or a folder fails with ENOTREG). O_NONBLOCK keeps a named pipe from stalling.
+function openRegular(path) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const st = fstatSync(fd);
+  if (!st.isFile()) { closeSync(fd); throw Object.assign(new Error('not a regular file'), { code: 'ENOTREG' }); }
+  return { fd, size: st.size };
+}
+
+// A whole regular file as text, at most max bytes (EFBIG past that).
+export function readRegular(path, max = FILE_MAX) {
+  const { fd, size } = openRegular(path);
+  try {
+    if (size > max) throw Object.assign(new Error('too large'), { code: 'EFBIG' });
+    const buf = Buffer.alloc(size);
+    let n = 0;
+    for (let got; n < size && (got = readSync(fd, buf, n, size - n, n)) > 0;) n += got;
+    return buf.subarray(0, n).toString('utf8');
+  } finally { closeSync(fd); }
+}
+
+// Opens a folder without following a link and calls fn with a path that reaches it through the open
+// descriptor (/proc/self/fd/N), so every read fn makes stays in that folder even if its name is swapped
+// later. Throws when the folder is missing, a link or not a folder.
+export function withDir(path, fn) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try { return fn(`/proc/self/fd/${fd}`); } finally { closeSync(fd); }
+}
+
+// fn with the run's evidence folder held open, or null when it is missing, a link or not a folder.
+export function withEvidence(dir, fn) {
+  let opened = false;
+  try {
+    return withDir(join(dir, 'evidence'), (p) => { opened = true; return fn(p); });
+  } catch (e) {
+    if (opened) throw e;
+    return null;
+  }
+}
+
+// Bounded text for the page: cleaned, and cut with a note when long.
+export function bounded(text, max = TEXT_MAX) {
+  const t = cleanText(text);
+  return t.length <= max ? t : `${t.slice(0, max)} (cut, ${t.length - max} more characters)`;
+}
+
+// Evidence names are agent-written and may hold short secrets, so the page never sees them. It gets an
+// opaque reference, keyed by a secret of this process so a short name cannot be guessed back from it, and
+// a generic label. A reference names one file: a new or removed file never moves it to another.
+// The server turns a reference back into a name with evidenceName. Names with other characters are not listed.
+const REF_KEY = randomBytes(32);
+const IMAGE = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const TEXT = new Set(['.txt', '.log', '.md']);
+const refOf = (id, name) => `${id}-${createHmac('sha256', REF_KEY).update(name).digest('hex').slice(0, 16)}`;
+
+function labelled(id, names) {
+  const n = { Screenshot: 0, 'Text evidence': 0, File: 0 };
+  return names.map((name) => {
+    const ext = extname(name).toLowerCase();
+    const kind = IMAGE.has(ext) ? 'Screenshot' : TEXT.has(ext) ? 'Text evidence' : 'File';
+    n[kind] += 1;
+    return { ref: refOf(id, name), label: `${kind} ${n[kind]}` };
+  });
+}
+
+function evidenceByRow(dir, ids) {
+  let names = [];
+  try { names = withEvidence(dir, (p) => readdirSync(p).filter((n) => SAFE_NAME.test(n)).sort()) ?? []; } catch { /* none yet */ }
+  const out = new Map();
+  for (const id of ids) out.set(id, names.filter((f) => f.startsWith(`${id}-`) || f.startsWith(`${id}.`)));
+  return out;
+}
+
+export function evidenceName(dir, ref, ids) {
+  const m = /^([A-Z][0-9]+)-[0-9a-f]{16}$/.exec(String(ref));
+  if (!m || !ids.includes(m[1])) return null;
+  return evidenceByRow(dir, [m[1]]).get(m[1]).find((name) => refOf(m[1], name) === ref) ?? null;
+}
+
+// Reads a file of the run. A missing file is empty; any other failure is a problem.
+export function reader(dir, problems) {
+  return (name) => {
+    try { return readRegular(join(dir, name)); } catch (e) {
+      if (e.code !== 'ENOENT') problems.push(`${name}: could not be read (${e.code})`);
+      return '';
+    }
+  };
+}
+
+function baselineScore(ids, rows, column) {
+  let score = 0;
+  let covers = 0;
+  for (const id of ids) {
+    const kind = scoreKind(rows.get(id)?.baseline?.[column] ?? '');
+    if (!SCORED.includes(kind)) continue;
+    covers += 1;
+    score += POINTS[kind] ?? 0;
+  }
+  return { score, covers };
+}
+
+// The view from what a run's files say. checklist: the operator's full checklist; theirs: the copy the
+// agent read; state and ended: the caller's reading of the run; feed: its events, any order.
+export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt }) {
+  const meta = whereRunIs(resultsMd);
+  const scores = readScores(resultsMd);
+
+  // The run's own checklist copy is what the agent read, so its words win. A row it words differently,
+  // or cannot vouch for (no copy, or the row is not in it), leaves the baseline comparison and shows the
+  // imported words.
+  const unverified = new Set();
+  if (present) {
+    problems.push(...resultProblems(resultsMd, checklist.ids));
+    for (const rid of progress.noEnd) problems.push(`${rid}: no END line`);
+    for (const rid of theirs.ids) if (!checklist.rows.has(rid)) problems.push(`${rid}: in the run's checklist but not in this one`);
+    if (theirs.ids.length === 0) problems.push("checklist.md: the run's own checklist is missing");
+    for (const rid of checklist.ids) {
+      const a = checklist.rows.get(rid);
+      const b = theirs.rows.get(rid);
+      if (!b) {
+        unverified.add(rid);
+        if (theirs.ids.length > 0) problems.push(`${rid}: not in the run's checklist`);
+      } else if (a.step !== b.step || a.passWhen !== b.passWhen || a.needs.join() !== b.needs.join()) {
+        unverified.add(rid);
+        problems.push(`${rid}: the run's checklist words it differently`);
+      }
+    }
+  }
+  const wording = (rid) => theirs.rows.get(rid) ?? checklist.rows.get(rid);
+  const evidence = evidenceByRow(dir, checklist.ids);
+  const stoppedAt = (meta['Stopped at (if stopped)'] ?? '').trim();
+
+  const openRaw = progress.open && checklist.rows.has(progress.open.id) ? progress.open : null;
+  const open = ended ? null : openRaw;
+  const kindOf = (rid) => (scores.has(rid) ? scoreKind(scores.get(rid).score) : 'empty');
+  const stateOf = (rid) => {
+    if (open?.id === rid) return 'open';
+    if (ended && openRaw?.id === rid && kindOf(rid) === 'empty') return 'interrupted';
+    const k = kindOf(rid);
+    if (k !== 'empty') return k;
+    // The log says the row ended, but its score is not in the results file yet.
+    return progress.rows.get(rid)?.endedAt ? 'ended' : 'todo';
+  };
+
+  const rows = checklist.ids.map((rid) => {
+    const row = wording(rid);
+    const s = scores.get(rid) ?? { score: '', via: '', note: '' };
+    const p = progress.rows.get(rid);
+    return {
+      id: rid,
+      section: checklist.rows.get(rid).section,
+      step: bounded(row.step),
+      passWhen: bounded(row.passWhen),
+      root: checklist.rows.get(rid).root,
+      state: stateOf(rid),
+      score: bounded(s.score),
+      via: bounded(s.via, LABEL_MAX),
+      note: bounded(s.note),
+      startedAt: p?.startedAt ?? null,
+      endedAt: p?.endedAt ?? null,
+      noEnd: progress.noEnd.includes(rid),
+      evidence: labelled(rid, evidence.get(rid)),
+    };
+  });
+
+  const counts = { pass: 0, fail: 0, bug: 0, blocked: 0, given: 0 };
+  const scoredIds = [];
+  let cliOnly = 0;
+  for (const rid of checklist.ids) {
+    const k = kindOf(rid);
+    if (!SCORED.includes(k)) continue;
+    counts[k] += 1;
+    scoredIds.push(rid);
+    const via = scores.get(rid).via.split('+').map((v) => v.trim()).filter(Boolean);
+    if (via.length > 0 && via.every((v) => v === 'MCP' || v === 'CLI')) cliOnly += 1;
+  }
+  const agentScore = counts.pass - counts.fail;
+  const base = baselineScore(scoredIds.filter((rid) => !unverified.has(rid)), checklist.rows, settings.baseline.column);
+
+  let current = null;
+  if (open) {
+    const row = wording(open.id);
+    const limitMs = (settings.timeLimits[open.id] ?? settings.timeLimits.default) * 60000;
+    const elapsedMs = Math.max(0, now - new Date(open.startedAt));
+    current = {
+      id: open.id,
+      section: checklist.rows.get(open.id).section,
+      sectionTitle: checklist.sections.find((s) => s.letter === checklist.rows.get(open.id).section).title,
+      step: bounded(row.step),
+      passWhen: bounded(row.passWhen),
+      needs: row.needs.map((n) => ({ id: n, state: stateOf(n) })),
+      startedAt: open.startedAt,
+      elapsedMs,
+      limitMs,
+      overLimit: elapsedMs > limitMs,
+    };
+  }
+
+  feed.sort((a, b) => (a.t < b.t ? 1 : a.t > b.t ? -1 : 0));
+
+  return {
+    id,
+    kind,
+    dir,
+    title: settings.name,
+    state,
+    model: bounded(model ?? meta['Model (exact ID)'] ?? '', LABEL_MAX),
+    startedAt: bounded(startedAt ?? meta['Started (date, time)'] ?? '', LABEL_MAX),
+    stoppedAt: bounded(stoppedAt),
+    current,
+    sections: checklist.sections.map((s) => ({ letter: s.letter, title: s.title, ids: s.ids })),
+    rows,
+    scores: {
+      agent: agentScore,
+      unattended: agentScore,
+      reviewed: agentScore,
+      scored: scoredIds.length,
+      total: checklist.ids.length,
+      counts,
+      cliOnly,
+      baseline: { label: settings.baseline.label, score: base.score, covers: base.covers, total: checklist.ids.length },
+    },
+    feed: feed.slice(0, FEED_MAX),
+    problems,
+    controls: false,
+  };
+}
+
+// The last lines of a file, each with the byte offset it starts at, read backwards in chunks. At most
+// TAIL_BYTES are read, so a huge or unfinished file stays cheap. A line cut by the read's start, an
+// unfinished last line and a line over EVENT_LINE_MAX are left out; skipped counts the last two kinds.
+function tailLines(file, count) {
+  let fd;
+  let size;
+  try { ({ fd, size } = openRegular(file)); } catch (e) { return { lines: [], skipped: 0, error: e.code === 'ENOENT' ? null : e.code ?? 'EIO' }; }
+  try {
+    let pos = size;
+    const chunks = [];
+    let newlines = 0;
+    while (pos > 0 && newlines <= count && size - pos < TAIL_BYTES) {
+      const n = Math.min(64 * 1024, pos, TAIL_BYTES - (size - pos));
+      pos -= n;
+      const chunk = Buffer.alloc(n);
+      readSync(fd, chunk, 0, n, pos);
+      chunks.push(chunk);
+      for (const b of chunk) if (b === 10) newlines += 1;
+    }
+    const buf = Buffer.concat(chunks.reverse());
+    const lines = [];
+    let skipped = 0;
+    // Unless the read reached the file's start, the first piece may be the end of an earlier line.
+    let start = pos > 0 ? buf.indexOf(10) + 1 : 0;
+    if (pos > 0 && start === 0) return { lines: [], skipped: 1, error: null };
+    while (start < buf.length) {
+      const end = buf.indexOf(10, start);
+      // A last line with no newline is still being written, or was cut: it is not read.
+      if (end < 0) { skipped += 1; break; }
+      if (end - start > EVENT_LINE_MAX) skipped += 1;
+      else {
+        const line = buf.subarray(start, end).toString('utf8');
+        if (line.trim()) lines.push({ offset: pos + start, line });
+      }
+      start = end + 1;
+    }
+    return { lines: lines.slice(-count), skipped, error: null };
+  } finally { closeSync(fd); }
+}
+
+// One feed item per event. The stored event is cleaned again by the writer's own rules (cleanEvent),
+// then only its kind's fields are kept. A tool gives its label and the offset its detail is read from; a
+// result gives no text. The time and row come from the stored event only when they have their plain form.
+function feedItem(stored, offset, secretCommands = []) {
+  let e;
+  try { e = cleanEvent(stored, { secretCommands, shown: new Set() }); } catch { e = { kind: 'system', text: 'An event could not be cleaned.' }; }
+  const base = { t: stampOf(stored.t), row: rowOfEvent(stored.row) };
+  switch (e.kind) {
+    case 'say': return { ...base, kind: 'say', text: bounded(e.text) };
+    case 'tool': {
+      const label = bounded(e.label, TOOL_LABEL_MAX);
+      return { ...base, kind: 'tool', label, text: label, eventId: String(offset) };
+    }
+    case 'result': return { ...base, kind: 'result', text: '', error: e.error === true };
+    case 'system': return { ...base, kind: 'system', text: bounded(e.text) };
+    case 'log': return { ...base, kind: 'log', text: bounded(e.line) };
+    case 'verdict': return { ...base, kind: 'verdict', text: bounded(`${e.row ?? ''} ${e.score ?? ''}`.trim(), LABEL_MAX) };
+    case 'unknown': return { ...base, kind: 'system', text: 'The agent sent something this page does not show.' };
+    default: return { ...base, kind: 'system', text: 'An event of an unknown kind was left out.' };
+  }
+}
+
+// A runner state of running with no runner alive is shown as stopped, and says so.
+function folderState(record, runnerAlive) {
+  const s = typeof record.state === 'string' && /^[a-z]{1,20}$/.test(record.state) ? record.state : 'unknown';
+  if ((s === 'running' || s === 'starting') && !runnerAlive) return { state: 'stopped', banner: 'The runner is gone. Use ti resume to go on.' };
+  const reason = (v) => (typeof v === 'string' && v.trim() ? bounded(v) : 'no reason given');
+  if (s === 'paused') return { state: s, banner: `The run is paused: ${reason(record.stoppedReason)}` };
+  if (s === 'failed') return { state: s, banner: `The run failed: ${reason(record.failure)}` };
+  return { state: s, banner: null };
+}
+
+// The run's pinned secret commands: the same list the writer cleaned with.
+const secretCommandsOf = (settings) => (Array.isArray(settings?.run?.secretCommands) ? settings.run.secretCommands.filter((c) => typeof c === 'string' && c !== '') : []);
+
+const agentOf = (record) => (record.agent === 'claude' || record.agent === 'codex' ? record.agent : 'unknown');
+
+function readRecord(dir, problems) {
+  try {
+    const r = JSON.parse(readRegular(join(dir, 'run.json')));
+    if (r !== null && typeof r === 'object' && !Array.isArray(r)) return r;
+  } catch (e) {
+    problems.push(`run.json: could not be read${e.code ? ` (${e.code})` : ''}`);
+    return {};
+  }
+  problems.push('run.json: could not be read');
+  return {};
+}
+
+// What the runs list shows for a run folder, from run.json, settings.json, its checklist copy and
+// results.md only: the event log is never read for the list.
+export function runSummary({ dir, id = basename(dir), alive = (o) => ownerAlive(o) }) {
+  const problems = [];
+  const record = readRecord(dir, problems);
+  const settings = JSON.parse(readRegular(join(dir, 'settings.json')));
+  const read = reader(dir, problems);
+  const ids = parseChecklist(read('checklist.md')).ids;
+  const scores = readScores(read('results.md'));
+  let scored = 0;
+  let unattended = 0;
+  for (const rid of ids) {
+    const k = scores.has(rid) ? scoreKind(scores.get(rid).score) : 'empty';
+    if (!SCORED.includes(k)) continue;
+    scored += 1;
+    unattended += POINTS[k] ?? 0;
+  }
+  const { state } = folderState(record, Boolean(record.owner) && alive(record.owner));
+  return {
+    id, title: settings.name, agent: agentOf(record), state, scored, total: ids.length, unattended,
+    startedAt: bounded(typeof record.startedAt === 'string' ? record.startedAt : '', LABEL_MAX),
+  };
+}
+
+// The view of a run folder made by ti run. operatorDir holds the full checklist, with the baseline; the
+// run's own copy has none. alive(owner) says whether the runner recorded in run.json still lives.
+export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new Date(), alive = (o) => ownerAlive(o) }) {
+  const problems = [];
+  const read = reader(dir, problems);
+  const record = readRecord(dir, problems);
+  const settings = JSON.parse(readRegular(join(dir, 'settings.json')));
+  const runMd = read('checklist.md');
+  let fullMd = runMd;
+  // The operator's copy is used only from a real folder, not a link.
+  try { fullMd = withDir(operatorDir, (p) => readRegular(join(p, 'checklist.md'))); } catch { fullMd = runMd; }
+  const checklist = parseChecklist(fullMd);
+  const theirs = parseChecklist(runMd);
+  const resultsMd = read('results.md');
+  const progress = parseProgress(read('progress.log'));
+
+  const feed = [];
+  let broken = 0;
+  const secrets = secretCommandsOf(settings);
+  const tail = tailLines(join(dir, 'events.jsonl'), EVENTS_SHOWN);
+  if (tail.error) problems.push(`events.jsonl: could not be read (${tail.error})`);
+  for (const { offset, line } of tail.lines) {
+    let e;
+    try { e = JSON.parse(line); } catch { broken += 1; continue; }
+    if (e === null || typeof e !== 'object' || Array.isArray(e)) { broken += 1; continue; }
+    feed.push(feedItem(e, offset, secrets));
+  }
+  if (tail.skipped) problems.push(`events.jsonl: ${tail.skipped} long or unfinished line${tail.skipped === 1 ? ' was' : 's were'} left out`);
+  if (broken) problems.push(`events.jsonl: ${broken} line${broken === 1 ? '' : 's'} could not be read`);
+
+  const runnerAlive = Boolean(record.owner) && alive(record.owner);
+  const { state, banner } = folderState(record, runnerAlive);
+  const view = buildView({
+    id, kind: 'folder', dir, checklist, settings, present: true, resultsMd, progress, theirs,
+    state, ended: state !== 'running', feed, problems, now,
+    model: typeof record.model === 'string' ? record.model : '',
+    startedAt: typeof record.startedAt === 'string' ? record.startedAt : '',
+  });
+  return {
+    ...view,
+    agent: agentOf(record),
+    banner,
+    stopReason: state === 'stopped' && typeof record.stoppedReason === 'string' ? bounded(record.stoppedReason) : '',
+    runnerAlive,
+  };
+}
+
+const safeField = (f) => ({
+  name: /^[A-Za-z0-9_./-]{1,80}$/.test(f?.name) ? f.name : '[odd]',
+  size: Number.isFinite(f?.size) ? f.size : 0,
+  kind: /^[a-z]{1,10}$/.test(f?.kind) ? f.kind : '[odd]',
+});
+
+// Reads the one line that starts at offset, or null when offset is not the start of a whole line.
+function lineAt(fd, offset, size) {
+  if (offset > 0) {
+    const before = Buffer.alloc(1);
+    readSync(fd, before, 0, 1, offset - 1);
+    if (before[0] !== 10) return null;
+  }
+  const cap = Math.min(EVENT_LINE_MAX + 1, size - offset);
+  const buf = Buffer.alloc(cap);
+  const n = readSync(fd, buf, 0, cap, offset);
+  const end = buf.subarray(0, n).indexOf(10);
+  if (end < 0) return null;
+  return { text: buf.subarray(0, end).toString('utf8'), next: offset + end + 1 };
+}
+
+// Calls each(line) for the whole lines from pos on, reading the file once in order and at most budget
+// bytes in all. A line over EVENT_LINE_MAX is skipped without being kept. Stops when each returns true.
+function scanLines(fd, pos, size, budget, each) {
+  const end = Math.min(size, pos + budget);
+  const chunk = Buffer.alloc(64 * 1024);
+  let parts = [];
+  let held = 0;
+  let skipping = false;
+  while (pos < end) {
+    const n = readSync(fd, chunk, 0, Math.min(chunk.length, end - pos), pos);
+    if (n <= 0) return;
+    pos += n;
+    let from = 0;
+    for (let i = chunk.indexOf(10, 0); i >= 0 && i < n; i = chunk.indexOf(10, from)) {
+      // The whole line's length counts, with the part held from earlier chunks.
+      if (!skipping && held + (i - from) <= EVENT_LINE_MAX) {
+        parts.push(chunk.subarray(from, i));
+        if (each(Buffer.concat(parts).toString('utf8'))) return;
+      }
+      parts = [];
+      held = 0;
+      skipping = false;
+      from = i + 1;
+    }
+    if (from < n && !skipping) {
+      held += n - from;
+      if (held > EVENT_LINE_MAX) { skipping = true; parts = []; } else parts.push(Buffer.from(chunk.subarray(from, n)));
+    }
+  }
+}
+
+// The call of the tool event that starts at eventId (a byte offset in events.jsonl), and its result from
+// the same attempt, when one follows within RESULT_SCAN_MAX bytes. Both are cleaned again by the writer's
+// own rules, with the run's pinned secret commands: an argument it would not show stays metadata, and a
+// result it would hide stays hidden. A call the writer already kept fields back from (a stored more, or
+// arguments it replaced with "[hidden]") keeps its result hidden.
+export function toolDetail(dir, eventId) {
+  if (!/^[0-9]{1,15}$/.test(String(eventId))) return null;
+  const offset = Number(eventId);
+  let secretCommands = [];
+  try { secretCommands = secretCommandsOf(JSON.parse(readRegular(join(dir, 'settings.json')))); } catch { return null; }
+  let fd;
+  let size;
+  try { ({ fd, size } = openRegular(join(dir, 'events.jsonl'))); } catch { return null; }
+  try {
+    if (offset >= size) return null;
+    const first = lineAt(fd, offset, size);
+    if (!first) return null;
+    let e;
+    try { e = JSON.parse(first.text); } catch { return null; }
+    if (e?.kind !== 'tool') return null;
+    const shown = new Set();
+    let call;
+    try { call = cleanEvent(e, { secretCommands, shown }); } catch { return null; }
+    const withheld = e.args === '[hidden]' || call.args === '[hidden]' || (Array.isArray(e.more) && e.more.length > 0);
+    const args = e.args === '[hidden]' ? '[hidden]' : call.args;
+    const stored = Array.isArray(e.more) ? e.more.map(safeField) : [];
+    const more = [...stored, ...(Array.isArray(call.more) ? call.more.map(safeField) : [])];
+    let result = null;
+    scanLines(fd, first.next, size, RESULT_SCAN_MAX, (text) => {
+      let r;
+      try { r = JSON.parse(text); } catch { return false; }
+      if (r?.kind !== 'result' || r.id !== e.id || r.attempt !== e.attempt) return false;
+      let shownText = '[hidden]';
+      if (!withheld) { try { shownText = cleanEvent(r, { secretCommands, shown }).text; } catch { shownText = '[hidden]'; } }
+      result = { text: bounded(shownText), error: r.error === true };
+      return true;
+    });
+    return {
+      server: call.server,
+      tool: call.tool,
+      label: bounded(call.label, TOOL_LABEL_MAX),
+      row: rowOfEvent(e.row),
+      t: stampOf(e.t),
+      args,
+      more,
+      result,
+    };
+  } finally { closeSync(fd); }
+}

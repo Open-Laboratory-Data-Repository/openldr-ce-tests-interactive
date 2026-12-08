@@ -16,10 +16,16 @@
   </div>
 </header>
 <main class="shell" data-tab="now">
+  <section id="runs-list" class="runs-list" aria-labelledby="runs-title" hidden>
+    <h1 id="runs-title">Checklist runs</h1>
+    <p class="muted runs-sub">The kit run, then each run made with ti run, newest first.</p>
+    <div id="runs" class="runs"></div>
+  </section>
+  <div id="run-ui">
   <div class="title-row">
     <div>
       <h1 id="title">Checklist run</h1>
-      <p class="title-meta"><span id="run-state" class="state" data-mode="idle">Waiting</span><span aria-hidden="true">·</span><span id="model"></span><span class="tag-ro">Read only</span></p>
+      <p class="title-meta"><span id="run-state" class="state" data-mode="idle">Waiting</span><span aria-hidden="true">·</span><span id="model"></span><span id="agent" class="muted"></span><span class="tag-ro">Read only</span><a class="back" href="/">All runs</a></p>
     </div>
   </div>
   <div id="banners" class="banners" role="status"></div>
@@ -67,6 +73,7 @@
         <div class="verdicts" id="verdicts"></div>
       </section>
     </aside>
+  </div>
   </div>
 </main>
 <dialog id="row-dialog" aria-labelledby="row-title">

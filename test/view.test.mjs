@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rowLabel, clock, coverageLine, banners, createSelection, openSections, liveCurrent } from '../web/view.mjs';
+import { feedTag, feedClock, whenStarted } from '../web/view.mjs';
 
 test('spoken labels', () => {
   assert.equal(rowLabel('C2', 'pass'), 'C2, passed');
@@ -65,4 +66,33 @@ test('the page moves the clock on from the time the view arrived', () => {
   assert.equal(liveCurrent(c, -10).elapsedMs, 60000);
   assert.equal(liveCurrent(null, 5000), null);
   assert.equal(c.elapsedMs, 60000);
+});
+
+test('banners show a run folder\'s own banner and its stop reason', () => {
+  assert.deepEqual(banners({ state: 'paused', banner: 'The run is paused: the kit run is going: x', current: null }), ['The run is paused: the kit run is going: x']);
+  assert.deepEqual(banners({ state: 'stopped', stoppedAt: '', stopReason: 'root row A1', banner: null, current: null }), ['The run stopped: root row A1']);
+});
+
+test('a feed line names its kind for the page', () => {
+  assert.equal(feedTag('tool'), 'Tool');
+  assert.equal(feedTag('result'), 'Result');
+  assert.equal(feedTag('say'), 'Agent');
+  assert.equal(feedTag('verdict'), 'Score');
+  assert.equal(feedTag('odd'), 'odd');
+});
+
+test('feed times are local: a UTC event time is moved to this computer\'s clock, a local stamp is kept', () => {
+  const d = new Date('2026-12-08T10:00:45.000Z');
+  const two = (n) => String(n).padStart(2, '0');
+  assert.equal(feedClock('2026-12-08T10:00:45.000Z'), `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`);
+  assert.equal(feedClock('2026-12-08T13:00:31'), '13:00:31');
+  assert.equal(feedClock('garbage'), '');
+});
+
+test('a start time is shown as a local date and minute, and free text stays as written', () => {
+  const d = new Date('2026-12-08T10:05:00.000Z');
+  const two = (n) => String(n).padStart(2, '0');
+  assert.equal(whenStarted('2026-12-08T10:05:00.000Z'), `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`);
+  assert.equal(whenStarted('2026-12-08 12:16 EAT'), '2026-12-08 12:16 EAT');
+  assert.equal(whenStarted(''), '');
 });

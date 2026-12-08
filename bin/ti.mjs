@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // ti serve [--port 7090] [--kit ~/cli-run] [--checklist checklists/openldr-ce] [--state ~/tests-interactive/state]
 //          [--evidence open|held|strict]
+//          [--runs ~/tests-interactive/runs] [--operator ~/tests-interactive/operator]
 // ti run <checklist folder> --agent claude|codex [--model <id>] [--keep-raw]
 // ti resume <run folder> [--keep-raw]
 // ti stop <run folder>
@@ -15,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const home = (p) => (p === '~' ? homedir() : p.startsWith('~/') ? resolve(homedir(), p.slice(2)) : resolve(p));
 const USAGE = `usage:
-  ti serve [--port 7090] [--kit ~/cli-run] [--checklist checklists/openldr-ce] [--state ~/tests-interactive/state] [--evidence open|held|strict]
+  ti serve [--port 7090] [--kit ~/cli-run] [--checklist checklists/openldr-ce] [--state ~/tests-interactive/state] [--evidence open|held|strict] [--runs ~/tests-interactive/runs] [--operator ~/tests-interactive/operator]
   ti run <checklist folder> --agent claude|codex [--model <id>] [--keep-raw]
   ti resume <run folder> [--keep-raw]
   ti stop <run folder>
@@ -49,13 +50,13 @@ const [command, ...rest] = process.argv.slice(2);
 
 if (command === 'serve') {
   const { serve } = await import('../src/server.mjs');
-  const { words, opts: given } = parse(rest, { options: ['port', 'kit', 'checklist', 'state', 'evidence'] });
+  const { words, opts: given } = parse(rest, { options: ['port', 'kit', 'checklist', 'state', 'evidence', 'runs', 'operator'] });
   if (words.length) fail();
-  const opts = { port: '7090', kit: '~/cli-run', checklist: resolve(repo, 'checklists/openldr-ce'), state: '~/tests-interactive/state', evidence: undefined, ...given };
+  const opts = { port: '7090', kit: '~/cli-run', checklist: resolve(repo, 'checklists/openldr-ce'), state: '~/tests-interactive/state', evidence: undefined, runs: '~/tests-interactive/runs', operator: '~/tests-interactive/operator', ...given };
   const port = Number(opts.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail('--port must be a number from 1 to 65535');
   try {
-    await serve({ port, kitDir: home(opts.kit), checklistDir: home(opts.checklist), stateDir: home(opts.state), evidenceMode: opts.evidence });
+    await serve({ port, kitDir: home(opts.kit), checklistDir: home(opts.checklist), stateDir: home(opts.state), evidenceMode: opts.evidence, runsRoot: home(opts.runs), operatorRoot: home(opts.operator) });
   } catch (e) {
     console.error(`ti: ${e.message}`);
     process.exit(1);

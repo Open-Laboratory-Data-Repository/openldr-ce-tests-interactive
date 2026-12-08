@@ -51,3 +51,34 @@ export function runFolderFixture({ run = {}, brief = 'Brief for {{RUN}}.\n', pro
   if (prompt !== null) writeFileSync(join(dir, 'section-prompt.md'), prompt);
   return dir;
 }
+
+const RUN_CHECKLIST = `# Mini
+
+## A. Root
+
+| ID | Step | Pass when | Needs | Claude |
+|----|------|-----------|-------|--------|
+| A1 | **root** Do a. | a | | PASS |
+| A2 | Do b. | b | A1 | PASS |
+`;
+
+// A run folder as ti run makes it, under runsRoot, with its operator copy under operatorRoot.
+// lines: raw events.jsonl lines (objects are written as JSON). record: run.json fields on top.
+export async function fixtureRunFolder({ runsRoot, operatorRoot, agent = 'claude', lines = [], record = {}, evidence = {}, now = new Date('2026-12-08T10:00:00'), evidenceMode = 'open' } = {}) {
+  const { loadChecklistFolder } = await import('../src/checklist.mjs');
+  const { createRunFolder, writeRun } = await import('../src/run-folder.mjs');
+  const src = tmp();
+  writeFileSync(join(src, 'checklist.md'), RUN_CHECKLIST);
+  writeFileSync(join(src, 'settings.json'), JSON.stringify({
+    name: 'Mini', timeLimits: { default: 15 }, evidence: evidenceMode, heldRows: ['A1'], baseline: { column: 'Claude', label: 'Dec 4 Claude' },
+    run: { agents: { claude: { model: 'claude-sonnet-5-5' }, codex: { model: 'gpt-6.2-sol' } }, addDirs: [], allowedTools: [], mcpServers: {}, notes: { start: {}, resume: 'x', resumeExtra: {} } },
+  }));
+  writeFileSync(join(src, 'brief.md'), 'Brief\n');
+  writeFileSync(join(src, 'section-prompt.md'), 'Section\n');
+  const model = agent === 'codex' ? 'gpt-6.2-sol' : 'claude-sonnet-5-5';
+  const made = createRunFolder({ folder: loadChecklistFolder(src), agent, model, runsRoot, operatorRoot, now, clone: () => 'abc' });
+  writeRun(made.dir, { state: 'running', resumable: true, owner: { pid: 111, bootId: 'boot', start: 1 }, ...record });
+  if (lines.length) writeFileSync(join(made.dir, 'events.jsonl'), lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n');
+  for (const [name, bytes] of Object.entries(evidence)) writeFileSync(join(made.dir, 'evidence', name), bytes);
+  return made;
+}
