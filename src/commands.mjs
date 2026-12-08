@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { loadChecklistFolder, parseChecklist } from './checklist.mjs';
 import { createRunFolder, readRun, writeRun } from './run-folder.mjs';
-import { takeLocks, reclaimLocks, freeRunLocks, listLocks, unlockLocks, resourceKey } from './locks.mjs';
+import { takeLocks, reclaimLocks, freeRunLocks, listLocks, unlockLocks, resourceKey, locksFree } from './locks.mjs';
 import { runChecklist } from './runner.mjs';
 import { kitBusy, environmentInTheWay } from './preflight.mjs';
 import { ownerNow, ownerAlive } from './owner.mjs';
@@ -27,7 +27,8 @@ export const DEFAULT_ROOTS = {
   homes: '~/tests-interactive/agent-home',
 };
 
-export const expandRoots = (roots = {}) => Object.fromEntries(Object.entries({ ...DEFAULT_ROOTS, ...roots }).map(([k, v]) => [k, expandHome(v)]));
+// A root left undefined keeps its default.
+export const expandRoots = (roots = {}) => Object.fromEntries(Object.entries({ ...DEFAULT_ROOTS, ...Object.fromEntries(Object.entries(roots).filter(([, v]) => v !== undefined)) }).map(([k, v]) => [k, expandHome(v)]));
 
 const readRunOrNull = (dir) => { try { return readRun(dir); } catch { return null; } };
 
@@ -89,7 +90,7 @@ export function realDeps({ kitDir = '~/cli-run' } = {}) {
 }
 
 // The lock keys a run's settings name: its folders and ports.
-function lockKeys(run) {
+export function lockKeys(run) {
   const lock = run.environment?.lock ?? {};
   return [...(lock.folders ?? []).map((folder) => resourceKey({ folder })), ...(lock.ports ?? []).map((port) => resourceKey({ port }))];
 }
@@ -138,6 +139,52 @@ async function drive({ dir, id, agent, home, owner, keepRaw, roots, deps }) {
   return code;
 }
 
+// The words ti run uses for locks it could not take, with one line per lock in the way.
+export function locksText(taken, what = 'Not started') {
+  const held = (taken.held ?? []).map((h) => `  ${h.key}: run ${h.lock?.run ?? 'unknown'}${h.stale ? ', its runner is gone (stale)' : ''}`);
+  return [`${what}: the locks are ${taken.reason}.`, ...held].join('\n');
+}
+
+// The checklist folder and the rows a run of it would cover, checked as ti run checks them.
+// { error } in ti run's words, or { folder, run, scope }; scope is null for the whole checklist.
+export function runPlan({ checklistDir, rows = null, install = 'clean', deps }) {
+  let folder;
+  try { folder = deps.loadFolder(checklistDir); } catch (e) { return { error: `ti run: ${e.message}` }; }
+  const run = folder.settings.run;
+  if (!run) return { error: 'This checklist has no run block, so it cannot be run.' };
+  let scope = null;
+  if (rows !== null && rows !== undefined) {
+    const picked = parseRows(rows, folder.checklist);
+    if (!picked.ok) return { error: `Not started: ${picked.error}` };
+    // Naming every row is the whole checklist.
+    if (picked.chosen.length < folder.checklist.ids.length) scope = { ...resolveScope(folder.checklist, picked.chosen), install };
+  }
+  return { folder, run, scope };
+}
+
+// What stops a run of these settings starting right now, in ti run's words, each its own entry: the agent's
+// configuration check (when an agent is named), the kit run, the locks, and an install in the way.
+// obstacles: the environment check's own lines, for the page's removal offer.
+export async function startBlockers({ run, agent = null, model, install = 'clean', roots, deps }) {
+  const blockers = [];
+  if (agent) {
+    const home = deps.prepareHome(agent, roots.homes);
+    const probe = deps.probeOk(agent, withModel(run, agent, model ?? run.agents[agent].model), home);
+    if (probe) blockers.push(`Not started: ${probe}`);
+  }
+  if (run.environment) {
+    const busy = deps.kitBusy();
+    if (busy) blockers.push(`Not started: the kit run is going: ${busy}`);
+  }
+  try {
+    const free = locksFree(roots.locks, lockKeys(run), { alive: deps.alive });
+    if (!free.ok) blockers.push(locksText(free));
+  } catch (e) { blockers.push(`Not started: ${e.message}`); }
+  const obstacles = await deps.inTheWay(run.environment, { install });
+  if (obstacles.length) blockers.push([install === 'reuse' ? 'Not started: the install cannot be reused.' : 'Not started: an earlier install is in the way.', ...obstacles.map((o) => `  ${o}`)].join('\n'));
+  return { blockers, obstacles };
+}
+
 function refuse(deps, text) {
   deps.out(text);
   return 1;
@@ -148,18 +195,10 @@ function refuse(deps, text) {
 export async function cmdRun({ checklistDir, agent, model, rows = null, install = 'clean', by = 'local', keepRaw = false, roots, deps }) {
   if (install === 'both') return refuse(deps, 'Choose --reuse or --clean, not both.');
   if (by !== 'local' && !/^tailscale:\S+$/.test(by)) return refuse(deps, 'Not started: --by must be local or tailscale:<name>.');
-  let folder;
-  try { folder = deps.loadFolder(checklistDir); } catch (e) { return refuse(deps, `ti run: ${e.message}`); }
-  const run = folder.settings.run;
-  if (!run) return refuse(deps, 'This checklist has no run block, so it cannot be run.');
+  const plan = runPlan({ checklistDir, rows, install, deps });
+  if (plan.error) return refuse(deps, plan.error);
+  const { folder, run, scope } = plan;
   if (!Object.hasOwn(run.agents ?? {}, agent)) return refuse(deps, `${agent} is not an agent of this checklist.`);
-  let scope = null;
-  if (rows !== null && rows !== undefined) {
-    const picked = parseRows(rows, folder.checklist);
-    if (!picked.ok) return refuse(deps, `Not started: ${picked.error}`);
-    // Naming every row is the whole checklist.
-    if (picked.chosen.length < folder.checklist.ids.length) scope = { ...resolveScope(folder.checklist, picked.chosen), install };
-  }
   if (install === 'reuse' && !scope) return refuse(deps, 'Reuse needs some rows; the whole checklist runs clean.');
   const effective = model ?? run.agents[agent].model;
   const home = deps.prepareHome(agent, roots.homes);
@@ -183,9 +222,8 @@ export async function cmdRun({ checklistDir, agent, model, rows = null, install 
   let taken;
   try { taken = takeLocks(roots.locks, keys, { run: made.id, owner, alive: deps.alive }); } catch (e) { taken = { ok: false, reason: e.message, held: [] }; }
   if (!taken.ok) {
-    const held = (taken.held ?? []).map((h) => `  ${h.key}: run ${h.lock?.run ?? 'unknown'}${h.stale ? ', its runner is gone (stale)' : ''}`);
     writeRun(made.dir, { state: 'failed', failure: `the locks could not be taken: ${taken.reason}`, resumable: false });
-    return refuse(deps, [`Not started: the locks are ${taken.reason}.`, ...held].join('\n'));
+    return refuse(deps, locksText(taken));
   }
   writeRun(made.dir, { owner, preflight: { probe: 'pass', kit: run.environment ? 'idle' : 'not checked', environment: install === 'reuse' ? 'reused' : 'clean', locks: keys } });
   return drive({ dir: made.dir, id: made.id, agent, home, owner, keepRaw, roots, deps });

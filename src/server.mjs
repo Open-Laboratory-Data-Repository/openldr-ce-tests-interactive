@@ -14,6 +14,9 @@ import { cleanText } from './clean.mjs';
 import { originAllowed, tailnetIdentity, serveTailnet } from './access.mjs';
 import { checkRequest, appendRequest, NOTE_MAX } from './control.mjs';
 import { compareRuns, compareWithBaseline } from './compare.mjs';
+import { createStarter } from './start.mjs';
+import { expandRoots, realDeps } from './commands.mjs';
+import { removalDeps, removalPlan, removeInstall } from './removal.mjs';
 
 const WEB = new URL('../web/', import.meta.url);
 const STATIC = {
@@ -65,7 +68,7 @@ function readBytes(req, max) {
   });
 }
 
-export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot, evidenceMode, identify, allowedOrigins, pollMs = 2000, alive, runAlive }) {
+export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot, evidenceMode, identify, allowedOrigins, pollMs = 2000, alive, runAlive, starter = null }) {
   // Checked before the state folder is made or its mode changed: the kit folder is never written.
   if (stateOverlapsKit(stateDir, kitDir)) throw new Error('--state must be outside --kit, which is read only');
   const releases = createReleases(stateDir);
@@ -323,6 +326,17 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     res.on('close', () => { clearInterval(poll); clearInterval(ping); });
   }
 
+  // Starting a run and clearing an install: the page's own origin only, a small JSON body, who asked.
+  async function startRoute(req, res, what, who) {
+    if (!originAllowed(req.headers.origin, origins())) return send(res, 403, { error: 'wrong origin' });
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'send JSON' });
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, e.status ?? 400, { error: 'bad request' }, JSON_TYPE, { connection: 'close' }); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return send(res, 400, { error: 'bad request' });
+    const r = what === 'start' ? await starter.start(body, who) : await starter[what](body);
+    return send(res, r.status, r.body);
+  }
+
   async function handle(req, res) {
     // The Host check stops a page on another site reaching this one by pointing its name at us.
     if (!origins().includes(`http://${req.headers.host}`)) return send(res, 403, { error: 'wrong host' });
@@ -338,6 +352,7 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
         return send(res, 200, body, type, path === '/' ? PAGE_HEADERS : {});
       }
       if (path === '/api/runs') return send(res, 200, list());
+      if (path === '/api/checklists') return send(res, 200, starter ? starter.list() : []);
       // Two runs side by side, or a run and its own baseline column.
       if (path === '/api/compare') {
         const aId = url.searchParams.get('a') ?? '';
@@ -389,6 +404,8 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
       }
     }
     if (req.method === 'POST') {
+      const st = /^\/api\/start(?:\/(preview|remove))?$/.exec(path);
+      if (st && starter) return startRoute(req, res, st[1] ?? 'start', who);
       const c = /^\/api\/runs\/([^/]+)\/control$/.exec(path);
       if (c) return control(req, res, c[1], who);
       const r = /^\/api\/runs\/([^/]+)\/review(\/pictures)?$/.exec(path);
@@ -418,10 +435,20 @@ export function startupLine(port, kitDir) {
 }
 
 // Loopback is the operator; the Tailscale address serves only the same Tailscale person.
-export async function serve({ port = 7090, kitDir, checklistDir, stateDir, evidenceMode, runsRoot, operatorRoot }) {
+// One starter serves both listeners, so a start or a removal from either holds the other off.
+export async function serve({ port = 7090, kitDir, checklistDir, checklistsDir, stateDir, evidenceMode, runsRoot, operatorRoot }) {
   if (evidenceMode !== undefined && !MODES.includes(evidenceMode)) throw new Error(`--evidence must be one of ${MODES.join(', ')}`);
   const folder = loadChecklistFolder(checklistDir);
-  const common = { kitDir, folder, stateDir, evidenceMode, runsRoot, operatorRoot };
+  const rdeps = removalDeps(stateDir);
+  const starter = checklistsDir ? createStarter({
+    checklistsDir,
+    stateDir,
+    kitDir,
+    roots: expandRoots({ runs: runsRoot, operator: operatorRoot }),
+    deps: realDeps({ kitDir }),
+    removal: { plan: (env) => removalPlan(env, rdeps), remove: (env, token) => removeInstall(env, token, rdeps) },
+  }) : null;
+  const common = { kitDir, folder, stateDir, evidenceMode, runsRoot, operatorRoot, starter };
   const local = createServer({ ...common, identify: async () => 'local', allowedOrigins: [`http://127.0.0.1:${port}`, `http://localhost:${port}`] });
   await new Promise((resolve, reject) => { local.once('error', reject); local.listen(port, '127.0.0.1', resolve); });
   console.log(startupLine(port, kitDir));

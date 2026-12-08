@@ -1,0 +1,198 @@
+// Starting a run from the page, and clearing an earlier install first. The page server holds one starter,
+// shared by its loopback and Tailscale listeners, so one start or one removal happens at a time across both.
+// A start runs `ti run` detached, exactly as the command line would, with --by naming who asked.
+import { spawn as nodeSpawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadChecklistFolder } from './checklist.mjs';
+import { lockKeys, locksText, runPlan, startBlockers } from './commands.mjs';
+import { freeRunLocks, takeLocks } from './locks.mjs';
+import { localStamp } from './preflight.mjs';
+import { readRun } from './run-folder.mjs';
+
+const BIN = fileURLToPath(new URL('../bin/ti.mjs', import.meta.url));
+const RUN_ID = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9-]+$/;
+const CHECKLIST_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/;
+const ROWS_MAX = 500;
+const INSTALLS = ['clean', 'reuse'];
+
+const loadOrNull = (dir) => { try { return loadChecklistFolder(dir); } catch { return null; } };
+
+// The checklists the page can start: each folder of dir with a run block, with its agents' models and rows.
+export function checklistList(dir) {
+  let names;
+  try { names = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { return []; }
+  const out = [];
+  for (const id of names) {
+    if (!CHECKLIST_ID.test(id)) continue;
+    const f = loadOrNull(join(dir, id));
+    if (!f?.settings.run) continue;
+    out.push({
+      id,
+      name: f.settings.name,
+      agents: Object.fromEntries(Object.entries(f.settings.run.agents ?? {}).map(([a, s]) => [a, { model: s.model }])),
+      sections: f.checklist.sections.map((s) => ({ letter: s.letter, title: s.title, rows: s.ids.map((rid) => ({ id: rid, step: f.checklist.rows.get(rid).step })) })),
+    });
+  }
+  return out;
+}
+
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+let logCount = 0;
+
+// Spawns `ti run <args>` detached, its output in a private log under stateDir/starts. Answers { id } only once
+// started(id) says the run took its locks; a folder line alone proves only that the folder exists. A child
+// that ends first answers what it printed. One that has not started within waitMs is stopped (its process
+// group, SIGTERM, then SIGKILL after stopMs), so it can no longer start once the answer is given.
+export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kill = (pid, sig) => process.kill(pid, sig), waitMs = 20000, stopMs = 5000, pollMs = 100 }) {
+  const dir = join(stateDir, 'starts');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  logCount += 1;
+  const log = join(dir, `${localStamp()}-${process.pid}-${logCount}.log`);
+  const fd = openSync(log, 'wx', 0o600);
+  let ended = false;
+  let pid = null;
+  try {
+    const child = spawn(process.execPath, [BIN, ...args], { detached: true, stdio: ['ignore', fd, fd] });
+    pid = child.pid ?? null;
+    child.on('exit', () => { ended = true; });
+    child.on('error', () => { ended = true; });
+    child.unref();
+  } catch {
+    ended = true;
+  } finally {
+    closeSync(fd);
+  }
+  const read = () => { try { return readFileSync(log, 'utf8'); } catch { return ''; } };
+  const idOf = (text) => {
+    const nl = text.indexOf('\n');
+    const first = nl >= 0 ? text.slice(0, nl).trim() : '';
+    return isAbsolute(first) && RUN_ID.test(basename(first)) ? basename(first) : null;
+  };
+  const said = (text) => text.trim().split('\n').filter((l) => !(isAbsolute(l.trim()) && RUN_ID.test(basename(l.trim())))).slice(0, 20).join('\n');
+  const notStarted = { error: `The run did not start. See ${log}.`, log };
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const id = idOf(read());
+    if (id && started(id)) return { id };
+    if (ended) {
+      // One more look: the run may have taken its locks, or said why not, just before it ended.
+      const text = read();
+      const last = idOf(text);
+      if (last && started(last)) return { id: last };
+      return said(text) ? { error: said(text), log } : notStarted;
+    }
+    if (Date.now() >= deadline) break;
+    await sleep(pollMs);
+  }
+  const late = idOf(read());
+  if (late && started(late)) return { id: late };
+  // Stopped, and the answer waits for its exit: until then it could still take its locks.
+  const signal = (sig) => { try { kill(-pid, sig); } catch (e) { if (e.code === 'ESRCH') ended = true; } };
+  if (pid) {
+    signal('SIGTERM');
+    const stopBy = Date.now() + stopMs;
+    while (!ended && Date.now() < stopBy) await sleep(pollMs);
+    if (!ended) signal('SIGKILL');
+    while (!ended) await sleep(pollMs);
+  }
+  const after = idOf(read());
+  if (after && started(after)) return { id: after };
+  return notStarted;
+}
+
+// One starter per server process. busy is 'start' or 'remove' while either is under way; the other waits
+// its turn with a 409. A removal holds it from its first check to its last step.
+// kitDir and roots are the server's own; the run it starts is given the same, so the page can show it.
+export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, removal, launch, spawn }) {
+  let busy = null;
+  const busyText = () => (busy === 'start' ? 'A run is starting.' : 'An install is being removed.');
+  // A run has started once it has written its preflight, which it does only after its locks are all taken.
+  // Its run lock alone is not enough: it is written first and is undone if another lock cannot be taken.
+  const started = (id) => Boolean((() => { try { return readRun(join(roots.runs, id)).preflight; } catch { return null; } })());
+  const launchRun = launch ?? ((args) => startRun({ args, stateDir, started, ...(spawn ? { spawn, pollMs: 5 } : {}) }));
+  const sameRoots = ['--runs', roots.runs, '--operator', roots.operator, ...(kitDir ? ['--kit', kitDir] : [])];
+  const loadDeps = { ...deps, loadFolder: loadChecklistFolder };
+
+  // The checklist folder a request names: only one the list shows.
+  const folderOf = (id) => (typeof id === 'string' && CHECKLIST_ID.test(id) && checklistList(checklistsDir).some((c) => c.id === id) ? join(checklistsDir, id) : null);
+  const rowsOk = (rows) => rows === null || rows === undefined || (typeof rows === 'string' && rows.length <= ROWS_MAX);
+  const bad = (error) => ({ status: 400, body: { error } });
+
+  async function preview({ checklist, rows = null, install = 'clean' } = {}) {
+    const dir = folderOf(checklist);
+    if (!dir) return { status: 404, body: { error: 'no such checklist' } };
+    if (!rowsOk(rows) || !INSTALLS.includes(install)) return bad('bad rows or install');
+    const plan = runPlan({ checklistDir: dir, rows, install, deps: loadDeps });
+    if (plan.error) return { status: 200, body: { chosen: [], setup: [], blockers: [plan.error], removal: null } };
+    const { run, scope, folder } = plan;
+    const blockers = [];
+    if (install === 'reuse' && !scope) blockers.push('Reuse needs some rows.');
+    const found = await startBlockers({ run, install, roots, deps });
+    blockers.push(...found.blockers);
+    const offer = install === 'clean' && found.obstacles.length ? await removal.plan(run.environment) : null;
+    return { status: 200, body: { chosen: scope ? scope.chosen : [...folder.checklist.ids], setup: scope ? scope.setup : [], blockers, removal: offer } };
+  }
+
+  async function remove({ checklist, token } = {}) {
+    const dir = folderOf(checklist);
+    if (!dir) return { status: 404, body: { error: 'no such checklist' } };
+    if (typeof token !== 'string') return bad('no token');
+    if (busy) return { status: 409, body: { error: busyText() } };
+    busy = 'remove';
+    try {
+      const plan = runPlan({ checklistDir: dir, deps: loadDeps });
+      if (plan.error) return { status: 409, body: { error: plan.error } };
+      const run = plan.run;
+      if (run.environment) {
+        const kit = deps.kitBusy();
+        if (kit) return { status: 409, body: { error: `Not removed: the kit run is going: ${kit}` } };
+      }
+      // No run may hold any lock, and the removal holds the environment's locks on disk until it is done,
+      // so a ti run or ti resume from a terminal cannot begin on it meanwhile.
+      const owner = deps.owner();
+      const id = `removal-${localStamp().replace(/[-:]/g, '').replace('T', '-')}`;
+      let taken;
+      try { taken = takeLocks(roots.locks, lockKeys(run), { run: id, owner, alive: deps.alive, alone: true }); } catch (e) { taken = { ok: false, reason: e.message, held: [] }; }
+      if (!taken.ok) return { status: 409, body: { error: locksText(taken, 'Not removed') } };
+      try {
+        const r = await removal.remove(run.environment, token);
+        return { status: r.status, body: r };
+      } finally {
+        try { freeRunLocks(roots.locks, id, { owner, alive: deps.alive }); } catch { /* ti status shows it */ }
+      }
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function start({ checklist, agent, model, rows = null, install = 'clean' } = {}, by) {
+    const dir = folderOf(checklist);
+    if (!dir) return { status: 404, body: { error: 'no such checklist' } };
+    if (!rowsOk(rows) || !INSTALLS.includes(install)) return bad('bad rows or install');
+    if (model !== undefined && model !== null && (typeof model !== 'string' || !MODEL.test(model))) return bad('bad model');
+    if (busy) return { status: 409, body: { error: busyText() } };
+    busy = 'start';
+    try {
+      const plan = runPlan({ checklistDir: dir, rows, install, deps: loadDeps });
+      if (plan.error) return { status: 409, body: { error: plan.error } };
+      const { run } = plan;
+      if (typeof agent !== 'string' || !Object.hasOwn(run.agents ?? {}, agent)) return bad('not an agent of this checklist');
+      if (install === 'reuse' && !plan.scope) return { status: 409, body: { error: 'Reuse needs some rows.' } };
+      const found = await startBlockers({ run, agent, model: model ?? undefined, install, roots, deps });
+      if (found.blockers.length) return { status: 409, body: { error: found.blockers.join('\n') } };
+      const args = ['run', dir, '--agent', agent];
+      if (model) args.push('--model', model);
+      if (rows !== null && rows !== undefined) args.push('--rows', rows);
+      args.push(install === 'reuse' ? '--reuse' : '--clean', '--by', by, ...sameRoots);
+      const r = await launchRun(args);
+      return r.id ? { status: 201, body: { id: r.id } } : { status: 500, body: { error: r.error, log: r.log } };
+    } finally {
+      busy = null;
+    }
+  }
+
+  return { list: () => checklistList(checklistsDir), preview, remove, start };
+}

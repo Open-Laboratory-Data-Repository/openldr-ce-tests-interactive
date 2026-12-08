@@ -105,23 +105,37 @@ export function listLocks(dir, { alive = defaultAlive } = {}) {
   return readAll(dir).map((e) => describe(e, alive));
 }
 
-export function takeLocks(dir, keys, { run, owner, now = new Date().toISOString(), alive = defaultAlive, waitMs }) {
+// What keeps these keys from being taken: an unreadable lock, or one that overlaps them (alone: any lock at
+// all). null when free.
+function conflicts(existing, keys, alive, alone = false) {
+  // An unreadable lock hides which folder it holds, so no overlap can be ruled out.
+  const unreadable = existing.filter((e) => e.lock === null);
+  if (unreadable.length) {
+    return { ok: false, held: unreadable.map((e) => describe(e, alive)),
+      reason: 'a lock file cannot be read, so its resource is unknown. See ti status, then free it with ti unlock.' };
+  }
+  // A lock taken alone shuts out every other lock while it is held, as it was taken only with none held.
+  const held = alone || existing.some((e) => e.lock.alone) ? existing : existing.filter((e) => keys.some((k) => overlap(k, e.key)));
+  if (held.length) return { ok: false, held: held.map((e) => describe(e, alive)), reason: 'held by another run' };
+  return null;
+}
+
+// takeLocks' own check, read only, for a preview: { ok: true } or why the keys could not be taken now.
+export function locksFree(dir, keys, { alive = defaultAlive } = {}) {
+  return conflicts(readAll(dir), keys, alive) ?? { ok: true };
+}
+
+// alone: taken only when no lock at all is held, for work that must not overlap any run (removing an install).
+export function takeLocks(dir, keys, { run, owner, now = new Date().toISOString(), alive = defaultAlive, waitMs, alone = false }) {
   const all = [runKey(run), ...keys];
   return withMutex(dir, () => {
-    const existing = readAll(dir);
-    // An unreadable lock hides which folder it holds, so no overlap can be ruled out.
-    const unreadable = existing.filter((e) => e.lock === null);
-    if (unreadable.length) {
-      return { ok: false, held: unreadable.map((e) => describe(e, alive)),
-        reason: 'a lock file cannot be read, so its resource is unknown. See ti status, then free it with ti unlock.' };
-    }
-    const held = existing.filter((e) => all.some((k) => overlap(k, e.key)));
-    if (held.length) return { ok: false, held: held.map((e) => describe(e, alive)), reason: 'held by another run' };
+    const blocked = conflicts(readAll(dir), all, alive, alone);
+    if (blocked) return blocked;
     const taken = [];
     try {
       for (const key of all) {
         const path = join(dir, fileOf(key));
-        createExclusive(path, JSON.stringify({ key, run, owner, t: now }));
+        createExclusive(path, JSON.stringify({ key, run, owner, t: now, ...(alone ? { alone: true } : {}) }));
         taken.push(path);
       }
     } catch (e) {
@@ -142,6 +156,8 @@ export function reclaimLocks(dir, run, { keys, owner, alive = defaultAlive, wait
     if (existing.some((e) => e.lock === null)) {
       return { ok: false, reason: 'a lock file cannot be read, so its resource is unknown. See ti status, then free it with ti unlock.' };
     }
+    const shut = existing.find((e) => e.lock.run !== run && e.lock.alone);
+    if (shut) return { ok: false, reason: `run ${shut.lock.run} holds every lock until it is done` };
     const mine = existing.filter((e) => e.lock.run === run);
     if (mine.some((e) => alive(e.lock.owner))) return { ok: false, reason: 'the run\'s owner is still alive' };
     const extra = mine.find((e) => !all.includes(e.key));

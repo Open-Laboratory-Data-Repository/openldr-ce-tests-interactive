@@ -827,3 +827,35 @@ test('a run folder verdict must name its run', async () => {
   assert.equal((await w.view(w.made.id)).reviewRun, `run:${w.made.id}`);
   assert.equal((await w.save(w.made.id, { row: 'A1', verdict: 'FAIL', remark: 'x', pictures: [], run: 'run:other' })).status, 409);
 });
+
+test('the start routes: the checklists list, and each POST only from the page origin with who asked', async () => {
+  const calls = [];
+  const starter = {
+    list: () => [{ id: 'mini', name: 'Mini', agents: { claude: { model: 'm' } }, sections: [] }],
+    preview: async (b) => { calls.push(['preview', b]); return { status: 200, body: { chosen: ['C1'], setup: [], blockers: [], removal: null } }; },
+    remove: async (b) => { calls.push(['remove', b]); return { status: 409, body: { error: 'A run is starting.' } }; },
+    start: async (b, by) => { calls.push(['start', b, by]); return { status: 201, body: { id: '2026-12-09-1000-claude' } }; },
+  };
+  const srv = await start({ kitDir: fixture, starter });
+  const json = { 'content-type': 'application/json' };
+  const send = (path, body, origin) => request(srv, 'POST', path, { body, headers: { ...json, ...(origin ? { origin } : {}) } });
+  const list = await request(srv, 'GET', '/api/checklists');
+  assert.deepEqual([list.status, list.json()], [200, starter.list()]);
+  for (const path of ['/api/start/preview', '/api/start/remove', '/api/start']) {
+    assert.equal((await send(path, {}, 'http://evil.example')).status, 403);
+    assert.equal((await send(path, {})).status, 403);
+  }
+  assert.deepEqual(calls, []);
+  const p = await send('/api/start/preview', { checklist: 'mini', rows: 'C1', install: 'clean' }, srv.origin);
+  assert.deepEqual([p.status, p.json().chosen], [200, ['C1']]);
+  const r = await send('/api/start/remove', { checklist: 'mini', token: 't' }, srv.origin);
+  assert.deepEqual([r.status, r.json()], [409, { error: 'A run is starting.' }]);
+  const s = await send('/api/start', { checklist: 'mini', agent: 'claude', rows: null, install: 'clean' }, srv.origin);
+  assert.deepEqual([s.status, s.json()], [201, { id: '2026-12-09-1000-claude' }]);
+  assert.deepEqual(calls.at(-1), ['start', { checklist: 'mini', agent: 'claude', rows: null, install: 'clean' }, 'local']);
+  assert.equal((await send('/api/start', 'not json', srv.origin)).status, 400);
+  assert.equal((await request(srv, 'POST', '/api/start', { body: '{}', headers: { origin: srv.origin, 'content-type': 'text/plain' } })).status, 415);
+  const none = await start({ kitDir: fixture });
+  assert.deepEqual((await request(none, 'GET', '/api/checklists')).json(), []);
+  assert.equal((await request(none, 'POST', '/api/start', { body: {}, headers: { ...json, origin: none.origin } })).status, 404);
+});
