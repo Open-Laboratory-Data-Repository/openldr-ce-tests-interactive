@@ -19,7 +19,7 @@
   --color-accent-foreground: var(--fg);
   --color-border: var(--line);
   --color-input: var(--line);
-  --color-ring: var(--brand);
+  --color-ring: var(--focus, var(--brand));
   --color-destructive: #bc484f;
 }
 :root {
@@ -41,20 +41,33 @@
 }
 :root.dark {
   color-scheme: dark;
-  --bg: #15191c;
-  --fg: #ebeff0;
-  --paper: #1e2428;
-  --dim: #a7b2b7;
-  --line: #394248;
-  --sub: #30383d;
-  --brand: #91d5bb;
-  --on-brand: #13261f;
-  --good: #a2d9b9;
-  --good-bg: #243c32;
-  --bad: #ffb9b4;
-  --bad-bg: #452e31;
-  --warn: #ebc78a;
-  --warn-bg: #403625;
+  --bg: #1e1e1e;
+  --fg: #d4d4d4;
+  --paper: #252526;
+  --dim: #a6a6a6;
+  --line: #454545;
+  --sub: #37373d;
+  --brand: #75beff;
+  --action: #0e639c;
+  --on-brand: #1e1e1e;
+  --good: #b5cea8;
+  --good-bg: #28352a;
+  --bad: #f48771;
+  --bad-bg: #412a2a;
+  --warn: #d7ba7d;
+  --warn-bg: #3a3327;
+  --code: #ce9178;
+  --code-bg: #303031;
+  --active-bg: #173b53;
+  --focus: #007acc;
+  --logo-bg: #333333;
+}
+.dark [data-slot="button"][data-variant="default"] {
+  background: var(--action);
+  color: #fff;
+}
+.dark [data-slot="button"][data-variant="default"]:hover {
+  background: #1177bb;
 }
 @layer base {
   * {
@@ -98,8 +111,8 @@
     font:
       0.9em ui-monospace,
       monospace;
-    background: var(--good-bg);
-    color: var(--good);
+    background: var(--code-bg, var(--good-bg));
+    color: var(--code, var(--good));
     padding: 1px 4px;
     border-radius: 3px;
   }
@@ -154,7 +167,7 @@ header.brandbar {
 .brand svg {
   width: 29px;
   height: 29px;
-  background: #25302e;
+  background: var(--logo-bg, #25302e);
   color: white;
   border-radius: 6px;
   padding: 5px;
@@ -252,7 +265,7 @@ main.shell {
   color: var(--warn);
 }
 .s-open {
-  background: var(--good-bg);
+  background: var(--active-bg, var(--good-bg));
   color: var(--brand);
 }
 .md-id {
