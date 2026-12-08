@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ArrowRight, ArrowLeft } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import {
   Button,
   Link,
@@ -74,16 +74,8 @@ function Setup({ choices, initial }) {
     bundled = catalog.some((t) => t.key === key);
   return (
     <>
-      <Link variant="ghost" href="/">
-        <ArrowLeft />
-        Runs
-      </Link>
-      <HeaderBlock
-        eyebrow="Checklist library"
-        title="Run checklist"
-        meta="Choose a checklist and an AI tester."
-      />
-      <div className="panel pad stack max-w-3xl">
+      <HeaderBlock title="Run checklist" />
+      <div className="panel pad stack run-setup">
         <Field name="Checklist">
           <Choice
             label="Checklist"
@@ -264,14 +256,8 @@ function Editor({ original, draftKey, save }) {
   }
   return (
     <>
-      <Link variant="ghost" href={url()}>
-        <ArrowLeft />
-        Checklists
-      </Link>
       <HeaderBlock
-        eyebrow="Checklist library"
         title={draftKey ? "Edit draft" : "Create checklist"}
-        meta="Drafts stay in this browser. Saving does not start a run."
         action={<Button onClick={submit}>Save draft</Button>}
       />
       {error && (
@@ -455,12 +441,7 @@ export function Library() {
   if (query.has("open") && c)
     return (
       <>
-        <Link variant="ghost" href={url()}>
-          <ArrowLeft />
-          Checklists
-        </Link>
         <HeaderBlock
-          eyebrow={ref ? "Reference checklist" : "Local draft"}
           title={c.name}
           meta={meta(c)}
           action={
@@ -527,9 +508,7 @@ export function Library() {
   return (
     <>
       <HeaderBlock
-        eyebrow="Checklist library"
         title="Checklists"
-        meta="Define the steps and pass criteria for a run."
         action={
           <Link href={url("new")} variant="default">
             Create checklist

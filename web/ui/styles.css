@@ -359,6 +359,13 @@ main.shell {
   grid-template-columns: minmax(160px, 1fr) minmax(0, 3fr);
   gap: 16px;
 }
+.run-setup [data-slot="select-trigger"] {
+  width: 100%;
+  min-width: 0;
+}
+.run-setup .field {
+  min-width: 0;
+}
 .field {
   display: grid;
   gap: 6px;
@@ -525,7 +532,7 @@ main.shell {
 }
 .page-scroll {
   overflow: auto;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
 }
 body[data-ui-scroll-lock] .page-scroll {
   overflow: hidden;

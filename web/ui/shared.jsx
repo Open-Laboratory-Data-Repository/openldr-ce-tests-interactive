@@ -130,13 +130,12 @@ export function State({ value, children }) {
     </Badge>
   );
 }
-export function HeaderBlock({ title, meta, action, eyebrow }) {
+export function HeaderBlock({ title, meta, action }) {
   return (
     <div className="headblock">
       <div>
-        {eyebrow && <small className="eyebrow">{eyebrow}</small>}
         <h1>{title}</h1>
-        <div className="meta">{meta}</div>
+        {meta && <div className="meta">{meta}</div>}
       </div>
       {action}
     </div>

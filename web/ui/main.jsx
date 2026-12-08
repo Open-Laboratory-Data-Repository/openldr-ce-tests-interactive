@@ -66,7 +66,6 @@ function Runs({ status }) {
     <>
       <HeaderBlock
         title="Checklist runs"
-        meta="Track checklist progress and inspect row verdicts."
         action={
           <Link variant="default" href="/?checklists&start">
             Run checklist

@@ -182,6 +182,17 @@ try {
     await p.getByRole("menuitem", { name: "Remove row" }).click();
     await p.getByRole("button", { name: "Save draft" }).click();
     await p.getByRole("heading", { name: "Local test" }).waitFor();
+    await p.getByRole("link", { name: "Run checklist", exact: true }).click();
+    const bounds = async (label) =>
+      p.getByRole("combobox", { name: label, exact: true }).boundingBox();
+    const checklist = await bounds("Checklist"), model = await bounds("Model"),
+      effort = await bounds("Preferred effort");
+    assert(Math.abs(model.width - effort.width) < 1);
+    assert.equal(model.x, checklist.x);
+    assert(Math.abs(effort.x + effort.width - checklist.x - checklist.width) < 1);
+    const panel = await p.locator(".run-setup").boundingBox();
+    assert(Math.abs(panel.x * 2 + panel.width - width) < 2);
+    assert.equal(await p.locator("main").getByRole("link", { name: "Runs" }).count(), 0);
     assert.deepEqual(errors, []);
     assert(
       await p.evaluate(
