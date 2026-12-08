@@ -1,5 +1,5 @@
 // The live page. Read only: it shows the run the server streams, and asks before showing held evidence.
-import { rowLabel, clock, coverageLine, banners, createSelection, openSections } from '/view.mjs';
+import { rowLabel, clock, coverageLine, banners, createSelection, openSections, liveCurrent } from '/view.mjs';
 
 const $ = (id) => document.getElementById(id);
 function el(tag, props = {}, ...kids) {
@@ -22,6 +22,8 @@ const VERDICTS_SHOWN = 30;
 const PROBLEMS_SHOWN = 50;
 
 let view = null;
+let receivedAt = 0;
+let feedKey = '';
 let rowsKey = '';
 let resultsKey = '';
 // Sections the operator opened or closed by hand stay that way; the rest follow the current row.
@@ -75,13 +77,13 @@ function restoreFocus(box, key) {
 
 function render(v) {
   view = v;
+  receivedAt = Date.now();
   const stateText = STATE_TEXT[v.state] ?? v.state;
   document.title = `${v.title} · ${stateText}`;
   $('title').textContent = v.title;
   $('run-state').textContent = stateText;
   $('run-state').dataset.mode = v.state;
   $('model').textContent = v.model || 'Model not written yet';
-  $('banners').replaceChildren(...banners(v).map((t) => el('p', { class: 'banner', text: t })));
 
   const s = v.scores;
   const counts = `${s.counts.pass} pass · ${s.counts.fail} fail · ${s.counts.bug} bug · ${s.counts.blocked} blocked`;
@@ -96,11 +98,25 @@ function render(v) {
   $('mobile-score').textContent = `CLI only ${s.cliOnly} · ${coverageLine(s.baseline)}`;
   $('verdict-count').textContent = counts;
 
-  renderCurrent(v);
+  tick();
   renderFeed(v);
   renderRows(v);
   renderResults(v);
 }
+
+// The server sends a new view only when the run changes, so the clock and the time limit banner move
+// here, once a second, from the last view.
+function tick() {
+  if (!view) return;
+  const live = { ...view, current: liveCurrent(view.current, Date.now() - receivedAt) };
+  const lines = banners(live);
+  const box = $('banners');
+  if (lines.join('\n') !== [...box.children].map((p) => p.textContent).join('\n')) {
+    box.replaceChildren(...lines.map((t) => el('p', { class: 'banner', text: t })));
+  }
+  renderCurrent(live);
+}
+setInterval(tick, 1000);
 
 function renderCurrent(v) {
   const c = v.current;
@@ -127,6 +143,9 @@ function renderCurrent(v) {
 }
 
 function renderFeed(v) {
+  const key = JSON.stringify(v.feed.slice(0, FEED_SHOWN));
+  if (key === feedKey) return;
+  feedKey = key;
   $('activity').replaceChildren(...v.feed.slice(0, FEED_SHOWN).map((e) => el('div', { class: 'event' },
     el('time', { datetime: e.t, text: e.t.slice(11, 19) }),
     el('p', {}, el('span', { class: `tag ${e.kind}`, text: KIND_TAG[e.kind] ?? e.kind }), e.text))));

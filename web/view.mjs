@@ -56,3 +56,10 @@ export function openSections(sections, id) {
   if (at < 0) at = 0;
   return new Set(sections.slice(Math.max(0, at - 1), at + 2).map((s) => s.letter));
 }
+
+// The open row as it stands now: the view's clock moved on by the time since the view arrived.
+export function liveCurrent(current, sinceMs) {
+  if (!current) return null;
+  const elapsedMs = current.elapsedMs + Math.max(0, sinceMs);
+  return { ...current, elapsedMs, overLimit: elapsedMs > current.limitMs };
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rowLabel, clock, coverageLine, banners, createSelection, openSections } from '../web/view.mjs';
+import { rowLabel, clock, coverageLine, banners, createSelection, openSections, liveCurrent } from '../web/view.mjs';
 
 test('spoken labels', () => {
   assert.equal(rowLabel('C2', 'pass'), 'C2, passed');
@@ -55,4 +55,14 @@ test('the open sections are the one holding the row and its neighbours', () => {
   assert.deepEqual([...openSections(SECTIONS, 'E1')], ['D', 'E']);
   assert.deepEqual([...openSections(SECTIONS, null)], ['A', 'B']);
   assert.deepEqual([...openSections(SECTIONS, 'Z9')], ['A', 'B']);
+});
+
+test('the page moves the clock on from the time the view arrived', () => {
+  const c = { id: 'C3', elapsedMs: 60000, limitMs: 900000, overLimit: false };
+  assert.deepEqual(liveCurrent(c, 5000), { ...c, elapsedMs: 65000, overLimit: false });
+  assert.equal(liveCurrent(c, 840001).overLimit, true);
+  assert.equal(liveCurrent(c, 840000).overLimit, false);
+  assert.equal(liveCurrent(c, -10).elapsedMs, 60000);
+  assert.equal(liveCurrent(null, 5000), null);
+  assert.equal(c.elapsedMs, 60000);
 });

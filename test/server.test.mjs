@@ -6,7 +6,7 @@ import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'no
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { resolveEvidence } from '../src/evidence.mjs';
-import { createServer } from '../src/server.mjs';
+import { createServer, startupLine } from '../src/server.mjs';
 import { originAllowed, sameTailnetOwner } from '../src/access.mjs';
 import { fixtureFolder, tmp } from './helpers.mjs';
 
@@ -161,6 +161,20 @@ test('the stream sends the view first', async () => {
   assert.match(text, /^event: run\ndata: \{/);
 });
 
+// An open row's clock moves on every poll. Only a real change in the run sends a new view; the page
+// runs the clock itself.
+test('the stream sends nothing new while only the clock moves', async () => {
+  const text = await new Promise((resolve, reject) => {
+    let got = '';
+    const req = http.get({ host: '127.0.0.1', port: main.port, path: '/api/runs/kit/stream', headers: { host: `127.0.0.1:${main.port}` } }, (res) => {
+      res.on('data', (c) => { got += c.toString(); });
+      setTimeout(() => { req.destroy(); resolve(got); }, 400);
+    });
+    req.on('error', reject);
+  });
+  assert.equal(text.match(/^event: run$/gm).length, 1);
+});
+
 test('a missing kit folder lists as missing', async () => {
   const list = (await request(missing, 'GET', '/api/runs')).json();
   assert.equal(list[0].state, 'missing');
@@ -222,4 +236,9 @@ test('a state folder inside the kit folder is refused before anything is made', 
   assert.throws(() => createServer({ kitDir: d, folder, stateDir: d, identify, allowedOrigins: [] }), /--state/);
   assert.equal(existsSync(join(d, 'state')), false);
   assert.deepEqual(readdirSync(d).sort(), before);
+});
+
+test('the startup line names the kit folder, and says when it is not there', () => {
+  assert.equal(startupLine(7090, fixture), `ti: on this computer at http://127.0.0.1:7090, reading ${fixture}`);
+  assert.equal(startupLine(7090, '/nonexistent-kit'), 'ti: on this computer at http://127.0.0.1:7090, reading /nonexistent-kit (not there yet)');
 });

@@ -1,6 +1,6 @@
 // The page server: the run view, its live stream and its evidence. Read only, except for releases.
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from './checklist.mjs';
 import { loadKitRun, kitAlive, evidenceName, kitRunIdentity } from './kit-run.mjs';
@@ -111,12 +111,18 @@ export function createServer({ kitDir, folder, stateDir, evidenceMode, identify,
       if (!res.write(chunk)) { blocked = true; res.once('drain', () => { blocked = false; }); }
       return true;
     };
+    // The open row's clock moves on every poll, so it is left out of the comparison: the page runs
+    // the clock itself from the last view, and a new view goes out only when the run changes.
     const push = () => {
       if (blocked) return;
-      let json;
-      try { json = JSON.stringify(full()); } catch { return; }
-      if (json === last) return;
-      if (write(`event: run\ndata: ${json}\n\n`)) last = json;
+      let v;
+      let key;
+      try {
+        v = full();
+        key = JSON.stringify(v.current ? { ...v, current: { ...v.current, elapsedMs: 0, overLimit: false } } : v);
+      } catch { return; }
+      if (key === last) return;
+      if (write(`event: run\ndata: ${JSON.stringify(v)}\n\n`)) last = key;
     };
     push();
     const poll = setInterval(push, pollMs);
@@ -161,6 +167,11 @@ export function createServer({ kitDir, folder, stateDir, evidenceMode, identify,
   });
 }
 
+// The first line printed names the kit folder, so a mistyped --kit shows at once.
+export function startupLine(port, kitDir) {
+  return `ti: on this computer at http://127.0.0.1:${port}, reading ${kitDir}${existsSync(kitDir) ? '' : ' (not there yet)'}`;
+}
+
 // Loopback is the operator; the Tailscale address serves only the same Tailscale person.
 export async function serve({ port = 7090, kitDir, checklistDir, stateDir, evidenceMode }) {
   if (evidenceMode !== undefined && !MODES.includes(evidenceMode)) throw new Error(`--evidence must be one of ${MODES.join(', ')}`);
@@ -168,7 +179,7 @@ export async function serve({ port = 7090, kitDir, checklistDir, stateDir, evide
   const common = { kitDir, folder, stateDir, evidenceMode };
   const local = createServer({ ...common, identify: async () => 'local', allowedOrigins: [`http://127.0.0.1:${port}`, `http://localhost:${port}`] });
   await new Promise((resolve, reject) => { local.once('error', reject); local.listen(port, '127.0.0.1', resolve); });
-  console.log(`ti: on this computer at http://127.0.0.1:${port}`);
+  console.log(startupLine(port, kitDir));
   serveTailnet(port, (address) => createServer({ ...common, identify: (s) => tailnetIdentity(s), allowedOrigins: [`http://${address}:${port}`] }),
     (origin) => { if (origin) console.log(`ti: on Tailscale at ${origin}`); });
 }
