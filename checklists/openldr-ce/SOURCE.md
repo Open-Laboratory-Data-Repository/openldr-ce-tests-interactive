@@ -14,3 +14,32 @@ To take a newer copy, run the same `git show` at the new commit and update the c
   the Environment page. It matters only when a run uses `held`; `strict` holds every screenshot.
 - `timeLimits` follows the checklist: 15 minutes a row, 90 for E9 and E10.
 - `baseline` compares runs with the Dec 4 Claude column.
+
+## Files for running it (stage 2)
+
+`brief.md` is one tester brief, written on 2026-12-08 from two kit pages at the same commit
+`cc5160760`: `docs/testing/cli-run/CLI-RUN-BRIEF.md` and `docs/testing/TESTER-BRIEF.md`. What
+changed from them:
+
+- One order of authority: the section prompt, then this brief, then the checklist. Where the two kit
+  pages disagreed (which file you score in, whose column, who starts what), the CLI-RUN rule is kept.
+- Every path is a whole reference to this run: `{{RUN}}/results.md`, `{{LOG}}`, `{{RUN}}/evidence/`
+  and `{{RUN}}/checklist.md`, in place of `~/cli-run/...` and `~/cu-runs/...`. The checkout is
+  `{{CHECKOUT}}` and the model `{{MODEL}}`.
+- Each row starts with `{{ADMIT}} <row>`, which writes the START line. The other log lines (WAIT,
+  END, RUN-END) and every row rule are the kit's, word for word.
+- Dropped: the first-message texts, the per-tester checklist column, and `cu-watch`, which are about
+  the kit's own way of starting a run.
+
+`section-prompt.md` is the kit's `docs/testing/cli-run/section-prompt.md` with `{{MODEL}}` for the
+fixed model name and `{{RUN}}/brief.md` for the brief's path in the checkout.
+
+`settings.json` `run`:
+
+- `notes` are the kit's `section.mjs` texts, word for word, with `{{FIRST}}` for the first row to do.
+- `environment.lock` is every host resource the rows share with another run: the ports of "Before
+  each run" plus 3443, `~/cu-test`, `~/cu-runs`, the virtual screen's display `:99`,
+  `~/.config/autostart` (V7), the CLI sign-in folder `~/.config/openldr`, and the desktop app's and
+  launcher's folders from the web guide `desktop-app.md` "Where the data is".
+- `environment.absent` is what a clean start must not find: `~/cu-test`, those app and launcher
+  folders, the app's autostart file, and containers whose compose folder is under `~/cu-test`.

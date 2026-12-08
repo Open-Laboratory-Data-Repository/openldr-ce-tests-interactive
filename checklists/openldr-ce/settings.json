@@ -1,7 +1,160 @@
 {
   "name": "OpenLDR CE computer-use checklist",
-  "timeLimits": { "default": 15, "E9": 90, "E10": 90 },
+  "timeLimits": {
+    "default": 15,
+    "E9": 90,
+    "E10": 90
+  },
   "evidence": "open",
-  "heldRows": ["A4", "A5", "A9", "B1", "B5", "C1", "C2", "C3", "C5", "C6", "C7", "C9", "D9", "J1", "J9", "L6", "N3", "R0", "R1", "R2", "R6", "R7", "R11", "S4", "V2", "V7", "W2", "X3", "Y3", "Y12"],
-  "baseline": { "column": "Claude", "label": "Dec 4 Claude" }
+  "heldRows": [
+    "A4",
+    "A5",
+    "A9",
+    "B1",
+    "B5",
+    "C1",
+    "C2",
+    "C3",
+    "C5",
+    "C6",
+    "C7",
+    "C9",
+    "D9",
+    "J1",
+    "J9",
+    "L6",
+    "N3",
+    "R0",
+    "R1",
+    "R2",
+    "R6",
+    "R7",
+    "R11",
+    "S4",
+    "V2",
+    "V7",
+    "W2",
+    "X3",
+    "Y3",
+    "Y12"
+  ],
+  "baseline": {
+    "column": "Claude",
+    "label": "Dec 4 Claude"
+  },
+  "run": {
+    "agents": {
+      "claude": {
+        "model": "claude-sonnet-5-5"
+      },
+      "codex": {
+        "model": "gpt-6.2-sol"
+      }
+    },
+    "checkout": {
+      "repo": "~/Projects/Repositories/openldr_ce",
+      "commit": "cc5160760"
+    },
+    "environment": {
+      "lock": {
+        "folders": [
+          "~/cu-test",
+          "~/cu-runs",
+          "~/.config/autostart",
+          "~/.config/openldr",
+          "~/.local/share/openldr",
+          "~/.local/share/openldr-desktop",
+          "~/.config/OpenLDR Desktop",
+          "/tmp/.X11-unix/X99",
+          "/tmp/.X99-lock"
+        ],
+        "ports": [
+          8081,
+          8082,
+          8083,
+          8444,
+          8445,
+          8446,
+          3100,
+          3443
+        ]
+      },
+      "absent": {
+        "paths": [
+          "~/cu-test",
+          "~/.local/share/openldr",
+          "~/.local/share/openldr-desktop",
+          "~/.config/OpenLDR Desktop",
+          "~/.config/autostart/openldr-desktop.desktop"
+        ],
+        "containersFrom": [
+          "~/cu-test"
+        ]
+      }
+    },
+    "addDirs": [
+      "{{CHECKOUT}}",
+      "~/cu-test"
+    ],
+    "allowedTools": [
+      "Bash",
+      "Read",
+      "Write",
+      "Edit",
+      "Glob",
+      "Grep",
+      "mcp__cu-browser",
+      "mcp__cu-browser-2",
+      "mcp__openldr-site",
+      "mcp__openldr-central"
+    ],
+    "mcpServers": {
+      "cu-browser": {
+        "command": "{{CHECKOUT}}/docs/testing/vscreen/cu-browser",
+        "args": [],
+        "env": {
+          "CU_BROWSER_OUT": "{{RUN}}/browser"
+        }
+      },
+      "cu-browser-2": {
+        "command": "{{CHECKOUT}}/docs/testing/vscreen/cu-browser",
+        "args": [
+          "2"
+        ],
+        "env": {
+          "CU_BROWSER_OUT": "{{RUN}}/browser-2"
+        }
+      },
+      "openldr-site": {
+        "command": "~/cu-test/site/openldr",
+        "args": [
+          "mcp"
+        ],
+        "ifExists": true
+      },
+      "openldr-central": {
+        "command": "~/cu-test/central/openldr",
+        "args": [
+          "mcp"
+        ],
+        "ifExists": true
+      }
+    },
+    "notes": {
+      "start": {
+        "A": "Before A1, do the preflight in \"Before each run\" of the checklist, with 0.1.21 and 0.1.22 in place of 0.1.19 and 0.1.20, and write the result in the \"Where a run is\" block of your results file. If a preflight item is missing, it is a setup gap, not a score: write \"preflight: <what>\" in \"Stopped at\" and stop."
+      },
+      "resume": "An earlier session stopped inside this section. Before you score {{FIRST}}, check what {{FIRST}} may have changed before it stopped, and that the folders under ~/cu-test still match what the results file records. Rows of this section that already have a score stay as they are: do not redo them.",
+      "resumeExtra": {
+        "A": " If \"Where a run is\" shows no preflight result, do the preflight in \"Before each run\" first, with 0.1.21 and 0.1.22 in place of 0.1.19 and 0.1.20, and check what an earlier session may already have installed. A preflight gap is a setup stop: write \"preflight: <what>\" in \"Stopped at\" and stop."
+      }
+    },
+    "secretCommands": [
+      "auth setup-code",
+      "user reset-password",
+      "auth login",
+      "key create",
+      "token create"
+    ]
+  }
 }

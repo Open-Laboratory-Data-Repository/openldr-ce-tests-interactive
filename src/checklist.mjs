@@ -1,6 +1,7 @@
 // Reads a checklist file: "## <letter>. <title>" sections holding "| ID | Step | Pass when | Needs | ... |" tables.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, existsSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { cells, unescapeCell } from './table.mjs';
 
 const ROW = /^\|\s*([A-Z][0-9]+)\s*\|/;
@@ -12,7 +13,8 @@ export function parseChecklist(md) {
   const rows = new Map();
   let current = null;
   let header = null;
-  let baselineNames = null;
+  const baselineNames = [];
+  const problems = [];
   for (const line of md.split('\n')) {
     const h = line.match(SECTION);
     if (h) {
@@ -26,7 +28,7 @@ export function parseChecklist(md) {
     const c = cells(line);
     if (c[0] === 'ID') {
       header = c;
-      if (!baselineNames && c.includes('Needs')) baselineNames = c.slice(c.indexOf('Needs') + 1);
+      if (c.includes('Needs')) for (const n of c.slice(c.indexOf('Needs') + 1)) if (!baselineNames.includes(n)) baselineNames.push(n);
       continue;
     }
     const m = line.match(ROW);
@@ -36,12 +38,15 @@ export function parseChecklist(md) {
     if (header.includes('Needs')) for (const name of header.slice(header.indexOf('Needs') + 1)) baseline[name] = at(name);
     // Section Y names its step column "Goal".
     const step = header.includes('Step') ? at('Step') : at('Goal');
+    const tokens = at('Needs').split(/[\s,]+/).filter(Boolean);
+    for (const t of tokens) if (!ID.test(t)) problems.push(`${m[1]}: Needs holds "${t}", which is not a row ID`);
+    if (rows.has(m[1])) problems.push(`${m[1]} is written twice`);
     rows.set(m[1], {
       id: m[1],
       section: current.letter,
       step,
       passWhen: at('Pass when'),
-      needs: at('Needs').split(/[\s,]+/).filter((x) => ID.test(x)),
+      needs: tokens.filter((x) => ID.test(x)),
       root: step.includes('**root**'),
       baseline,
     });
@@ -54,7 +59,8 @@ export function parseChecklist(md) {
     rows,
     ids,
     roots: ids.filter((id) => rows.get(id).root),
-    baselineNames: baselineNames ?? [],
+    baselineNames,
+    problems,
   };
 }
 
@@ -87,5 +93,86 @@ export function loadChecklistFolder(dir) {
     fail(`baseline column ${settings.baseline.column} is not a column of the checklist`);
   }
   if (!text(settings.baseline.label)) fail('baseline label must be a nonempty string');
-  return { dir, checklist, settings };
+  const failChecklist = (t) => { throw new Error(`${join(dir, 'checklist.md')}: ${t}`); };
+  if (checklist.problems.length) failChecklist(checklist.problems[0]);
+  checkNeeds(checklist, failChecklist);
+  // Every column after Needs holds an earlier run's verdicts, so all of them are stripped before an
+  // agent sees the checklist. The baseline column above is only the one the page compares with.
+  const stripColumns = checklist.baselineNames;
+  if (settings.run === undefined) return { dir, checklist, settings, stripColumns, brief: null, promptTemplate: null };
+  checkRun(settings.run, fail);
+  const brief = readPart(dir, 'brief.md');
+  const promptTemplate = readPart(dir, 'section-prompt.md');
+  return { dir, checklist, settings, stripColumns, brief, promptTemplate };
+}
+
+// The placeholders a brief, a section prompt or the run settings may hold.
+export const PLACEHOLDERS = ['CHECKOUT', 'RUN', 'RESULTS', 'CHECKLIST', 'SECTION', 'ROWS_TO_DO', 'SECTION_NOTE',
+  'ROWS', 'LOG', 'MODEL', 'ADMIT', 'FIRST'];
+
+function unknownPlaceholders(text) {
+  return [...text.matchAll(/\{\{([^}]*)\}\}/g)].map((m) => m[1]).filter((k) => !PLACEHOLDERS.includes(k));
+}
+
+function readPart(dir, name) {
+  const file = join(dir, name);
+  if (!existsSync(file)) throw new Error(`${file}: missing; a checklist folder with a run block needs it`);
+  const body = readFileSync(file, 'utf8');
+  const bad = unknownPlaceholders(body);
+  if (bad.length) throw new Error(`${file}: unknown placeholder {{${bad[0]}}}`);
+  return body;
+}
+
+// Each Needs entry names an earlier row of the checklist, so no row can wait on itself or on a loop.
+function checkNeeds(checklist, fail) {
+  const at = new Map(checklist.ids.map((id, i) => [id, i]));
+  for (const id of checklist.ids) {
+    for (const need of checklist.rows.get(id).needs) {
+      if (need === id) fail(`${id} needs itself`);
+      if (!at.has(need)) fail(`${id} needs ${need}, which is not a row of the checklist`);
+      if (at.get(need) > at.get(id)) fail(`${id} needs ${need}, which comes later in the checklist`);
+    }
+  }
+}
+
+// A path as written in settings, with ~ for the home folder, made absolute without following links.
+export function expandHome(p) {
+  return resolve(p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
+}
+
+const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+
+function checkRun(run, fail) {
+  const text = (v) => typeof v === 'string' && v.trim() !== '';
+  if (run === null || typeof run !== 'object') fail('run must be an object');
+  const agents = Object.entries(run.agents ?? {});
+  if (agents.length === 0) fail('run agents must name at least one agent');
+  for (const [name, a] of agents) if (!text(a?.model)) fail(`run agents ${name} needs a model`);
+  const env = run.environment;
+  const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (env !== undefined) {
+    if (!isObject(env)) fail('run environment must be an object with lock and absent');
+    if (!isObject(env.lock)) fail('run environment lock must be an object with folders and ports');
+    const { folders, ports } = env.lock;
+    if (!Array.isArray(folders) || !folders.every(text)) fail('run environment lock folders must be a list of paths');
+    if (!Array.isArray(ports)) fail('run environment lock ports must be a list');
+    for (const port of ports) {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`run environment port ${JSON.stringify(port)} must be a whole number from 1 to 65535`);
+    }
+    const full = folders.map(expandHome);
+    full.forEach((a, i) => full.forEach((b, j) => {
+      if (i !== j && inside(a, b)) fail(`run environment lock folder ${folders[i]} is inside ${folders[j]}; lock one of them`);
+    }));
+    if (env.absent !== undefined && !isObject(env.absent)) fail('run environment absent must be an object');
+    const absent = env.absent ?? {};
+    for (const key of ['paths', 'containersFrom']) {
+      if (absent[key] !== undefined && (!Array.isArray(absent[key]) || !absent[key].every(text))) fail(`run environment absent ${key} must be a list of paths`);
+    }
+  }
+  for (const [name, server] of Object.entries(run.mcpServers ?? {})) {
+    if (!text(server?.command)) fail(`run mcpServers ${name} needs a command`);
+  }
+  if (run.notes === undefined || typeof run.notes.resume !== 'string') fail('run notes needs a resume text');
+  const bad = unknownPlaceholders(JSON.stringify(run));
+  if (bad.length) fail(`run holds an unknown placeholder {{${bad[0]}}}`);
 }

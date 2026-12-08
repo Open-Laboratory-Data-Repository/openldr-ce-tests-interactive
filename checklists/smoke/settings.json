@@ -1,0 +1,38 @@
+{
+  "name": "Smoke checklist",
+  "timeLimits": {
+    "default": 3
+  },
+  "evidence": "open",
+  "heldRows": [],
+  "baseline": {
+    "column": "Example",
+    "label": "Example"
+  },
+  "run": {
+    "agents": {
+      "claude": {
+        "model": "claude-sonnet-5-5"
+      },
+      "codex": {
+        "model": "gpt-6.2-sol"
+      }
+    },
+    "addDirs": [],
+    "allowedTools": [
+      "Bash",
+      "Read",
+      "Write",
+      "Edit",
+      "Glob",
+      "Grep"
+    ],
+    "mcpServers": {},
+    "notes": {
+      "start": {},
+      "resume": "An earlier session stopped inside this section. Before you score {{FIRST}}, check what {{FIRST}} may have changed before it stopped. Rows of this section that already have a score stay as they are: do not redo them.",
+      "resumeExtra": {}
+    },
+    "secretCommands": []
+  }
+}
