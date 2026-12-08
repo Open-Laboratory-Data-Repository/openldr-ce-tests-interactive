@@ -444,6 +444,11 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
     const next = openRows.find((r) => !view.rows.some((x) => x.id === r && x.score)) ?? openRows[0];
     stopAim = { attempt: record.open.attempt, row: next };
   }
+  // A request no runner answered before the run ended can never be taken: the runner settles every open
+  // request on its way out, so one with no outcome at all came after that. A taking or waiting request is
+  // left as it is: ti resume finishes it from its reservation.
+  const ended = !runnerAlive && state !== 'running' && state !== 'paused';
+  const neverTaken = (r) => ended && !control.applied.has(r.id);
   const requests = control.requests
     .filter((r) => KINDS.includes(r.kind) && /^[A-Z][0-9]+$/.test(r.row ?? '') && /^[0-9a-f-]{36}$/.test(r.id))
     .slice(-CONTROL_SHOWN)
@@ -452,7 +457,7 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
       return {
         id: r.id, kind: r.kind, row: r.row, attempt: bounded(String(r.attempt ?? ''), LABEL_MAX),
         ...(r.kind === 'note' ? { text: bounded(String(r.text ?? '')) } : {}),
-        status: requestStatus(r, control.applied),
+        status: neverTaken(r) ? 'not taken' : requestStatus(r, control.applied),
         ...(typeof a?.reason === 'string' ? { reason: bounded(a.reason, LABEL_MAX) } : {}),
         at: bounded(String(r.at ?? ''), LABEL_MAX),
       };

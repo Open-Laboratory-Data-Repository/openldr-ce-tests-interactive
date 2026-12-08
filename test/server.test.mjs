@@ -148,6 +148,8 @@ test('escaping names and old index refs give 404', async () => {
 test('a large release body is refused', async () => {
   const ref = await refOf('A2');
   assert.equal((await post(`/api/runs/kit/evidence/${ref}/release`, 'x'.repeat(20000), { origin: main.origin })).status, 413);
+  // The release route keeps its 4 KB cap; only the control route takes a long note.
+  assert.equal((await post(`/api/runs/kit/evidence/${ref}/release`, 'x'.repeat(5000), { origin: main.origin })).status, 413);
 });
 
 test('the stream sends the view first', async () => {
@@ -411,7 +413,7 @@ test('a control from another origin is refused with 403 and writes nothing', asy
   assert.deepEqual(w.lines(), []);
 });
 
-test('a body over 4 KB, bad JSON or an unknown kind gives 400 and writes nothing', async () => {
+test('an over-long note, bad JSON or an unknown kind gives 400 and writes nothing', async () => {
   const w = await controlWorld();
   assert.equal((await w.send({ ...NOTE, text: 'x'.repeat(5000) })).status, 400);
   assert.equal((await w.send('{not json')).status, 400);
@@ -600,4 +602,16 @@ test('between two runs a skipped row is a difference and outside the scored cove
   assert.deepEqual(c.rows.map((r) => r.id), ['A2']);
   assert.deepEqual(c.rows[0].a, { score: 'PASS', via: 'CLI', skipped: true, helped: false, counts: null });
   assert.deepEqual(c.rows[0].b, { score: 'PASS', via: 'CLI', skipped: false, helped: false, counts: null });
+});
+
+test('a note at the 2000-character limit is accepted in any script, and a body past the cap is refused', async () => {
+  const w = await controlWorld();
+  // 2000 CJK characters are 6000 bytes of UTF-8; 1000 emoji are 2000 UTF-16 units and 4000 bytes.
+  assert.equal((await w.send({ ...NOTE, text: '字'.repeat(2000) })).status, 202);
+  assert.equal((await w.send({ ...NOTE, text: '🙂'.repeat(1000) })).status, 202);
+  assert.equal(w.lines().length, 2);
+  const huge = await w.send({ ...NOTE, text: 'ok', pad: 'x'.repeat(20000) });
+  assert.equal(huge.status, 400);
+  assert.equal(huge.json().error, 'body too large');
+  assert.equal(w.lines().length, 2);
 });

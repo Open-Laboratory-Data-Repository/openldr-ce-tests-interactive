@@ -176,3 +176,7 @@ test('a skipped row shows as skipped, and a verdict written after the skip shows
   assert.deepEqual(rowShown({ state: 'pass', score: 'PASS' }, { kind: 'helped' }), { state: 'pass', late: '' });
   assert.deepEqual(rowShown({ state: 'fail', score: 'FAIL' }, undefined), { state: 'fail', late: '' });
 });
+
+test('a request the ended run never took reads as not taken', () => {
+  assert.equal(requestLabel({ kind: 'pause', row: 'A1', status: 'not taken' }), 'Pause after A1: not taken, the run had ended');
+});

@@ -44,6 +44,7 @@ const STATUS_WORDS = {
   'not delivered': 'not delivered',
   uncertain: 'may not have reached the agent',
   refused: 'refused',
+  'not taken': 'not taken, the run had ended',
 };
 
 // One request from the page, as the operator reads it: what was asked and where it stands. A completed

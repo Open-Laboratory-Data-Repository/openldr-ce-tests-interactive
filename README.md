@@ -7,8 +7,9 @@ The page watches two kinds of run: the OpenLDR CE computer-use run that the open
 every row by state, the latest verdicts, the evidence for each row and, for a `ti run`, the agent's
 own activity.
 
-This is stage 2a of 7. The page is still read only: it has no buttons that start, stop or change a
-run. You start and stop runs from the command line. Buttons on the page come in stage 2b.
+This is stage 2b of 7. You start runs from the command line. While a `ti run` is going, its page can
+pause, resume, skip a row, send the agent a note, or stop it (see "Controls on the page"). The kit run
+stays read only.
 
 ## Needs
 
@@ -132,7 +133,7 @@ scores. The current row's "..." menu holds Show row, Send note to agent and Skip
 only while the run is running or paused. Each one writes a request to `control/requests.jsonl` in the
 run folder. The runner acts on it and writes each step to `control/applied.jsonl`. "Requests to the
 agent" on the page lists them with their state: being applied, waiting for the row to end, applied,
-delivered, refused (with the reason), not delivered or uncertain.
+delivered, refused (with the reason), not delivered, uncertain, or not taken (sent as the run ended).
 
 | Control | What happens | Mark in `control/marks.jsonl` |
 |---------|--------------|-------------------------------|

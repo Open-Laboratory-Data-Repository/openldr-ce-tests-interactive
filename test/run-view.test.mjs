@@ -400,3 +400,21 @@ test('a skipped row with a START and no END is not reported as a problem', async
   const v = load(made);
   assert.equal(v.problems.some((p) => p.startsWith('A2: no END line')), false);
 });
+
+test('a request no runner took before the run ended shows as not taken', async () => {
+  const made = await fixtureRunFolder({ ...roots(), record: { state: 'finished', resumable: false, owner: { pid: 111, bootId: 'boot', start: 1 } } });
+  mkdirSync(join(made.dir, 'control'), { mode: 0o700 });
+  const id = '00000000-0000-4000-8000-000000000001';
+  const taking = '00000000-0000-4000-8000-000000000002';
+  writeFileSync(join(made.dir, 'control', 'requests.jsonl'), [
+    { id, kind: 'pause', attempt: 'A-1', row: 'A1', who: 'local', at: 't' },
+    { id: taking, kind: 'note', attempt: 'A-1', row: 'A1', text: 'x', who: 'local', at: 't' },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  writeFileSync(join(made.dir, 'control', 'applied.jsonl'), `${JSON.stringify({ id: taking, outcome: 'taking', at: 't' })}\n`);
+  const status = (v, rid) => v.controls.requests.find((r) => r.id === rid).status;
+  const gone = load(made);
+  assert.equal(status(gone, id), 'not taken');
+  assert.equal(status(gone, taking), 'taking', 'a reserved request is left for ti resume to finish');
+  // While the runner is still alive (settling), the request is still its to answer.
+  assert.equal(status(load(made, { alive: () => true }), id), 'requested');
+});

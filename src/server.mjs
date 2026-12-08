@@ -10,7 +10,7 @@ import { resolveEvidence, evidenceDecision, rowOf } from './evidence.mjs';
 import { createReleases, stateOverlapsKit } from './releases.mjs';
 import { cleanText } from './clean.mjs';
 import { originAllowed, tailnetIdentity, serveTailnet } from './access.mjs';
-import { checkRequest, appendRequest } from './control.mjs';
+import { checkRequest, appendRequest, NOTE_MAX } from './control.mjs';
 import { compareRuns, compareWithBaseline } from './compare.mjs';
 
 const WEB = new URL('../web/', import.meta.url);
@@ -22,6 +22,9 @@ const STATIC = {
 };
 const MODES = ['open', 'held', 'strict'];
 const BODY_MAX = 4096;
+// A control body fits the longest valid note in any script: a UTF-16 unit takes at most 6 bytes in JSON
+// (\uXXXX), plus the other fields. checkRequest still limits the note itself to NOTE_MAX characters.
+const CONTROL_BODY_MAX = NOTE_MAX * 6 + 1024;
 const PING_MS = 15000;
 const SECURITY = {
   'content-security-policy': "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -42,13 +45,13 @@ function send(res, status, body, type = JSON_TYPE, extra = {}) {
   res.end(type === JSON_TYPE ? JSON.stringify(body) : body);
 }
 
-function readBody(req) {
+function readBody(req, max = BODY_MAX) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', (c) => {
       size += c.length;
-      if (size > BODY_MAX) { reject(Object.assign(new Error('too large'), { status: 413 })); req.resume(); return; }
+      if (size > max) { reject(Object.assign(new Error('too large'), { status: 413 })); req.resume(); return; }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
@@ -175,7 +178,7 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     if (id === 'kit') return send(res, 409, { error: 'the kit run takes no controls' });
     if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'send JSON' });
     let body;
-    try { body = JSON.parse(await readBody(req)); } catch (e) {
+    try { body = JSON.parse(await readBody(req, CONTROL_BODY_MAX)); } catch (e) {
       return send(res, 400, { error: e.status ? 'body too large' : 'bad JSON' }, JSON_TYPE, { connection: 'close' });
     }
     const checked = checkRequest(body);
