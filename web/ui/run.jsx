@@ -75,6 +75,40 @@ function Events({ events, inspect }) {
     </div>
   ));
 }
+// Replay of one row of a run that is not running: its whole event history from the run folder, read a
+// page at a time from the start of the log. Mounted when the row opens.
+function RowReplay({ api, row, inspect }) {
+  const [state, setState] = useState({ events: [], next: 0, busy: false, problem: "", loaded: false });
+  async function more(from) {
+    setState((s) => ({ ...s, busy: true, problem: "" }));
+    try {
+      const r = await fetch(api + "/rows/" + row + "/events?from=" + from);
+      if (!r.ok) throw Error();
+      const j = await r.json();
+      setState((s) => ({ events: [...s.events, ...j.events], next: j.next, busy: false, problem: "", loaded: true }));
+    } catch {
+      setState((s) => ({ ...s, busy: false, problem: "The row's events could not be loaded." }));
+    }
+  }
+  useEffect(() => {
+    more(0);
+  }, [api, row]);
+  return (
+    <>
+      {state.loaded ? (
+        <Events events={state.events} inspect={inspect} />
+      ) : (
+        !state.problem && <small>Loading the row's events…</small>
+      )}
+      {state.problem && <p role="alert">{state.problem}</p>}
+      {state.loaded && state.next !== null && (
+        <Button size="sm" variant="outline" disabled={state.busy} onClick={() => more(state.next)}>
+          Show more
+        </Button>
+      )}
+    </>
+  );
+}
 function Fold({ name, children, initial = false }) {
   return (
     <Accordion
@@ -659,10 +693,14 @@ function Workspace({ snapshot, api }) {
                           )}
                           <section>
                             <h3>Reported AI activity</h3>
-                            <Events
-                              events={rowFeed.get(r.id) ?? []}
-                              inspect={inspect}
-                            />
+                            {v.kind === "folder" && v.state !== "running" ? (
+                              <RowReplay api={api} row={r.id} inspect={inspect} />
+                            ) : (
+                              <Events
+                                events={rowFeed.get(r.id) ?? []}
+                                inspect={inspect}
+                              />
+                            )}
                           </section>
                           <div className="controls">
                             <small>Evidence</small>

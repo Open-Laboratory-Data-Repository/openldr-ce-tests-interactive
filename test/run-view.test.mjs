@@ -6,7 +6,7 @@ import { appendFileSync, writeFileSync, symlinkSync, mkdirSync, rmSync, readFile
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { loadKitRun } from '../src/kit-run.mjs';
-import { loadRunFolder, toolDetail, runSummary, withEvidence } from '../src/run-view.mjs';
+import { loadRunFolder, toolDetail, runSummary, withEvidence, rowEvents } from '../src/run-view.mjs';
 import { banners } from '../web/view.mjs';
 import { fixtureFolder, fixtureRunFolder, tmp } from './helpers.mjs';
 
@@ -333,4 +333,61 @@ test('a paused run whose runner is alive shows only the reason, with no recovery
   const made = await fixtureRunFolder({ ...roots(), record: { state: 'paused', stoppedReason: 'the operator paused the run', owner: { pid: 1 } } });
   const v = loadRunFolder({ dir: made.dir, alive: () => true });
   assert.equal(v.banner, 'The run is paused: the operator paused the run');
+});
+
+// ---- Replay (stage 2b) ----
+test('rowEvents returns only that row\'s events, cleaned again', async () => {
+  const made = await fixtureRunFolder({
+    ...roots(),
+    lines: [
+      ev(1, { kind: 'say', text: 'on A1' }),
+      ev(2, { row: 'A2', kind: 'say', text: 'on A2' }),
+      ev(3, { kind: 'tool', server: null, tool: 'Bash', label: 'Ran a command', id: 'toolu_r', args: { command: 'echo password=hunter2x' }, more: [] }),
+      ev(4, { kind: 'say', text: 'token=abc123defg' }),
+    ],
+  });
+  const r = rowEvents(made.dir, 'A1');
+  assert.deepEqual(r.events.map((e) => e.kind), ['say', 'tool', 'say']);
+  assert.equal(r.events[0].text, 'on A1');
+  assert.equal(r.next, null);
+  assert.equal(JSON.stringify(r).includes('hunter2x'), false);
+  assert.equal(JSON.stringify(r).includes('abc123defg'), false);
+  assert.equal(toolDetail(made.dir, r.events[1].eventId).tool, 'Bash');
+  assert.deepEqual(rowEvents(made.dir, 'A2').events.map((e) => e.text), ['on A2']);
+});
+
+test('rowEvents stops at the limit or the 8 MB budget and gives the offset to go on', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [1, 2, 3, 4, 5].map((n) => ev(n, { kind: 'say', text: `line ${n}` })) });
+  const first = rowEvents(made.dir, 'A1', { limit: 2 });
+  assert.deepEqual(first.events.map((e) => e.text), ['line 1', 'line 2']);
+  assert.ok(Number.isInteger(first.next));
+  const rest = rowEvents(made.dir, 'A1', { from: first.next, limit: 10 });
+  assert.deepEqual(rest.events.map((e) => e.text), ['line 3', 'line 4', 'line 5']);
+  assert.equal(rest.next, null);
+  // Past 8 MB of other rows' lines, one call stops with an offset and no events.
+  const file = join(made.dir, 'events.jsonl');
+  const filler = `${JSON.stringify(ev(6, { row: 'A2', kind: 'say', text: 'f'.repeat(1000) }))}\n`;
+  appendFileSync(file, filler.repeat(Math.ceil((9 * 1024 * 1024) / filler.length)));
+  appendFileSync(file, `${JSON.stringify(ev(7, { kind: 'say', text: 'far away' }))}\n`);
+  const cut = rowEvents(made.dir, 'A1', { from: rest.events.length ? first.next : 0 });
+  assert.ok(Number.isInteger(cut.next) && cut.next <= statSync(file).size);
+});
+
+test('following next reaches a row past the first 8 MB', async () => {
+  const made = await fixtureRunFolder({ ...roots(), lines: [ev(1, { kind: 'say', text: 'start' })] });
+  const file = join(made.dir, 'events.jsonl');
+  const filler = `${JSON.stringify(ev(2, { row: 'A2', kind: 'say', text: 'f'.repeat(1000) }))}\n`;
+  appendFileSync(file, filler.repeat(Math.ceil((9 * 1024 * 1024) / filler.length)));
+  appendFileSync(file, `${'x'.repeat(2 * 1024 * 1024)}\n`); // an over-long line is skipped
+  appendFileSync(file, `${JSON.stringify(ev(3, { kind: 'say', text: 'the end' }))}\n`);
+  const seen = [];
+  let from = 0;
+  for (let calls = 0; from !== null; calls += 1) {
+    assert.ok(calls < 10, 'next always moves forward');
+    const r = rowEvents(made.dir, 'A1', { from });
+    seen.push(...r.events.map((e) => e.text));
+    assert.ok(r.next === null || r.next > from);
+    from = r.next;
+  }
+  assert.deepEqual(seen, ['start', 'the end']);
 });

@@ -4,7 +4,7 @@ import { readFileSync, existsSync, realpathSync, readdirSync, openSync, closeSyn
 import { join } from 'node:path';
 import { loadChecklistFolder } from './checklist.mjs';
 import { loadKitRun, kitAlive, evidenceName, kitRunIdentity } from './kit-run.mjs';
-import { loadRunFolder, toolDetail, runSummary, withEvidence, readRegular } from './run-view.mjs';
+import { loadRunFolder, toolDetail, runSummary, withEvidence, readRegular, rowEvents } from './run-view.mjs';
 import { parseChecklist } from './checklist.mjs';
 import { resolveEvidence, evidenceDecision, rowOf } from './evidence.mjs';
 import { createReleases, stateOverlapsKit } from './releases.mjs';
@@ -123,6 +123,7 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
         return file ? { ...file, row: rowOf(name) } : null;
       }),
       tool: (eventId) => inRun(id, (dir) => toolDetail(dir, eventId)),
+      rowEvents: (row, from) => inRun(id, (dir) => rowEvents(dir, row, { from })),
     };
   }
   const handleOf = (id) => (id === 'kit' ? kitHandle : folderHandle(id));
@@ -243,7 +244,8 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     if (!origins().includes(`http://${req.headers.host}`)) return send(res, 403, { error: 'wrong host' });
     const who = await identify(req.socket);
     if (!who) return send(res, 403, { error: 'not allowed' });
-    const path = new URL(req.url, 'http://x').pathname;
+    const url = new URL(req.url, 'http://x');
+    const path = url.pathname;
     if (req.method === 'GET') {
       if (STATIC[path]) {
         const [file, type] = STATIC[path];
@@ -252,6 +254,16 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
         return send(res, 200, body, type, path === '/' ? PAGE_HEADERS : {});
       }
       if (path === '/api/runs') return send(res, 200, list());
+      // Replay: one row's events, a page at a time. The kit run keeps no event log.
+      const re = /^\/api\/runs\/([^/]+)\/rows\/([^/]+)\/events$/.exec(path);
+      if (re) {
+        const fromText = url.searchParams.get('from') ?? '0';
+        if (!/^[A-Z][0-9]+$/.test(re[2]) || !/^[0-9]{1,15}$/.test(fromText)) return send(res, 400, { error: 'bad row or offset' });
+        const h = re[1] === 'kit' ? null : folderHandle(re[1]);
+        if (!h) return send(res, 404, { error: 'not found' });
+        const r = h.rowEvents(re[2], Number(fromText));
+        return r ? send(res, 200, r) : send(res, 404, { error: 'not found' });
+      }
       const m = /^\/api\/runs\/([^/]+)(?:\/(stream)|\/evidence\/([^/]+)|\/tools\/([^/]+))?$/.exec(path);
       if (m) {
         const h = handleOf(m[1]);

@@ -521,3 +521,14 @@ test('Stop aims at the target row while one is open, and at the paused row while
   w = await controlWorld({ record: { state: 'paused', open: null, paused: { attempt: 'A-1', section: 'A', row: 'A2', session: null } } });
   assert.deepEqual((await w.view()).controls.stop, { attempt: 'A-1', row: 'A2' });
 });
+
+test('the row events route refuses a bad row id with 400', async () => {
+  const w = await controlWorld();
+  assert.equal((await request(w.srv, 'GET', `/api/runs/${w.made.id}/rows/a1/events`)).status, 400);
+  assert.equal((await request(w.srv, 'GET', `/api/runs/${w.made.id}/rows/A1/events?from=-1`)).status, 400);
+  assert.equal((await request(w.srv, 'GET', `/api/runs/${w.made.id}/rows/A1/events?from=x`)).status, 400);
+  const ok = await request(w.srv, 'GET', `/api/runs/${w.made.id}/rows/A1/events?from=0`);
+  assert.equal(ok.status, 200);
+  assert.ok(Array.isArray(ok.json().events));
+  assert.equal((await request(w.srv, 'GET', '/api/runs/kit/rows/A1/events')).status, 404);
+});

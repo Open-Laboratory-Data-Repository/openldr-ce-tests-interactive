@@ -135,6 +135,14 @@ try {
           contentType: "text/event-stream",
           body: "retry: 150\nevent: run\ndata: " + JSON.stringify(v) + "\n\n",
         });
+      if (path === "/api/runs/example/rows/A1/events") {
+        const from = new URL(req.url()).searchParams.get("from");
+        return route.fulfill({
+          json: from === "0"
+            ? { events: [{ kind: "say", row: "A1", t: current.startedAt, text: "Replay first page" }], next: 50 }
+            : { events: [{ kind: "say", row: "A1", t: current.startedAt, text: "Replay second page" }], next: null },
+        });
+      }
       if (path === "/api/runs/example") return route.fulfill({ json: v });
       throw Error("Unexpected request " + path);
     });
@@ -258,6 +266,13 @@ try {
     // The badges wrap inside the page instead of running off its edge.
     const over = await p.evaluate(() => [...document.querySelectorAll(".scorebar .state")].some((e) => e.getBoundingClientRect().right > innerWidth));
     assert.equal(over, false);
+    // On a run that is not running, an open row replays its events from the run folder, page by page.
+    const trigger = p.locator("#item-A1 button[aria-expanded]").first();
+    if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+    await p.getByText("Replay first page").waitFor();
+    await p.getByRole("button", { name: "Show more" }).click();
+    await p.getByText("Replay second page").waitFor();
+    assert.equal(await p.getByRole("button", { name: "Show more" }).count(), 0);
     v.state = "running";
     await p.goto(base + "/?checklists&new");
     await p.locator("header").getByText("Local", { exact: true }).waitFor();

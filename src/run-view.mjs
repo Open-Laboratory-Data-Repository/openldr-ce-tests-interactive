@@ -480,35 +480,82 @@ function lineAt(fd, offset, size) {
   return { text: buf.subarray(0, end).toString('utf8'), next: offset + end + 1 };
 }
 
-// Calls each(line) for the whole lines from pos on, reading the file once in order and at most budget
-// bytes in all. A line over EVENT_LINE_MAX is skipped without being kept. Stops when each returns true.
+// Calls each(line, start) for the whole lines from pos on, reading the file once in order and at most budget
+// bytes in all; start is the line's byte offset. A line over EVENT_LINE_MAX is skipped without being kept.
+// Stops when each returns true. Returns { next, partial }: where to go on (just after the line each stopped
+// at, else where the budget or the file ran out, never inside a line kept whole), and whether the bytes
+// past next are an unfinished line at the end of the file.
 function scanLines(fd, pos, size, budget, each) {
   const end = Math.min(size, pos + budget);
   const chunk = Buffer.alloc(64 * 1024);
   let parts = [];
   let held = 0;
   let skipping = false;
+  let lineStart = pos;
   while (pos < end) {
+    const base = pos;
     const n = readSync(fd, chunk, 0, Math.min(chunk.length, end - pos), pos);
-    if (n <= 0) return;
+    if (n <= 0) break;
     pos += n;
     let from = 0;
     for (let i = chunk.indexOf(10, 0); i >= 0 && i < n; i = chunk.indexOf(10, from)) {
       // The whole line's length counts, with the part held from earlier chunks.
       if (!skipping && held + (i - from) <= EVENT_LINE_MAX) {
         parts.push(chunk.subarray(from, i));
-        if (each(Buffer.concat(parts).toString('utf8'))) return;
+        if (each(Buffer.concat(parts).toString('utf8'), lineStart)) return { next: base + i + 1, partial: false };
       }
       parts = [];
       held = 0;
       skipping = false;
       from = i + 1;
+      lineStart = base + i + 1;
     }
     if (from < n && !skipping) {
       held += n - from;
       if (held > EVENT_LINE_MAX) { skipping = true; parts = []; } else parts.push(Buffer.from(chunk.subarray(from, n)));
     }
   }
+  // A line being skipped goes on from where reading stopped; the next call finds the line's end first.
+  if (skipping || lineStart === pos) return { next: pos, partial: false };
+  return { next: lineStart, partial: pos >= size };
+}
+
+const ROW_EVENTS_MAX = 500;
+
+// The events of one row, for replay: from byte offset from in events.jsonl, in file order, cleaned again with
+// the run's pinned secret commands, as the feed is. One call reads at most RESULT_SCAN_MAX bytes and keeps at
+// most limit events. next is the offset to go on from, or null at the end of the file. An offset inside a
+// line (where a skipped long line was cut) goes on from that line's end.
+export function rowEvents(dir, row, { from = 0, limit = ROW_EVENTS_MAX } = {}) {
+  if (!ROW.test(String(row)) || !Number.isInteger(from) || from < 0) return null;
+  const keep = Math.max(1, Math.min(ROW_EVENTS_MAX, Number.isInteger(limit) ? limit : ROW_EVENTS_MAX));
+  let secretCommands = [];
+  try { secretCommands = secretCommandsOf(JSON.parse(readRegular(join(dir, 'settings.json')))); } catch { return null; }
+  let fd;
+  let size;
+  try { ({ fd, size } = openRegular(join(dir, 'events.jsonl'))); } catch (e) {
+    return e.code === 'ENOENT' ? { events: [], next: null } : null;
+  }
+  try {
+    if (from >= size) return { events: [], next: null };
+    let midLine = false;
+    if (from > 0) {
+      const before = Buffer.alloc(1);
+      readSync(fd, before, 0, 1, from - 1);
+      midLine = before[0] !== 10;
+    }
+    const events = [];
+    const r = scanLines(fd, from, size, RESULT_SCAN_MAX, (text, start) => {
+      if (midLine && start === from) return false;
+      let e;
+      try { e = JSON.parse(text); } catch { return false; }
+      if (e === null || typeof e !== 'object' || Array.isArray(e) || e.row !== row) return false;
+      events.push(feedItem(e, start, secretCommands));
+      return events.length >= keep;
+    });
+    const done = r.partial || r.next >= size;
+    return { events, next: done ? null : r.next };
+  } finally { closeSync(fd); }
 }
 
 // The call of the tool event that starts at eventId (a byte offset in events.jsonl), and its result from
