@@ -111,3 +111,61 @@ test('the cutoff names the marked root row that ended the unattended count', () 
   assert.equal(run().cutoff, null);
   assert.equal(run({ marks: [mark('A1', 'helped')] }).cutoff, 'A1');
 });
+
+// The Reviewed score: the operator's verdicts in place of the agent's, with their own chain.
+const review = (o) => new Map(Object.entries(o));
+
+test('no reviews: reviewed equals agent with the same scored count', () => {
+  const s = run();
+  assert.equal(s.reviewed, s.agent);
+  assert.equal(s.reviewedScored, s.scored);
+  assert.deepEqual(s.blockedReviewed, []);
+});
+
+test('an operator verdict replaces the agent verdict on a scored row', () => {
+  const s = run({ reviews: review({ A5: 'bug' }) });
+  assert.equal(s.reviewed, 2); // A5 +1 becomes 0
+  assert.equal(s.agent, 3);
+});
+
+test('an operator verdict on a skipped row counts', () => {
+  const s = run({ marks: [mark('A5', 'skip')], reviews: review({ A5: 'pass' }) });
+  assert.equal(s.agent, 2);
+  assert.equal(s.reviewed, 3);
+  assert.equal(s.reviewedScored, 5);
+});
+
+test('an operator FAIL on an agent PASS blocks the rows below it, and an agent FAIL below stays FAIL', () => {
+  const s = run({ reviews: review({ A2: 'fail' }) });
+  // A1 +1, A2 -1, A3 blocked 0, A4 agent FAIL stays -1, A5 +1
+  assert.equal(s.reviewed, 0);
+  assert.deepEqual(s.blockedReviewed, ['A3']);
+  assert.equal(s.reviewedOf.A3, 'blocked');
+  assert.equal(s.reviewedOf.A4, 'fail');
+});
+
+test('an operator FAIL on a row the agent failed starts no chain', () => {
+  const scores = verdicts({ A1: 'PASS', A2: 'FAIL', A3: 'PASS', A4: 'PASS', A5: 'PASS' });
+  const s = run({ scores, reviews: review({ A2: 'fail' }) });
+  assert.equal(s.reviewed, s.agent);
+  assert.deepEqual(s.blockedReviewed, []);
+});
+
+test('a reviewed dependent keeps its own verdict and stops the chain', () => {
+  const s = run({ reviews: review({ A2: 'fail', A3: 'pass' }) });
+  // A3 is the operator's PASS, so A4 is not chained: it keeps its agent FAIL
+  assert.deepEqual(s.blockedReviewed, []);
+  assert.equal(s.reviewed, 1); // +1 -1 +1 -1 +1
+});
+
+test('a skipped or unscored row below the chain stays outside the count and passes the chain on', () => {
+  const scores = verdicts({ A1: 'PASS', A2: 'PASS', A4: 'PASS', A5: 'PASS' }); // A3 unscored
+  const s = run({ scores, reviews: review({ A2: 'fail' }) });
+  assert.equal(s.reviewedOf.A3, undefined);
+  assert.deepEqual(s.blockedReviewed, ['A4']);
+});
+
+test('a review of a row outside the checklist is ignored', () => {
+  const s = run({ reviews: review({ Z9: 'fail' }) });
+  assert.equal(s.reviewed, s.agent);
+});

@@ -4,7 +4,11 @@
 // Unattended: what the agent would have scored alone. A helped or skipped row is a FAIL. A row that needs
 // one, directly or through other rows, is BLOCKED, unless the agent failed it: then it stays FAIL. A row's
 // own mark wins over BLOCKED. A helped or skipped root row ends the count: later rows add nothing.
-// Reviewed: the agent score until operator verdicts exist.
+// Reviewed: the agent score with the operator's verdicts in place of the agent's, on any row, skipped ones
+// too. A chain starts where the operator turned a row into FAIL (the agent had not failed it): a row with no
+// operator verdict that needs it, directly or through other rows, is BLOCKED if the agent scored it PASS,
+// BUG or GIVEN. An agent FAIL there stays FAIL, so blocking never raises the score. A row with the
+// operator's own verdict keeps it and is not chained unless it starts a chain.
 // The baseline comparison counts one set of rows for both numbers: rows whose wording matches and that
 // have a baseline verdict, among those the agent scored or the operator marked. A marked row keeps its
 // penalty there, so a skip never improves the comparison.
@@ -15,7 +19,7 @@ const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
 const POINTS = { pass: 1, fail: -1 };
 
 // baseline(id): the baseline verdict text for a row whose wording matches, '' otherwise.
-export function computeScores({ ids, rows, scores, marks = [], baseline = () => '' }) {
+export function computeScores({ ids, rows, scores, marks = [], baseline = () => '', reviews = new Map() }) {
   const known = new Set(ids);
   const skip = new Set();
   const help = new Set();
@@ -54,6 +58,26 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
   let unattended = 0;
   for (const k of unattendedKind.values()) unattended += points(k);
 
+  const reviewedOf = {};
+  const blockedReviewed = [];
+  const chained = new Set();
+  for (const id of ids) {
+    const own = reviews.get(id);
+    const k = kindOf(id);
+    if (own) {
+      reviewedOf[id] = own;
+      if (own === 'fail' && k !== 'fail') chained.add(id);
+      continue;
+    }
+    const below = (rows.get(id)?.needs ?? []).some((n) => chained.has(n));
+    if (below) chained.add(id);
+    if (skip.has(id) || !SCORED.includes(k)) continue;
+    if (below && ['pass', 'bug', 'given'].includes(k)) { reviewedOf[id] = 'blocked'; blockedReviewed.push(id); }
+    else reviewedOf[id] = k;
+  }
+  let reviewed = 0;
+  for (const k of Object.values(reviewedOf)) reviewed += points(k);
+
   const compared = [];
   let comparedUnattended = 0;
   let comparedBaseline = 0;
@@ -69,7 +93,10 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
   return {
     agent,
     unattended,
-    reviewed: agent,
+    reviewed,
+    reviewedScored: Object.keys(reviewedOf).length,
+    reviewedOf,
+    blockedReviewed,
     counts,
     skipped: ids.filter((id) => skip.has(id)),
     helped: ids.filter((id) => help.has(id) && !skip.has(id)),
