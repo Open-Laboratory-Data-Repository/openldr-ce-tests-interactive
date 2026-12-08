@@ -39,7 +39,7 @@
 
 | File | Responsibility |
 |------|----------------|
-| `package.json` | name `openldr-ce-tests-interactive`, `bin: { "ti": "bin/ti.mjs" }`, script `test: node --test test/` |
+| `package.json` | name `openldr-ce-tests-interactive`, `bin: { "ti": "bin/ti.mjs" }`, script `test: node --test 'test/*.test.mjs'` |
 | `src/table.mjs` | splitting markdown table lines |
 | `src/checklist.mjs` | parsing a checklist file, loading a checklist folder |
 | `src/results.mjs` | the kit's results rules, ported |

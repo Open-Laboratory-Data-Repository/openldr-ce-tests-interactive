@@ -1,0 +1,10 @@
+{
+  "name": "openldr-ce-tests-interactive",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run checklists with Claude or Codex and watch them live",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "bin": { "ti": "bin/ti.mjs" },
+  "scripts": { "test": "node --test 'test/*.test.mjs'" }
+}
