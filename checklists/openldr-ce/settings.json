@@ -93,7 +93,11 @@
         "containersFrom": [
           "~/cu-test"
         ]
-      }
+      },
+      "manual": [
+        "~/.local/share/openldr-desktop",
+        "~/.local/bin/openldr-standalone"
+      ]
     },
     "addDirs": [
       "{{CHECKOUT}}",

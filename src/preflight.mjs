@@ -81,10 +81,11 @@ export async function portTaken(port, { timeoutMs = 1000, hosts = ['127.0.0.1', 
 }
 
 // Names of the containers, running or not, that docker compose made from a folder inside dir.
-export function containersUnder(dir) {
+// execEnv: the environment docker runs with; left out, the server's own.
+export function containersUnder(dir, execEnv) {
   const format = '{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}';
   return new Promise((done, fail) => {
-    execFile('docker', ['ps', '-a', '--format', format], { timeout: 15000 }, (err, stdout, stderr) => {
+    execFile('docker', ['ps', '-a', '--format', format], { timeout: 15000, env: execEnv }, (err, stdout, stderr) => {
       if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
       const names = [];
       for (const l of stdout.split('\n')) {
@@ -113,10 +114,10 @@ export function parsePorts(text) {
 const LOOPBACK = { '127.0.0.1': ['0.0.0.0', '127.0.0.1'], '::1': ['::', '::1'] };
 
 // The mappings that running containers docker compose made from a folder inside dir publish.
-export function publishedPortsUnder(dir) {
+export function publishedPortsUnder(dir, execEnv) {
   const format = '{{.Ports}}\t{{.Label "com.docker.compose.project.working_dir"}}';
   return new Promise((done, fail) => {
-    execFile('docker', ['ps', '--format', format], { timeout: 15000 }, (err, stdout, stderr) => {
+    execFile('docker', ['ps', '--format', format], { timeout: 15000, env: execEnv }, (err, stdout, stderr) => {
       if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
       const maps = [];
       for (const l of stdout.split('\n')) {

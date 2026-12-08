@@ -1,0 +1,373 @@
+// The removal plan for Clean: fakes only. Nothing here touches Docker, ~/cu-test or the real /proc.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync, symlinkSync, readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { removalPlan, removeInstall, parseComposeListing, removalDeps } from '../src/removal.mjs';
+import { chmodSync } from 'node:fs';
+import { tmp } from './helpers.mjs';
+
+// A world with an install folder holding two compose projects, a data folder, an app folder and a fake /proc.
+function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, liveX99 = false, composeCode = 0 } = {}) {
+  const root = tmp();
+  const at = (n) => join(root, n);
+  const env = {
+    lock: { folders: [at('install')], ports: [] },
+    absent: { paths: [at('install'), at('data'), at('app')], containersFrom: [at('install')] },
+    manual: [at('app')],
+  };
+  const proc = join(root, 'proc');
+  mkdirSync(proc);
+  for (const p of procs) {
+    const d = join(proc, String(p.pid));
+    mkdirSync(join(d, 'fd'), { recursive: true });
+    writeFileSync(join(d, 'comm'), `${p.comm}\n`);
+    symlinkSync(p.cwd(at), join(d, 'cwd'));
+    (p.fds ?? []).forEach((f, i) => symlinkSync(f(at), join(d, 'fd', String(i))));
+  }
+  const lock = join(root, 'X99-lock');
+  if (x99) writeFileSync(lock, `      ${x99}\n`);
+  const state = join(root, 'state');
+  mkdirSync(state);
+  const calls = { run: [], rm: [], hosts: [] };
+  const target = { host: 'unix:///run/docker.sock' };
+  const exists = (p) => present.some((n) => p === at(n));
+  // Each container as docker ps reports it; site has two, central one.
+  const containers = [
+    { id: 'aaa', name: 'site-db-1', project: 'site', dir: join(at('install'), 'site'), configFiles: [join(at('install'), 'site', 'compose.yml')] },
+    { id: 'bbb', name: 'central-api-1', project: 'central', dir: join(at('install'), 'central'), configFiles: [join(at('install'), 'central', 'compose.yml')] },
+    { id: 'ccc', name: 'site-api-1', project: 'site', dir: join(at('install'), 'site'), configFiles: [join(at('install'), 'site', 'compose.yml')] },
+  ];
+  // Each path's identity on disk; a test replaces one to stand for a new folder at the same path.
+  const inodes = new Map(present.map((n, i) => [at(n), { dev: 1, ino: 100 + i }]));
+  const hashes = new Map(containers.map((c) => [c.configFiles[0], `h-${c.project}`]));
+  const envs = new Map();
+  const deps = {
+    exists,
+    stat: (p) => inodes.get(p) ?? null,
+    // The one local Docker connection every docker call uses; a test changes it.
+    dockerTarget: async () => target.host,
+    // Every compose container docker knows, wherever its folder is.
+    listContainers: async (host) => { calls.hosts.push(host); return containers; },
+    // A config file's content hash; a test changes one to stand for an edited compose.yml.
+    fileHash: (f) => hashes.get(f) ?? null,
+    // The project's .env: 'none' when there is none, null when it cannot be read.
+    envHash: (dir) => (envs.has(dir) ? envs.get(dir) : 'none'),
+    procRoot: proc,
+    x99Lock: lock,
+    alive: (pid) => liveX99 && pid === x99,
+    run: async (cmd, args, o) => { calls.run.push([cmd, args, o.cwd]); calls.hosts.push(o.dockerHost); return o.cwd.endsWith('site') ? composeCode : 0; },
+    rm: async (p) => { calls.rm.push(p); },
+    inTheWay: async () => [],
+    stateDir: state,
+    now: () => new Date('2026-12-08T10:00:00Z'),
+  };
+  return { env, deps, at, calls, state, containers, inodes, hashes, envs, proc, target };
+}
+
+test('compose projects come before paths, and a manual path is a blocker, never an item', async () => {
+  const w = world();
+  const plan = await removalPlan(w.env, w.deps);
+  const site = join(w.at('install'), 'site');
+  const central = join(w.at('install'), 'central');
+  assert.deepEqual(plan.items, [
+    { kind: 'compose', project: 'site', dir: site, configFiles: [join(site, 'compose.yml')], configHashes: ['h-site'], envHash: 'none', containers: ['aaa site-db-1', 'ccc site-api-1'] },
+    { kind: 'compose', project: 'central', dir: central, configFiles: [join(central, 'compose.yml')], configHashes: ['h-central'], envHash: 'none', containers: ['bbb central-api-1'] },
+    { kind: 'path', path: w.at('install'), id: '1:100' },
+    { kind: 'path', path: w.at('data'), id: '1:101' },
+  ]);
+  assert.deepEqual(plan.blockers, [`${w.at('app')} is the desktop app. Remove it with the guide's Remove steps, then check again.`]);
+  assert.match(plan.token, /^[0-9a-f]{64}$/);
+});
+
+test('a process whose folder or open file is under a listed path is a blocker', async () => {
+  const w = world({
+    present: ['install'],
+    procs: [
+      { pid: 4321, comm: 'node', cwd: (at) => join(at('install'), 'site') },
+      { pid: 99, comm: 'tail', cwd: () => '/', fds: [(at) => join(at('install'), 'x.log')] },
+      { pid: 7, comm: 'bash', cwd: (at) => at('elsewhere') },
+    ],
+  });
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, [`process 4321 (node) is using ${join(w.at('install'), 'site')}`, `process 99 (tail) is using ${w.at('install')}`]);
+});
+
+test('a live virtual screen is a blocker, and a stale lock is not', async () => {
+  const w = world({ present: ['install'], x99: 777, liveX99: true });
+  assert.deepEqual((await removalPlan(w.env, w.deps)).blockers, ['the virtual screen :99 is running (process 777)']);
+  w.deps.alive = () => false;
+  assert.deepEqual((await removalPlan(w.env, w.deps)).blockers, []);
+});
+
+test('a stale token is 409 and nothing runs', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const r = await removeInstall(w.env, 'not-the-token', w.deps);
+  assert.equal(r.status, 409);
+  assert.equal(r.ok, false);
+  assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+});
+
+test('blockers are 423 and nothing is removed, even with the right token', async () => {
+  const w = world();
+  const { token } = await removalPlan(w.env, w.deps);
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.status, 423);
+  assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+});
+
+test('a fresh token takes compose down in each project, then removes each path, and records each step', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.status, 200);
+  assert.equal(r.ok, true);
+  const site = join(w.at('install'), 'site');
+  const central = join(w.at('install'), 'central');
+  assert.deepEqual(w.calls.run, [
+    ['docker', ['compose', '-p', 'site', '-f', join(site, 'compose.yml'), 'down', '-v'], site],
+    ['docker', ['compose', '-p', 'central', '-f', join(central, 'compose.yml'), 'down', '-v'], central],
+  ]);
+  assert.deepEqual(w.calls.rm, [w.at('install'), w.at('data')]);
+  assert.deepEqual(r.left, []);
+  const lines = readFileSync(join(w.state, 'removals.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(lines.map((l) => [l.what, l.code, l.t]), [
+    [`docker compose down -v of project site in ${join(w.at('install'), 'site')}`, 0, '2026-12-08T10:00:00.000Z'],
+    [`docker compose down -v of project central in ${join(w.at('install'), 'central')}`, 0, '2026-12-08T10:00:00.000Z'],
+    [`remove ${w.at('install')}`, 0, '2026-12-08T10:00:00.000Z'],
+    [`remove ${w.at('data')}`, 0, '2026-12-08T10:00:00.000Z'],
+  ]);
+});
+
+test('a failing compose down stops before anything is removed', async () => {
+  const w = world({ present: ['install', 'data'], composeCode: 1 });
+  w.deps.inTheWay = async () => ['container site-db-1 belongs to an install under ~/cu-test'];
+  const { token } = await removalPlan(w.env, w.deps);
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.ok, false);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.steps, [{ what: `docker compose down -v of project site in ${join(w.at('install'), 'site')}`, code: 1 }]);
+  assert.deepEqual(w.calls.rm, []);
+  assert.deepEqual(r.left, ['container site-db-1 belongs to an install under ~/cu-test']);
+  assert.equal(existsSync(join(w.state, 'removals.jsonl')), true);
+});
+
+test('a container added to a listed project after the preview is 409, and nothing runs', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  w.containers.push({ ...w.containers[0], id: 'ddd', name: 'site-extra-1' });
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.status, 409);
+  assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+});
+
+test('a new folder at the same path after the preview is 409, and nothing runs', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  w.inodes.set(w.at('data'), { dev: 1, ino: 999 });
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.status, 409);
+  assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+});
+
+test('a path replaced while compose runs is not removed', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  const run = w.deps.run;
+  w.deps.run = async (...a) => { w.inodes.set(w.at('data'), { dev: 1, ino: 999 }); return run(...a); };
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.ok, false);
+  assert.deepEqual(w.calls.rm, [w.at('install')]);
+  assert.deepEqual(r.steps.at(-1), { what: `remove ${w.at('data')}: it changed since the preview, not removed`, code: 1 });
+});
+
+test('a listed path whose identity cannot be read is a blocker', async () => {
+  const w = world({ present: ['install', 'data'] });
+  w.inodes.delete(w.at('data'));
+  assert.deepEqual((await removalPlan(w.env, w.deps)).blockers, [`${w.at('data')} could not be checked, so it is not removed`]);
+});
+
+test('an edited compose config after the preview is 409, and nothing runs', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  w.hashes.set(join(w.at('install'), 'central', 'compose.yml'), 'h-edited');
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.status, 409);
+  assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+});
+
+test('a project that changes during an earlier step is not taken down', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  const run = w.deps.run;
+  w.deps.run = async (...a) => { w.containers.push({ ...w.containers[1], id: 'eee', name: 'central-extra-1' }); return run(...a); };
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.ok, false);
+  assert.equal(w.calls.run.length, 1);
+  assert.deepEqual(w.calls.rm, []);
+  assert.deepEqual(r.steps.at(-1), { what: `docker compose down -v of project central in ${join(w.at('install'), 'central')}: it changed since the preview, not run`, code: 1 });
+});
+
+test('a compose config that is missing or unreadable is a blocker', async () => {
+  const w = world({ present: ['install'] });
+  w.hashes.delete(join(w.at('install'), 'site', 'compose.yml'));
+  assert.deepEqual((await removalPlan(w.env, w.deps)).blockers, [`compose project site: config ${join(w.at('install'), 'site', 'compose.yml')} could not be read, so it is not removed`]);
+  const v = world({ present: ['install'] });
+  v.containers.forEach((c) => { if (c.project === 'central') c.configFiles = []; });
+  assert.deepEqual((await removalPlan(v.env, v.deps)).blockers, ['compose project central names no config file, so it is not removed']);
+});
+
+test('a project with a member outside the install, or in another folder, is a blocker', async () => {
+  const w = world({ present: ['install'] });
+  w.containers.push({ id: 'fff', name: 'site-other-1', project: 'site', dir: '/srv/elsewhere', configFiles: ['/srv/elsewhere/compose.yml'] });
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, ['compose project site also has containers outside the install (in /srv/elsewhere), so it is not removed']);
+  assert.deepEqual(plan.items.filter((i) => i.kind === 'compose').map((i) => i.project), ['central']);
+  const v = world({ present: ['install'] });
+  v.containers.push({ id: 'ggg', name: 'site-x-1', project: 'site', dir: join(v.at('install'), 'central'), configFiles: [join(v.at('install'), 'central', 'compose.yml')] });
+  assert.deepEqual((await removalPlan(v.env, v.deps)).blockers, ['compose project site has containers in more than one folder or config, so it is not removed']);
+});
+
+test('containers outside every install folder are left out of the plan', async () => {
+  const w = world({ present: ['install'] });
+  w.containers.push({ id: 'zzz', name: 'other-db-1', project: 'other', dir: '/srv/other', configFiles: ['/srv/other/compose.yml'] });
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.items.filter((i) => i.kind === 'compose').map((i) => i.project), ['site', 'central']);
+  assert.deepEqual(plan.blockers, []);
+});
+
+test('the docker listing keeps a container with a project and no folder, and drops ones with neither', () => {
+  const rows = [
+    ['id1', 'site-db-1', 'site', '/home/u/cu-test/site', '/home/u/cu-test/site/compose.yml,/home/u/cu-test/site/extra.yml'].join('\t'),
+    ['id2', 'site-odd-1', 'site', '', ''].join('\t'),
+    ['id3', 'plain', '', '', ''].join('\t'),
+    '',
+  ].join('\n');
+  assert.deepEqual(parseComposeListing(rows), [
+    { id: 'id1', name: 'site-db-1', project: 'site', dir: '/home/u/cu-test/site', configFiles: ['/home/u/cu-test/site/compose.yml', '/home/u/cu-test/site/extra.yml'] },
+    { id: 'id2', name: 'site-odd-1', project: 'site', dir: '', configFiles: [] },
+  ]);
+});
+
+test('a project with a member that has no working folder is a blocker', async () => {
+  const w = world({ present: ['install'] });
+  w.containers.push({ id: 'hhh', name: 'site-odd-1', project: 'site', dir: '', configFiles: [] });
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, ['compose project site has a container with no working folder, so it is not removed']);
+  assert.deepEqual(plan.items.filter((i) => i.kind === 'compose').map((i) => i.project), ['central']);
+});
+
+test('a changed .env in a project after the preview is 409, and an unreadable one is a blocker', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const site = join(w.at('install'), 'site');
+  w.envs.set(site, 'h-env-1');
+  const { token } = await removalPlan(w.env, w.deps);
+  w.envs.set(site, 'h-env-2');
+  assert.equal((await removeInstall(w.env, token, w.deps)).status, 409);
+  assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+  w.envs.set(site, null);
+  assert.deepEqual((await removalPlan(w.env, w.deps)).blockers, [`compose project site: ${join(site, '.env')} could not be read, so it is not removed`]);
+});
+
+test('a process that starts using a listed path during an earlier step stops the removal there', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  const run = w.deps.run;
+  w.deps.run = async (...a) => {
+    const d = join(w.proc, '555');
+    if (!existsSync(d)) { mkdirSync(join(d, 'fd'), { recursive: true }); writeFileSync(join(d, 'comm'), 'vim\n'); symlinkSync(w.at('data'), join(d, 'cwd')); }
+    return run(...a);
+  };
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.ok, false);
+  assert.equal(w.calls.run.length, 1);
+  assert.deepEqual(w.calls.rm, []);
+  assert.deepEqual(r.steps.at(-1), { what: `stopped: process 555 (vim) is using ${w.at('data')}`, code: 1 });
+});
+
+test('every docker call uses the one connection the preview was made on, and a changed one is 409', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.ok, true);
+  assert.deepEqual([...new Set(w.calls.hosts)], ['unix:///run/docker.sock']);
+  const v = world({ present: ['install', 'data'] });
+  const t2 = (await removalPlan(v.env, v.deps)).token;
+  v.target.host = 'unix:///run/user/1000/docker.sock';
+  assert.equal((await removeInstall(v.env, t2, v.deps)).status, 409);
+  assert.deepEqual([v.calls.run, v.calls.rm], [[], []]);
+});
+
+test('a remote or unknown docker connection is a blocker', async () => {
+  const w = world({ present: ['install'] });
+  w.target.host = 'tcp://10.0.0.5:2376';
+  assert.deepEqual((await removalPlan(w.env, w.deps)).blockers, ['docker connects to tcp://10.0.0.5:2376, not a local socket, so nothing is removed']);
+  w.deps.dockerTarget = async () => { throw new Error('context "x" does not exist'); };
+  assert.deepEqual((await removalPlan(w.env, w.deps)).blockers, ['the docker connection could not be found: context "x" does not exist']);
+});
+
+test('a process that starts while the last listing before a step runs still stops it', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  const list = w.deps.listContainers;
+  let n = 0;
+  w.deps.listContainers = async (h) => {
+    n += 1;
+    // 1: the rebuilt plan in removeInstall; 2: the check right before the first compose step.
+    if (n === 2) { const d = join(w.proc, '556'); mkdirSync(join(d, 'fd'), { recursive: true }); writeFileSync(join(d, 'comm'), 'less\n'); symlinkSync(join(w.at('install'), 'site'), join(d, 'cwd')); }
+    return list(h);
+  };
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.ok, false);
+  assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+  assert.deepEqual(r.steps.at(-1), { what: `stopped: process 556 (less) is using ${join(w.at('install'), 'site')}`, code: 1 });
+});
+
+test('the real docker calls pin the resolved connection and drop DOCKER_CONTEXT (fake docker program)', async () => {
+  const bin = tmp();
+  const log = join(bin, 'calls.log');
+  writeFileSync(join(bin, 'docker'), `#!/bin/sh
+echo "ctx=$DOCKER_CONTEXT host=$DOCKER_HOST args=$*" >> ${log}
+case "$1 $2" in
+  "context inspect") echo "unix:///fake/docker.sock" ;;
+  "ps -a") printf 'id1\tsite-db-1\tsite\t/x/site\t/x/site/compose.yml\n' ;;
+esac
+exit 0
+`);
+  chmodSync(join(bin, 'docker'), 0o755);
+  const saved = { PATH: process.env.PATH, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT, DOCKER_HOST: process.env.DOCKER_HOST };
+  process.env.PATH = `${bin}:${saved.PATH}`;
+  process.env.DOCKER_CONTEXT = 'fixture-context';
+  delete process.env.DOCKER_HOST;
+  try {
+    const d = removalDeps(tmp());
+    const host = await d.dockerTarget();
+    assert.equal(host, 'unix:///fake/docker.sock');
+    assert.deepEqual((await d.listContainers(host)).map((c) => c.id), ['id1']);
+    assert.equal(await d.run('docker', ['compose', '-p', 'site', 'down', '-v'], { cwd: bin, dockerHost: host }), 0);
+    const lines = readFileSync(log, 'utf8').trim().split('\n');
+    assert.equal(lines[0], 'ctx=fixture-context host= args=context inspect --format {{.Endpoints.docker.Host}}');
+    for (const l of lines.slice(1)) assert.match(l, /^ctx= host=unix:\/\/\/fake\/docker\.sock args=/);
+    assert.equal(lines.length, 3);
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.DOCKER_CONTEXT === undefined) delete process.env.DOCKER_CONTEXT; else process.env.DOCKER_CONTEXT = saved.DOCKER_CONTEXT;
+    if (saved.DOCKER_HOST !== undefined) process.env.DOCKER_HOST = saved.DOCKER_HOST;
+  }
+});
+
+test('an explicit DOCKER_CONTEXT wins over DOCKER_HOST, as docker itself decides (fake docker program)', async () => {
+  const bin = tmp();
+  writeFileSync(join(bin, 'docker'), '#!/bin/sh\n[ "$1 $2" = "context inspect" ] && echo "tcp://10.0.0.5:2376"\nexit 0\n');
+  chmodSync(join(bin, 'docker'), 0o755);
+  const saved = { PATH: process.env.PATH, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT, DOCKER_HOST: process.env.DOCKER_HOST };
+  process.env.PATH = `${bin}:${saved.PATH}`;
+  process.env.DOCKER_CONTEXT = 'remote-fixture';
+  process.env.DOCKER_HOST = 'unix:///run/docker.sock';
+  try {
+    assert.equal(await removalDeps(tmp()).dockerTarget(), 'tcp://10.0.0.5:2376');
+  } finally {
+    process.env.PATH = saved.PATH;
+    for (const k of ['DOCKER_CONTEXT', 'DOCKER_HOST']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+});

@@ -171,6 +171,8 @@ function checkRun(run, fail) {
     for (const key of ['paths', 'containersFrom']) {
       if (absent[key] !== undefined && (!Array.isArray(absent[key]) || !absent[key].every(text))) fail(`run environment absent ${key} must be a list of paths`);
     }
+    // manual: what blocks a clean start but is never removed by this tool (the desktop app).
+    if (env.manual !== undefined && (!Array.isArray(env.manual) || !env.manual.every(text))) fail('run environment manual must be a list of paths');
   }
   for (const [name, server] of Object.entries(run.mcpServers ?? {})) {
     if (!text(server?.command)) fail(`run mcpServers ${name} needs a command`);

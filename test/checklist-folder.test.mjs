@@ -237,3 +237,14 @@ test('both shipped checklists carry a reuse note', () => {
   const smoke = fileURLToPath(new URL('../checklists/smoke', import.meta.url));
   assert.equal(loadChecklistFolder(smoke).settings.run.notes.reuse, 'This run reuses what an earlier run left.');
 });
+
+test('an environment manual list that is not a list of paths is refused', () => {
+  const environment = (manual) => ({ lock: { folders: [], ports: [] }, manual });
+  assert.throws(() => loadChecklistFolder(runFolderFixture({ run: { environment: environment('~/app') } })), /run environment manual must be a list of paths/);
+  assert.throws(() => loadChecklistFolder(runFolderFixture({ run: { environment: environment([3]) } })), /run environment manual must be a list of paths/);
+  assert.doesNotThrow(() => loadChecklistFolder(runFolderFixture({ run: { environment: environment(['~/app']) } })));
+});
+
+test('the OpenLDR checklist names the desktop app as manual', () => {
+  assert.deepEqual(loadChecklistFolder(openldr).settings.run.environment.manual, ['~/.local/share/openldr-desktop', '~/.local/bin/openldr-standalone']);
+});
