@@ -1,10 +1,12 @@
-// The page server: the run view, its live stream and its evidence. Read only, except for releases.
+// The page server: the run view, its live stream and its evidence. Read only, except for controls,
+// releases and the operator's own verdicts.
 import http from 'node:http';
-import { readFileSync, existsSync, realpathSync, readdirSync, openSync, closeSync, readlinkSync, constants } from 'node:fs';
+import { readFileSync, existsSync, realpathSync, readdirSync, openSync, closeSync, readlinkSync, mkdirSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from './checklist.mjs';
 import { loadKitRun, kitAlive, evidenceName, kitRunIdentity } from './kit-run.mjs';
-import { loadRunFolder, toolDetail, runSummary, withEvidence, readRegular, rowEvents } from './run-view.mjs';
+import { loadRunFolder, toolDetail, runSummary, withEvidence, readRegular, rowEvents, withDir } from './run-view.mjs';
+import { PICTURE_MAX, REVIEW_BODY_MAX, pictureKind, savePicture, hasPicture, checkReview, appendReview, readReviews, pictureFile } from './reviews.mjs';
 import { parseChecklist } from './checklist.mjs';
 import { resolveEvidence, evidenceDecision, rowOf } from './evidence.mjs';
 import { createReleases, stateOverlapsKit } from './releases.mjs';
@@ -46,6 +48,10 @@ function send(res, status, body, type = JSON_TYPE, extra = {}) {
 }
 
 function readBody(req, max = BODY_MAX) {
+  return readBytes(req, max).then((b) => b.toString('utf8'));
+}
+
+function readBytes(req, max) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -54,7 +60,7 @@ function readBody(req, max = BODY_MAX) {
       if (size > max) { reject(Object.assign(new Error('too large'), { status: 413 })); req.resume(); return; }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -67,9 +73,13 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
 
   // The kit run, as stage 1 served it.
   const kitIds = folder.checklist.ids;
+  // The kit folder is read only, so the kit run's verdicts live in the state folder, one folder per kit run.
+  const kitReviewDir = (run = kitRunIdentity(kitDir)) => (run ? join(stateDir, 'reviews', `kit-${run.slice(4)}`) : null);
   const kitHandle = {
     id: 'kit',
-    view: () => loadKitRun({ dir: kitDir, folder, alive: alive ?? kitAlive({ dir: kitDir }) }),
+    ids: () => kitIds,
+    reviewDirOf: kitReviewDir,
+    view: () => loadKitRun({ dir: kitDir, folder, alive: alive ?? kitAlive({ dir: kitDir }), reviewDirFor: kitReviewDir }),
     mode: evidenceMode ?? folder.settings.evidence,
     heldRows: folder.settings.heldRows,
     identity: () => kitRunIdentity(kitDir),
@@ -115,6 +125,10 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     const live = runAlive ? { alive: runAlive } : {};
     return {
       id,
+      ids: () => ids,
+      // The run's verdicts live in its operator folder, beside the full checklist: never in the run folder,
+      // which is the agent's own.
+      reviewDirOf: () => (operatorRoot && existsSync(join(operatorRoot, id)) ? join(operatorRoot, id) : null),
       view: () => inRun(id, (dir) => loadRunFolder({ dir, id, operatorDir: join(operatorRoot ?? '', id), ...live })) ?? gone(),
       summary: () => inRun(id, (dir) => runSummary({ dir, id, ...live })) ?? gone(),
       mode: evidenceMode ?? settings.evidence,
@@ -135,6 +149,7 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
   // The page gets the view without the folder path on this computer.
   const full = (h) => {
     const { dir: _dir, ...rest } = h.view();
+    // The view's reviewRun names the run a verdict form opened now belongs to; a save must repeat it.
     return { ...rest, evidenceMode: h.mode };
   };
 
@@ -195,6 +210,71 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     });
     if (!out) return send(res, 404, { error: 'not found' });
     return send(res, out[0], out[1]);
+  }
+
+  // A verdict or picture belongs to the run the page showed when the form opened: run is that identity.
+  // A kit folder that started a new run since then is a conflict, so an old draft never lands on the new
+  // run. The folder comes from the checked identity, never from a second look.
+  const NO_REVIEWS = [409, { error: 'this run cannot take verdicts yet' }];
+  const NEW_RUN = [409, { error: 'the run changed since you opened this. Open the row again' }];
+  function reviewTarget(h, run) {
+    const now = h.identity();
+    if (!now) return { refuse: NO_REVIEWS };
+    if (typeof run !== 'string' || run !== now) return { refuse: NEW_RUN };
+    const dir = h.reviewDirOf(run);
+    return dir ? { dir } : { refuse: NO_REVIEWS };
+  }
+  // fn with the review folder held open, made first when missing. The checks and the write in fn use the
+  // same open folder.
+  function inReviews(dir, fn) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return withDir(dir, fn);
+  }
+
+  // A picture for a verdict: raw bytes of one of three image types, checked by their first bytes.
+  async function uploadPicture(req, res, h, row, run) {
+    if (!originAllowed(req.headers.origin, origins())) return send(res, 403, { error: 'wrong origin' });
+    if (!h.ids().includes(row)) return send(res, 400, { error: 'unknown row' }, JSON_TYPE, { connection: 'close' });
+    const target = reviewTarget(h, run);
+    if (target.refuse) return send(res, ...target.refuse, JSON_TYPE, { connection: 'close' });
+    let bytes;
+    try { bytes = await readBytes(req, PICTURE_MAX); } catch (e) {
+      return send(res, e.status ?? 400, { error: e.status ? 'the picture is over 10 MB' : 'bad upload' }, JSON_TYPE, { connection: 'close' });
+    }
+    const kind = pictureKind(req.headers['content-type'], bytes);
+    if (!kind) return send(res, 415, { error: 'send a PNG, JPEG or WebP picture' });
+    // The kit folder may have started a new run while the picture was arriving.
+    if (h.identity() !== run) return send(res, ...NEW_RUN);
+    return send(res, 201, { name: inReviews(target.dir, (d) => savePicture(d, row, kind, bytes)) });
+  }
+
+  // A verdict or a withdrawal: one line in the run's review.jsonl, with the server's who and time.
+  async function saveReview(req, res, h, who) {
+    if (!originAllowed(req.headers.origin, origins())) return send(res, 403, { error: 'wrong origin' });
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'send JSON' });
+    let body;
+    try { body = JSON.parse(await readBody(req, REVIEW_BODY_MAX)); } catch (e) {
+      return send(res, 400, { error: e.status ? 'body too large' : 'bad JSON' }, JSON_TYPE, { connection: 'close' });
+    }
+    const target = reviewTarget(h, body?.run);
+    if (target.refuse) return send(res, ...target.refuse);
+    const out = inReviews(target.dir, (d) => {
+      const checked = checkReview(body, { ids: h.ids(), hasPicture: (n) => hasPicture(d, n) });
+      if (!checked.ok) return [400, { error: checked.reason }];
+      return [201, appendReview(d, checked.review, { who: String(who) })];
+    });
+    return send(res, out[0], out[1]);
+  }
+
+  // A picture named by a verdict of this run. Anything else is 404, and nothing is made.
+  function servePicture(res, h, name) {
+    const dir = h.reviewDirOf();
+    let file = null;
+    if (dir) {
+      try { file = withDir(dir, (d) => pictureFile(d, name, readReviews(d))); } catch { file = null; }
+    }
+    if (!file) return send(res, 404, { error: 'no such picture' });
+    return send(res, 200, file.bytes, file.contentType);
   }
 
   // The kit run first, then the run folders, newest first (their ids start with the date and time).
@@ -285,6 +365,11 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
         const r = h.rowEvents(re[2], Number(fromText));
         return r ? send(res, 200, r) : send(res, 404, { error: 'not found' });
       }
+      const pic = /^\/api\/runs\/([^/]+)\/review\/pictures\/([^/]+)$/.exec(path);
+      if (pic) {
+        const h = handleOf(pic[1]);
+        return h ? servePicture(res, h, pic[2]) : send(res, 404, { error: 'not found' });
+      }
       const m = /^\/api\/runs\/([^/]+)(?:\/(stream)|\/evidence\/([^/]+)|\/tools\/([^/]+))?$/.exec(path);
       if (m) {
         const h = handleOf(m[1]);
@@ -306,6 +391,12 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     if (req.method === 'POST') {
       const c = /^\/api\/runs\/([^/]+)\/control$/.exec(path);
       if (c) return control(req, res, c[1], who);
+      const r = /^\/api\/runs\/([^/]+)\/review(\/pictures)?$/.exec(path);
+      if (r) {
+        const h = handleOf(r[1]);
+        if (!h) return send(res, 404, { error: 'not found' }, JSON_TYPE, { connection: 'close' });
+        return r[2] ? uploadPicture(req, res, h, url.searchParams.get('row') ?? '', url.searchParams.get('run')) : saveReview(req, res, h, who);
+      }
       const m = /^\/api\/runs\/([^/]+)\/evidence\/([^/]+)\/release$/.exec(path);
       const h = m && handleOf(m[1]);
       if (h) return release(req, res, h, m[2], who);

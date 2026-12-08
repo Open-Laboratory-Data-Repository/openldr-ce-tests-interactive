@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, mkdirSync, appendFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { resolveEvidence } from '../src/evidence.mjs';
@@ -614,4 +615,215 @@ test('a note at the 2000-character limit is accepted in any script, and a body p
   assert.equal(huge.status, 400);
   assert.equal(huge.json().error, 'body too large');
   assert.equal(w.lines().length, 2);
+});
+
+// Stage 3: the operator's verdicts and pictures.
+const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(32, 7)]);
+const JPEG = Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), Buffer.alloc(32, 7)]);
+
+// A POST with raw bytes, as the page sends a picture.
+function rawPost(srv, path, bytes, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: srv.port, method: 'POST', path, headers: { host: `127.0.0.1:${srv.port}`, ...headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        resolve({ status: res.statusCode, headers: res.headers, bytes: buf, json: () => JSON.parse(buf.toString()) });
+      });
+    });
+    req.on('error', (e) => (e.code === 'ECONNRESET' || e.code === 'EPIPE' ? resolve({ status: 413, reset: true }) : reject(e)));
+    req.end(bytes);
+  });
+}
+
+// Every file under a folder, with its bytes' hash, so a test can say nothing changed.
+function hashes(dir) {
+  const out = {};
+  const walk = (d, rel) => {
+    for (const n of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, n.name);
+      if (n.isDirectory()) walk(p, `${rel}${n.name}/`);
+      else out[`${rel}${n.name}`] = createHash('sha256').update(readFileSync(p)).digest('hex');
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+async function reviewWorld({ alive = false } = {}) {
+  const root = tmp();
+  const runsRoot = join(root, 'runs');
+  const operatorRoot = join(root, 'operator');
+  const kitDir = join(root, 'kit');
+  cpSync(fixture, kitDir, { recursive: true });
+  const made = await fixtureRunFolder({ runsRoot, operatorRoot, record: { open: { attempt: 'A-1', section: 'A', rows: ['A1', 'A2'] } } });
+  const stateDir = join(root, 'state');
+  const srv = await start({ kitDir, runsRoot, operatorRoot, stateDir, runAlive: () => alive });
+  const json = { 'content-type': 'application/json', origin: srv.origin };
+  const view = async (id) => (await request(srv, 'GET', `/api/runs/${id}`)).json();
+  // The page repeats the run identity it was shown; by default the one the view gives now.
+  const runOf = async (id) => (await view(id)).reviewRun ?? 'none';
+  const picture = async (id, row, bytes = PNG, type = 'image/png', origin = srv.origin, run) => rawPost(srv, `/api/runs/${id}/review/pictures?row=${row}&run=${encodeURIComponent(run ?? await runOf(id))}`, bytes, { 'content-type': type, ...(origin ? { origin } : {}) });
+  const save = async (id, body, headers = json) => request(srv, 'POST', `/api/runs/${id}/review`, { body: typeof body === 'object' && body && !('run' in body) ? { ...body, run: await runOf(id) } : body, headers });
+  return { srv, made, kitDir, stateDir, operatorRoot, picture, save, view, get: (p) => request(srv, 'GET', p) };
+}
+
+test('a verdict with a picture is saved for a run folder, shown in the view, and its picture served', async () => {
+  const w = await reviewWorld();
+  const up = await w.picture(w.made.id, 'A1');
+  assert.equal(up.status, 201);
+  const { name } = up.json();
+  // Not served until a verdict names it.
+  assert.equal((await w.get(`/api/runs/${w.made.id}/review/pictures/${name}`)).status, 404);
+  const res = await w.save(w.made.id, { row: 'A1', verdict: 'FAIL', remark: 'the page was blank', pictures: [name], who: 'forged' });
+  assert.equal(res.status, 201);
+  assert.equal(res.json().who, 'local');
+  const v = await w.view(w.made.id);
+  assert.equal(v.rows.find((r) => r.id === 'A1').review.verdict, 'FAIL');
+  assert.equal(v.forLater[0].remark, 'the page was blank');
+  const pic = await w.get(`/api/runs/${w.made.id}/review/pictures/${name}`);
+  assert.equal(pic.status, 200);
+  assert.equal(pic.headers['content-type'], 'image/png');
+  assert.ok(existsSync(join(w.operatorRoot, w.made.id, 'review.jsonl')));
+  assert.deepEqual(readdirSync(w.made.dir).filter((n) => n.startsWith('review')), []);
+});
+
+test('the kit run takes verdicts in the state folder and the kit folder stays byte-identical', async () => {
+  const w = await reviewWorld();
+  const before = hashes(w.kitDir);
+  const { name } = (await w.picture('kit', 'A1')).json();
+  assert.equal((await w.save('kit', { row: 'A1', verdict: 'BUG', remark: 'odd output', pictures: [name] })).status, 201);
+  assert.equal((await w.view('kit')).rows.find((r) => r.id === 'A1').review.verdict, 'BUG');
+  assert.deepEqual(hashes(w.kitDir), before);
+  const folders = readdirSync(join(w.stateDir, 'reviews'));
+  assert.equal(folders.length, 1);
+  assert.match(folders[0], /^kit-[0-9a-f]{16}$/);
+  assert.equal((await w.get(`/api/runs/kit/review/pictures/${name}`)).status, 200);
+});
+
+test('a new kit run does not show the reviews of the last one', async () => {
+  const w = await reviewWorld();
+  assert.equal((await w.save('kit', { row: 'A1', verdict: 'FAIL', remark: 'old run', pictures: [] })).status, 201);
+  writeFileSync(join(w.kitDir, 'results.md'), readFileSync(join(w.kitDir, 'results.md'), 'utf8').replace('2026-12-08 12:16 EAT', '2026-12-09 09:00 EAT'));
+  const v = await w.view('kit');
+  assert.equal(v.rows.find((r) => r.id === 'A1').review, null);
+  assert.deepEqual(v.forLater, []);
+});
+
+test('a kit run with no identity refuses verdicts with 409', async () => {
+  const w = await reviewWorld();
+  writeFileSync(join(w.kitDir, 'results.md'), readFileSync(join(w.kitDir, 'results.md'), 'utf8').replace('| Model (exact ID) | claude-sonnet-5-5 |', '| Model (exact ID) | |'));
+  assert.equal((await w.save('kit', { row: 'A1', verdict: 'FAIL', remark: 'x', pictures: [] })).status, 409);
+  assert.equal((await w.picture('kit', 'A1')).status, 409);
+  assert.equal(existsSync(join(w.stateDir, 'reviews')), false);
+});
+
+test('a picture with the wrong origin, a wrong signature, an unknown row or over 10 MB is refused and nothing is written', async () => {
+  const w = await reviewWorld();
+  const id = w.made.id;
+  assert.equal((await w.picture(id, 'A1', PNG, 'image/png', 'http://evil.example')).status, 403);
+  assert.equal((await w.picture(id, 'A1', PNG, 'image/png', null)).status, 403);
+  assert.equal((await w.picture(id, 'A1', JPEG, 'image/png')).status, 415);
+  assert.equal((await w.picture(id, 'A1', PNG, 'image/gif')).status, 415);
+  assert.equal((await w.picture(id, 'Z9', PNG)).status, 400);
+  assert.equal((await w.picture(id, '..%2FA1', PNG)).status, 400);
+  const big = Buffer.concat([PNG, Buffer.alloc(10 * 1024 * 1024)]);
+  assert.equal((await w.picture(id, 'A1', big)).status, 413);
+  assert.equal((await w.picture('2026-12-08-0000-none', 'A1', PNG)).status, 404);
+  assert.equal(existsSync(join(w.operatorRoot, id, 'review')), false);
+});
+
+test('a bad verdict is refused with 400, the wrong origin with 403, and nothing is written', async () => {
+  const w = await reviewWorld();
+  const id = w.made.id;
+  const ok = { row: 'A1', verdict: 'FAIL', remark: 'x', pictures: [] };
+  assert.equal((await w.save(id, ok, { 'content-type': 'application/json', origin: 'http://evil.example' })).status, 403);
+  assert.equal((await w.save(id, ok, { 'content-type': 'text/plain', origin: w.srv.origin })).status, 415);
+  assert.equal((await w.save(id, '{not json')).status, 400);
+  assert.equal((await w.save(id, { ...ok, verdict: 'MAYBE' })).status, 400);
+  assert.equal((await w.save(id, { ...ok, remark: '' })).status, 400);
+  assert.equal((await w.save(id, { ...ok, row: 'Z9' })).status, 400);
+  assert.equal((await w.save(id, { ...ok, pictures: ['A1-0123456789abcdef.png'] })).status, 400);
+  assert.equal(existsSync(join(w.operatorRoot, id, 'review.jsonl')), false);
+});
+
+test('a 2000-character CJK remark with three pictures is accepted', async () => {
+  const w = await reviewWorld();
+  const id = w.made.id;
+  const names = [];
+  for (let i = 0; i < 3; i += 1) names.push((await w.picture(id, 'A2')).json().name);
+  const res = await w.save(id, { row: 'A2', verdict: 'BUG', remark: '界'.repeat(2000), pictures: names });
+  assert.equal(res.status, 201);
+  const emoji = await w.save(id, { row: 'A2', verdict: 'BUG', remark: '😀'.repeat(1000), pictures: names });
+  assert.equal(emoji.status, 201);
+});
+
+test('a picture name that escapes, or that no verdict names, gives 404', async () => {
+  const w = await reviewWorld();
+  const id = w.made.id;
+  const { name } = (await w.picture(id, 'A1')).json();
+  await w.save(id, { row: 'A1', verdict: 'FAIL', remark: 'x', pictures: [name] });
+  const unnamed = (await w.picture(id, 'A1')).json().name;
+  for (const bad of [unnamed, '..%2Freview.jsonl', `${name}%2F..`, 'review.jsonl', '%2E%2E']) {
+    assert.equal((await w.get(`/api/runs/${id}/review/pictures/${bad}`)).status, 404, bad);
+  }
+});
+
+test('a verdict while the runner runs leaves the run folder byte-identical', async () => {
+  const w = await reviewWorld({ alive: true });
+  const before = hashes(w.made.dir);
+  const { name } = (await w.picture(w.made.id, 'A1')).json();
+  assert.equal((await w.save(w.made.id, { row: 'A1', verdict: 'FAIL', remark: 'x', pictures: [name] })).status, 201);
+  assert.deepEqual(hashes(w.made.dir), before);
+});
+
+test('an open stream sends the view again after a verdict', { timeout: 5000 }, async () => {
+  const w = await reviewWorld();
+  const events = [];
+  let req;
+  const second = new Promise((resolve, reject) => {
+    req = http.request({ host: '127.0.0.1', port: w.srv.port, path: `/api/runs/${w.made.id}/stream`, headers: { host: `127.0.0.1:${w.srv.port}` } }, (res) => {
+      let buf = '';
+      res.on('data', (c) => {
+        buf += c;
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const chunk = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (chunk.startsWith('event: run')) events.push(JSON.parse(chunk.split('data: ')[1]));
+          if (events.length === 1 && events.length && !events.saved) {
+            events.saved = true;
+            w.save(w.made.id, { row: 'A1', verdict: 'FAIL', remark: 'seen live', pictures: [] });
+          }
+          if (events.length === 2) { req.destroy(); resolve(); }
+        }
+      });
+    });
+    req.on('error', (e) => (e.code === 'ECONNRESET' ? null : reject(e)));
+    req.end();
+  });
+  await second;
+  assert.equal(events[0].forLater.length, 0);
+  assert.equal(events[1].forLater[0].remark, 'seen live');
+});
+
+test('a verdict drafted on the old kit run is refused on the new one, and the new run keeps no review', async () => {
+  const w = await reviewWorld();
+  const old = (await w.view('kit')).reviewRun;
+  assert.match(old, /^kit:[0-9a-f]{16}$/);
+  writeFileSync(join(w.kitDir, 'results.md'), readFileSync(join(w.kitDir, 'results.md'), 'utf8').replace('2026-12-08 12:16 EAT', '2026-12-09 09:00 EAT'));
+  const fresh = (await w.view('kit')).reviewRun;
+  assert.notEqual(fresh, old);
+  assert.equal((await w.save('kit', { row: 'A1', verdict: 'FAIL', remark: 'old draft', pictures: [], run: old })).status, 409);
+  assert.equal((await w.picture('kit', 'A1', PNG, 'image/png', w.srv.origin, old)).status, 409);
+  assert.equal(existsSync(join(w.stateDir, 'reviews', `kit-${fresh.slice(4)}`)), false);
+  assert.deepEqual((await w.view('kit')).forLater, []);
+  assert.equal((await w.save('kit', { row: 'A1', verdict: 'FAIL', remark: 'no run', pictures: [], run: undefined })).status, 409);
+});
+
+test('a run folder verdict must name its run', async () => {
+  const w = await reviewWorld();
+  assert.equal((await w.view(w.made.id)).reviewRun, `run:${w.made.id}`);
+  assert.equal((await w.save(w.made.id, { row: 'A1', verdict: 'FAIL', remark: 'x', pictures: [], run: 'run:other' })).status, 409);
 });

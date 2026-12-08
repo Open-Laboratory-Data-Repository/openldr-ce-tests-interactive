@@ -504,6 +504,8 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
     runnerAlive,
     controls: { target, stop: stopAim, requests, canControl: runnerAlive && (state === 'running' || state === 'paused') },
     marks,
+    // The run a verdict form belongs to: a run folder's id never names another run.
+    reviewRun: `run:${id}`,
   };
 }
 

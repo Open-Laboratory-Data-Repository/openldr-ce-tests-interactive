@@ -35,10 +35,15 @@ export function pictureKind(contentType, bytes) {
   return null;
 }
 
+// A folder the caller already holds open (/proc/self/fd/N) is used as it is: reopening that name with
+// O_NOFOLLOW would refuse it. Any other path is opened here, never through a link.
+const PINNED = /^\/proc\/self\/fd\/[0-9]+$/;
+const held = (dir, fn) => (PINNED.test(dir) ? fn(dir) : withDir(dir, fn));
+
 // Makes the review folder (700) when missing, then calls fn with it held open. A link is refused.
 function inReviewDir(dir, fn) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return withDir(dir, fn);
+  if (!PINNED.test(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return held(dir, fn);
 }
 
 function writeAll(fd, buf, what) {
@@ -63,7 +68,7 @@ export function savePicture(dir, row, ext, bytes) {
 export function hasPicture(dir, name) {
   if (!PICTURE_NAME.test(name)) return false;
   try {
-    return withDir(dir, (d) => withDir(`${d}/${PICTURES}`, (p) => {
+    return held(dir, (d) => withDir(`${d}/${PICTURES}`, (p) => {
       const fd = openSync(`${p}/${name}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try { return fstatSync(fd).isFile(); } finally { closeSync(fd); }
     }));
@@ -124,7 +129,7 @@ const complete = (e) => e !== null && typeof e === 'object' && !Array.isArray(e)
 // Every entry, oldest first. A missing folder or file is none; a line that is not a whole entry is skipped.
 export function readReviews(dir) {
   let text;
-  try { text = withDir(dir, (d) => readRegular(`${d}/${FILE}`)); } catch (e) {
+  try { text = held(dir, (d) => readRegular(`${d}/${FILE}`)); } catch (e) {
     if (e.code === 'ENOENT') return [];
     throw e;
   }
@@ -151,7 +156,7 @@ export function pictureFile(dir, name, entries) {
   const m = PICTURE_NAME.exec(String(name));
   if (!m || !entries.some((e) => e.pictures.includes(name))) return null;
   try {
-    return withDir(dir, (d) => withDir(`${d}/${PICTURES}`, (p) => {
+    return held(dir, (d) => withDir(`${d}/${PICTURES}`, (p) => {
       const fd = openSync(`${p}/${name}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const st = fstatSync(fd);

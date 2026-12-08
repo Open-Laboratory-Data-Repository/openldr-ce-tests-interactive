@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { cpSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
-import { loadKitRun, kitAlive, evidenceName } from '../src/kit-run.mjs';
+import { loadKitRun, kitAlive, evidenceName, kitRunIdentity } from '../src/kit-run.mjs';
 import { fixtureFolder, fakeProc, tmp } from './helpers.mjs';
 
 const folder = loadChecklistFolder(fixtureFolder({}));
@@ -213,11 +213,29 @@ test('the kit view reads reviews from the review folder it is given, and none wi
   const { appendReview } = await import('../src/reviews.mjs');
   const reviewDir = join(tmp(), 'kit-review');
   appendReview(reviewDir, { row: 'A1', verdict: 'BUG', remark: 'odd output', pictures: [] }, { who: 'local' });
-  const v = view({ reviewDir });
+  const v = view({ reviewDirFor: () => reviewDir });
   assert.equal(v.rows.find((r) => r.id === 'A1').review.verdict, 'BUG');
   assert.equal(v.scores.reviewed, v.scores.agent - 1);
   assert.equal(v.forLater.length, 1);
   const plain = view();
   assert.equal(plain.rows.find((r) => r.id === 'A1').review, null);
   assert.deepEqual(plain.forLater, []);
+});
+
+test('the kit view takes its review folder and run identity from the results it shows', () => {
+  const d = copy();
+  const seen = [];
+  const v = loadKitRun({
+    dir: d, folder, now, alive: false,
+    // A new run starts in the folder while the view is being built.
+    reviewDirFor: (run) => {
+      seen.push(run);
+      writeFileSync(join(d, 'results.md'), readFileSync(join(d, 'results.md'), 'utf8').replace('2026-12-08 12:16 EAT', '2026-12-09 09:00 EAT'));
+      return null;
+    },
+  });
+  assert.match(v.reviewRun, /^kit:[0-9a-f]{16}$/);
+  assert.deepEqual(seen, [v.reviewRun]);
+  assert.match(v.startedAt, /2026-12-08 12:16/);
+  assert.equal(v.reviewRun, kitRunIdentity(dir));
 });

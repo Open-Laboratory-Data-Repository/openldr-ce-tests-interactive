@@ -19,6 +19,11 @@ const STAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\s+(.*)$/;
 export function kitRunIdentity(dir) {
   let md;
   try { md = readFileSync(join(dir, 'results.md'), 'utf8'); } catch { return null; }
+  return identityOf(md);
+}
+
+// The run identity a results file names: its exact model and start time. Null without both.
+function identityOf(md) {
   const meta = whereRunIs(md);
   const model = (meta['Model (exact ID)'] ?? '').trim();
   const started = (meta['Started (date, time)'] ?? '').trim();
@@ -65,7 +70,9 @@ function sectionSays(text, letter) {
   return out;
 }
 
-export function loadKitRun({ dir, folder, now = new Date(), alive = kitAlive({ dir }), reviewDir = null }) {
+// reviewDirFor(run) names the review folder of a kit run identity. The identity comes from the same read of
+// results.md as the view, so the view, its review folder and the reviewRun a form sends back all name one run.
+export function loadKitRun({ dir, folder, now = new Date(), alive = kitAlive({ dir }), reviewDirFor = null }) {
   const { checklist, settings } = folder;
   const problems = [];
   const present = existsSync(join(dir, 'results.md'));
@@ -94,5 +101,7 @@ export function loadKitRun({ dir, folder, now = new Date(), alive = kitAlive({ d
   ];
   if (present) for (const s of checklist.sections) feed.push(...sectionSays(read(`section-${s.letter}.out`), s.letter));
 
-  return buildView({ id: 'kit', kind: 'kit', dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, reviews: reviewsOf(reviewDir, problems) });
+  const reviewRun = present ? identityOf(resultsMd) : null;
+  const reviewDir = reviewRun && reviewDirFor ? reviewDirFor(reviewRun) : null;
+  return { ...buildView({ id: 'kit', kind: 'kit', dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, reviews: reviewsOf(reviewDir, problems) }), reviewRun };
 }
