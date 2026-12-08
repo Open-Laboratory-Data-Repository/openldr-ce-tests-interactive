@@ -1,7 +1,7 @@
 // Builds a RunView from the folder of a run made by the openldr_ce kit (~/cli-run). Read only.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { parseChecklist } from './checklist.mjs';
 import { readScores, problems as resultProblems, whereRunIs, scoreKind } from './results.mjs';
 import { parseProgress } from './progress.mjs';
@@ -53,6 +53,19 @@ export function evidenceName(dir, ref, ids) {
   const m = /^([A-Z][0-9]+)-[0-9a-f]{16}$/.exec(String(ref));
   if (!m || !ids.includes(m[1])) return null;
   return evidenceByRow(dir, [m[1]]).get(m[1]).find((name) => refOf(m[1], name) === ref) ?? null;
+}
+
+// The run's identity, from the full Model and Started lines of results.md (not the cut display values).
+// A release is tied to it, so a new run in the same folder never inherits an approval. Null when either
+// line is empty or the file cannot be read.
+export function kitRunIdentity(dir) {
+  let md;
+  try { md = readFileSync(join(dir, 'results.md'), 'utf8'); } catch { return null; }
+  const meta = whereRunIs(md);
+  const model = (meta['Model (exact ID)'] ?? '').trim();
+  const started = (meta['Started (date, time)'] ?? '').trim();
+  if (!model || !started) return null;
+  return 'kit:' + createHash('sha256').update(JSON.stringify([model, started])).digest('hex').slice(0, 16);
 }
 
 // True when a kit runner process is alive. Reads /proc only; never signals anything.

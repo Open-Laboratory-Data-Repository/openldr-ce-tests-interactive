@@ -169,7 +169,8 @@ test('evidence is listed by an opaque reference and a generic label, never by na
   writeFileSync(join(d, 'evidence', 'A2 bad name.txt'), 'x');
   const a2 = loadKitRun({ dir: d, folder, now, alive: false }).rows.find((r) => r.id === 'A2');
   assert.deepEqual(a2.evidence.map((e) => e.label), ['Text evidence 1', 'Screenshot 1']);
-  for (const e of a2.evidence) assert.doesNotMatch(e.ref, /shot|a1b2/);
+  // Hex never holds g, h, s or t, so a name leaking into a ref would show here.
+  for (const e of a2.evidence) { assert.match(e.ref, /^A2-[0-9a-f]{16}$/); assert.doesNotMatch(e.ref, /shot|g7h8/); }
 });
 
 test('a new earlier file cannot retarget a reference already shown', () => {
