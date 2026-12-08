@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Layers, ArrowRight } from "lucide-react";
+import { Layers, ArrowRight, Sun, Moon } from "lucide-react";
 import {
   Button,
   Link,
@@ -211,6 +211,7 @@ function App() {
       read("ti.theme", "dark") === "light" ? "light" : "dark",
     ),
     [status, setStatus] = useState("Connecting");
+  const themeLabel = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
   const library = query.has("checklists"),
     id = query.get("run");
   useEffect(() => {
@@ -226,6 +227,15 @@ function App() {
             OpenLDR
           </a>
           <small className="product">/　 Tests interactive</small>
+          <small
+            className="online"
+            data-local={library}
+            data-off={!library && !["Live", "Connected"].includes(status)}
+            title={library ? "Checklists are stored in this browser." : undefined}
+            role="status"
+          >
+            {library ? "Local" : status}
+          </small>
           <nav aria-label="Workspace">
             {[
               ["Runs", "/", !library],
@@ -242,35 +252,29 @@ function App() {
               </Link>
             ))}
           </nav>
-          <Choice
-            label="Color theme"
-            value={theme}
-            onChange={setTheme}
-            options={[
-              ["dark", "Dark"],
-              ["light", "Light"],
-            ]}
-          />
-          <small
-            className="online"
-            data-local={library}
-            data-off={!library && !["Live", "Connected"].includes(status)}
-            title={library ? "Checklists are stored in this browser." : undefined}
-            role="status"
+          <Button
+            className="theme-toggle"
+            variant="ghost"
+            size="icon"
+            aria-label={themeLabel}
+            title={themeLabel}
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
           >
-            {library ? "Local" : status}
-          </small>
+            {theme === "dark" ? <Sun /> : <Moon />}
+          </Button>
         </div>
       </header>
-      <main className="shell">
-        {library ? (
-          <Library />
-        ) : id ? (
-          <Run id={id} status={setStatus} />
-        ) : (
-          <Runs status={setStatus} />
-        )}
-      </main>
+      <div className="page-scroll">
+        <main className="shell">
+          {library ? (
+            <Library />
+          ) : id ? (
+            <Run id={id} status={setStatus} />
+          ) : (
+            <Runs status={setStatus} />
+          )}
+        </main>
+      </div>
     </>
   );
 }

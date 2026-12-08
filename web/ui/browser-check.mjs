@@ -128,7 +128,8 @@ try {
       };
       return {
         bar: rect(header), menu: rect(header.firstElementChild),
-        controls: ["nav", '[role="combobox"]', ".online"].map(
+        tabs: [...header.querySelectorAll("nav a")].map(rect),
+        controls: ["nav", ".theme-toggle", ".online"].map(
           (selector) => rect(header.querySelector(selector)),
         ),
       };
@@ -161,10 +162,12 @@ try {
       .getByRole("button", { name: "Review notes (1)", exact: true })
       .click();
     await p.getByText("Review later").waitFor();
-    await p.getByRole("combobox", { name: "Color theme" }).click();
-    await p.getByRole("option", { name: "Light" }).click();
+    await p.getByRole("button", { name: "Switch to light mode" }).click();
+    await p.getByRole("button", { name: "Switch to dark mode" }).waitFor();
     const runLayout = await headerLayout();
+    assert.deepEqual(runLayout.bar, [0, width]);
     assert.deepEqual(runLayout.bar, runLayout.menu);
+    assert(Math.abs(runLayout.tabs[0][1] - runLayout.tabs[1][1]) < 1);
     assert(runLayout.controls[2][1] > 0);
     await p.goto(base + "/?checklists&new");
     await p.locator("header").getByText("Local", { exact: true }).waitFor();

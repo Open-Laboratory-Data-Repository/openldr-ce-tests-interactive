@@ -160,15 +160,12 @@ header.brandbar {
   padding: 5px;
 }
 .brandbar nav {
-  margin-left: auto;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
   background: var(--bg);
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 7px;
-}
-.brandbar [data-slot="select-trigger"] {
-  width: 5.5rem;
 }
 .brandbar nav [aria-current="page"] {
   background: var(--paper);
@@ -402,7 +399,9 @@ main.shell {
   font-size: 12px;
 }
 .online {
-  width: 8rem;
+  width: 7rem;
+  margin-left: auto;
+  text-align: right;
   flex: none;
   white-space: nowrap;
 }
@@ -435,19 +434,20 @@ main.shell {
     padding-block: 8px;
   }
   .brandbar .online {
-    grid-area: 1 / 2;
+    grid-area: 1 / 1 / 2 / -1;
+    justify-self: end;
     text-align: right;
   }
   .brandbar nav {
     margin: 0;
     grid-area: 2 / 1;
   }
-  .brandbar nav a {
-    flex: 1;
+  .brandbar .brand {
+    grid-area: 1 / 1;
+    justify-self: start;
   }
-  .brandbar [data-slot="select-trigger"] {
+  .brandbar .theme-toggle {
     grid-area: 2 / 2;
-    width: 100%;
   }
   .brandbar .product,
   .wide {
@@ -518,8 +518,17 @@ main.shell {
     flex-wrap: nowrap;
   }
 }
-html {
+#app {
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.page-scroll {
+  overflow: auto;
   scrollbar-gutter: stable;
+}
+body[data-ui-scroll-lock] .page-scroll {
+  overflow: hidden;
 }
 body[data-ui-scroll-lock] {
   overflow: hidden;
@@ -586,9 +595,5 @@ body[data-ui-scroll-lock] {
 @media (max-width: 760px) {
   .brandbar nav [data-slot="button"] {
     padding-inline: 7px;
-  }
-  .brandbar [data-slot="select-trigger"] {
-    padding-inline: 7px;
-    gap: 4px;
   }
 }
