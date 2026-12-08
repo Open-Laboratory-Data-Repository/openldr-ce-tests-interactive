@@ -121,6 +121,18 @@ try {
       if (path === "/api/runs/example") return route.fulfill({ json: v });
       throw Error("Unexpected request " + path);
     });
+    const headerLayout = () => p.locator("header").evaluate((header) => {
+      const rect = (element) => {
+        const { x, width } = element.getBoundingClientRect();
+        return [x, width];
+      };
+      return {
+        bar: rect(header), menu: rect(header.firstElementChild),
+        controls: ["nav", '[role="combobox"]', ".online"].map(
+          (selector) => rect(header.querySelector(selector)),
+        ),
+      };
+    });
     await p.goto(base + "/?run=example");
     await p.locator(".current h2").waitFor();
     assert.equal(
@@ -151,7 +163,12 @@ try {
     await p.getByText("Review later").waitFor();
     await p.getByRole("combobox", { name: "Color theme" }).click();
     await p.getByRole("option", { name: "Light" }).click();
+    const runLayout = await headerLayout();
+    assert.deepEqual(runLayout.bar, runLayout.menu);
+    assert(runLayout.controls[2][1] > 0);
     await p.goto(base + "/?checklists&new");
+    await p.locator("header").getByText("Local", { exact: true }).waitFor();
+    assert.deepEqual(await headerLayout(), runLayout);
     assert.equal(await p.locator("html").getAttribute("class"), "");
     await p.getByLabel("Checklist name", { exact: true }).fill("Local test");
     await p.getByLabel("Section name", { exact: true }).fill("Install");

@@ -125,7 +125,7 @@ header.brandbar {
   background: var(--paper);
   border-bottom: 1px solid var(--line);
 }
-.brandbar .shell,
+.brandbar .nav-shell,
 .line,
 .controls,
 .headblock,
@@ -139,8 +139,9 @@ header.brandbar {
   align-items: center;
   gap: 10px;
 }
-.brandbar .shell {
+.brandbar .nav-shell {
   min-height: 60px;
+  padding-inline: clamp(14px, 2vw, 32px);
 }
 .brand {
   display: inline-flex;
@@ -165,6 +166,9 @@ header.brandbar {
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 7px;
+}
+.brandbar [data-slot="select-trigger"] {
+  width: 5.5rem;
 }
 .brandbar nav [aria-current="page"] {
   background: var(--paper);
@@ -397,6 +401,14 @@ main.shell {
   color: var(--dim);
   font-size: 12px;
 }
+.online {
+  width: 8rem;
+  flex: none;
+  white-space: nowrap;
+}
+.online[data-local="true"]::before {
+  background: var(--dim);
+}
 .online::before {
   content: "";
   display: inline-block;
@@ -416,13 +428,28 @@ main.shell {
   main.shell {
     padding-block: 15px 36px;
   }
-  .brandbar .shell {
-    min-height: 52px;
-    gap: 6px;
-    flex-wrap: wrap;
+  .brandbar .nav-shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    padding-block: 8px;
+  }
+  .brandbar .online {
+    grid-area: 1 / 2;
+    text-align: right;
+  }
+  .brandbar nav {
+    margin: 0;
+    grid-area: 2 / 1;
+  }
+  .brandbar nav a {
+    flex: 1;
+  }
+  .brandbar [data-slot="select-trigger"] {
+    grid-area: 2 / 2;
+    width: 100%;
   }
   .brandbar .product,
-  .brandbar .online,
   .wide {
     display: none;
   }
@@ -562,9 +589,6 @@ body[data-ui-scroll-lock] {
   }
   .brandbar [data-slot="select-trigger"] {
     padding-inline: 7px;
-    gap: 4px;
-  }
-  .brandbar .shell {
     gap: 4px;
   }
 }

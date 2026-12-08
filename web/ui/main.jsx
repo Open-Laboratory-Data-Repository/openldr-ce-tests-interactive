@@ -220,7 +220,7 @@ function App() {
   return (
     <>
       <header className="brandbar">
-        <div className="shell">
+        <div className="nav-shell">
           <a className="brand" href="/">
             <Layers />
             OpenLDR
@@ -251,15 +251,15 @@ function App() {
               ["light", "Light"],
             ]}
           />
-          {!library && (
-            <small
-              className="online"
-              data-off={!["Live", "Connected"].includes(status)}
-              role="status"
-            >
-              {status}
-            </small>
-          )}
+          <small
+            className="online"
+            data-local={library}
+            data-off={!library && !["Live", "Connected"].includes(status)}
+            title={library ? "Checklists are stored in this browser." : undefined}
+            role="status"
+          >
+            {library ? "Local" : status}
+          </small>
         </div>
       </header>
       <main className="shell">
