@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, mkdirSync } from 'node:fs';
+import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, mkdirSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { resolveEvidence } from '../src/evidence.mjs';
@@ -388,4 +388,121 @@ test('only the HTML document permits the pinned Select viewport stylesheet', asy
   assert.doesNotMatch(css, /unsafe-inline|unsafe-eval/);
   assert.match(css, /frame-ancestors 'none'/);
   assert.doesNotMatch((await get('/api/runs')).headers['content-security-policy'], /style-src/);
+});
+
+// ---- Controls from the page (stage 2b) ----
+async function controlWorld({ alive = true, record = {} } = {}) {
+  const root = tmp();
+  const runsRoot = join(root, 'runs');
+  const operatorRoot = join(root, 'operator');
+  const made = await fixtureRunFolder({ runsRoot, operatorRoot, record: { open: { attempt: 'A-1', section: 'A', rows: ['A1', 'A2'] }, ...record } });
+  writeFileSync(join(made.dir, 'progress.log'), '2026-12-08T10:00:01 START A1\n');
+  const srv = await start({ kitDir: fixture, runsRoot, operatorRoot, runAlive: () => alive });
+  const send = (body, headers = {}) => request(srv, 'POST', `/api/runs/${made.id}/control`, { body, headers: { 'content-type': 'application/json', origin: srv.origin, ...headers } });
+  const lines = () => (existsSync(join(made.dir, 'control', 'requests.jsonl')) ? readFileSync(join(made.dir, 'control', 'requests.jsonl'), 'utf8').trim().split('\n').filter(Boolean) : []);
+  return { srv, made, send, lines, view: async () => (await request(srv, 'GET', `/api/runs/${made.id}`)).json() };
+}
+const NOTE = { kind: 'note', attempt: 'A-1', row: 'A1', text: 'use the CLI' };
+
+test('a control from another origin is refused with 403 and writes nothing', async () => {
+  const w = await controlWorld();
+  assert.equal((await w.send(NOTE, { origin: 'http://evil.example' })).status, 403);
+  assert.equal((await request(w.srv, 'POST', `/api/runs/${w.made.id}/control`, { body: NOTE, headers: { 'content-type': 'application/json' } })).status, 403);
+  assert.deepEqual(w.lines(), []);
+});
+
+test('a body over 4 KB, bad JSON or an unknown kind gives 400 and writes nothing', async () => {
+  const w = await controlWorld();
+  assert.equal((await w.send({ ...NOTE, text: 'x'.repeat(5000) })).status, 400);
+  assert.equal((await w.send('{not json')).status, 400);
+  assert.equal((await w.send({ ...NOTE, kind: 'jump' })).status, 400);
+  assert.equal((await w.send({ ...NOTE, text: 'x'.repeat(2001) })).status, 400);
+  assert.deepEqual(w.lines(), []);
+});
+
+test('a control for a run whose runner is gone gives 409', async () => {
+  const w = await controlWorld({ alive: false });
+  const res = await w.send(NOTE);
+  assert.equal(res.status, 409);
+  assert.match(res.json().error, /runner/);
+  assert.deepEqual(w.lines(), []);
+});
+
+test('resume needs a paused run', async () => {
+  const w = await controlWorld();
+  assert.equal((await w.send({ kind: 'resume', attempt: 'A-1', row: 'A1' })).status, 409);
+  assert.deepEqual(w.lines(), []);
+});
+
+test('the kit run refuses controls', async () => {
+  const res = await post('/api/runs/kit/control', NOTE, { origin: main.origin });
+  assert.equal(res.status, 409);
+  assert.match(res.json().error, /kit run/);
+});
+
+test('a control for a run that does not exist gives 404', async () => {
+  const w = await controlWorld();
+  const res = await request(w.srv, 'POST', '/api/runs/2026-12-08-0000-none/control', { body: NOTE, headers: { 'content-type': 'application/json', origin: w.srv.origin } });
+  assert.equal(res.status, 404);
+});
+
+test('a valid note gives 202 and one line in requests.jsonl', async () => {
+  const w = await controlWorld();
+  const res = await w.send({ ...NOTE, who: 'someone else' });
+  assert.equal(res.status, 202);
+  const { id } = res.json();
+  const lines = w.lines().map((l) => JSON.parse(l));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].id, id);
+  assert.equal(lines[0].who, 'local');
+  assert.equal(lines[0].text, 'use the CLI');
+});
+
+test('the view shows a request as requested, then with its outcome', async () => {
+  const w = await controlWorld();
+  let v = await w.view();
+  assert.deepEqual(v.controls.target, { attempt: 'A-1', row: 'A1', paused: false });
+  assert.equal(v.controls.canControl, true);
+  const { id } = (await w.send(NOTE)).json();
+  v = await w.view();
+  assert.deepEqual(v.controls.requests.map((r) => [r.id, r.kind, r.row, r.text, r.status]), [[id, 'note', 'A1', 'use the CLI', 'requested']]);
+  appendFileSync(join(w.made.dir, 'control', 'applied.jsonl'), `${JSON.stringify({ id, outcome: 'refused', reason: 'the row is not open', at: 't' })}\n`);
+  v = await w.view();
+  assert.equal(v.controls.requests[0].status, 'refused');
+  assert.equal(v.controls.requests[0].reason, 'the row is not open');
+  assert.deepEqual(v.marks, []);
+});
+
+test('a paused run targets its paused attempt', async () => {
+  const w = await controlWorld({ record: { state: 'paused', open: null, paused: { attempt: 'A-1', section: 'A', row: 'A1', session: null } } });
+  const v = await w.view();
+  assert.deepEqual(v.controls.target, { attempt: 'A-1', row: 'A1', paused: true });
+  assert.equal((await w.send({ kind: 'resume', attempt: 'A-1', row: 'A1' })).status, 202);
+});
+
+test('the target leaves out a row that is not in the open attempt', async () => {
+  // A-2 holds only A2, and START A1 is left over from A-1 with no END.
+  const w = await controlWorld({ record: { open: { attempt: 'A-2', section: 'A', rows: ['A2'] } } });
+  assert.equal((await w.view()).controls.target, null);
+});
+
+test('the target leaves out a skipped row before the next START', async () => {
+  const w = await controlWorld();
+  mkdirSync(join(w.made.dir, 'control'), { recursive: true, mode: 0o700 });
+  appendFileSync(join(w.made.dir, 'control', 'marks.jsonl'), `${JSON.stringify({ row: 'A1', attempt: 'A-1', kind: 'skip', requestId: 'r1', at: 't' })}\n`);
+  assert.equal((await w.view()).controls.target, null);
+});
+
+test('a paused record counts only while the run is paused', async () => {
+  const w = await controlWorld({ record: { state: 'running', paused: { attempt: 'A-0', section: 'A', row: 'A1', session: null } } });
+  assert.deepEqual((await w.view()).controls.target, { attempt: 'A-1', row: 'A1', paused: false });
+});
+
+test('a retry of the same row has no target until this attempt starts it', async () => {
+  // A-1 started A1 and ended without END; A-2 retries A1 and has not started it yet.
+  const from = Buffer.byteLength('2026-12-08T10:00:01 START A1\n');
+  const w = await controlWorld({ record: { open: { attempt: 'A-2', section: 'A', rows: ['A1', 'A2'], progressFrom: from } } });
+  assert.equal((await w.view()).controls.target, null);
+  appendFileSync(join(w.made.dir, 'progress.log'), '2026-12-08T10:05:00 START A1\n');
+  assert.deepEqual((await w.view()).controls.target, { attempt: 'A-2', row: 'A1', paused: false });
 });

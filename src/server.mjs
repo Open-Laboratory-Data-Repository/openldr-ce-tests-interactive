@@ -10,6 +10,7 @@ import { resolveEvidence, evidenceDecision, rowOf } from './evidence.mjs';
 import { createReleases, stateOverlapsKit } from './releases.mjs';
 import { cleanText } from './clean.mjs';
 import { originAllowed, tailnetIdentity, serveTailnet } from './access.mjs';
+import { checkRequest, appendRequest } from './control.mjs';
 
 const WEB = new URL('../web/', import.meta.url);
 const STATIC = {
@@ -165,6 +166,32 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     return res.end();
   }
 
+  // A control from the page: checked, then one line in the run's control/requests.jsonl, written through
+  // the anchored run folder. The runner decides what it does; the page sees the outcome in the view.
+  async function control(req, res, id, who) {
+    if (!originAllowed(req.headers.origin, origins())) return send(res, 403, { error: 'wrong origin' });
+    if (id === 'kit') return send(res, 409, { error: 'the kit run takes no controls' });
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'send JSON' });
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) {
+      return send(res, 400, { error: e.status ? 'body too large' : 'bad JSON' }, JSON_TYPE, { connection: 'close' });
+    }
+    const checked = checkRequest(body);
+    if (!checked.ok) return send(res, 400, { error: checked.reason });
+    if (!folderHandle(id)) return send(res, 404, { error: 'not found' });
+    // The checks and the append read and write the same pinned folder, opened once.
+    const live = runAlive ? { alive: runAlive } : {};
+    const out = inRun(id, (dir) => {
+      const v = loadRunFolder({ dir, id, operatorDir: join(operatorRoot ?? '', id), ...live });
+      if (!v.runnerAlive) return [409, { error: 'the runner of this run is not running' }];
+      if (!v.controls.canControl) return [409, { error: `the run is ${v.state}` }];
+      if (checked.request.kind === 'resume' && v.state !== 'paused') return [409, { error: 'the run is not paused' }];
+      return [202, { id: appendRequest(dir, checked.request, { who: String(who) }) }];
+    });
+    if (!out) return send(res, 404, { error: 'not found' });
+    return send(res, out[0], out[1]);
+  }
+
   // The kit run first, then the run folders, newest first (their ids start with the date and time).
   // A folder's entry comes from its summary, which never reads the event log.
   function list() {
@@ -244,6 +271,8 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
       }
     }
     if (req.method === 'POST') {
+      const c = /^\/api\/runs\/([^/]+)\/control$/.exec(path);
+      if (c) return control(req, res, c[1], who);
       const m = /^\/api\/runs\/([^/]+)\/evidence\/([^/]+)\/release$/.exec(path);
       const h = m && handleOf(m[1]);
       if (h) return release(req, res, h, m[2], who);

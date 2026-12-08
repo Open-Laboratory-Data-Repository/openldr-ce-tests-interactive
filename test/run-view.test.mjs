@@ -102,7 +102,7 @@ test('a run paused for the kit run shows the reason as a banner', async () => {
   const made = await fixtureRunFolder({ ...roots(), record: { state: 'paused', stoppedReason: 'the kit run is going: a kit runner process is alive' } });
   const v = load(made);
   assert.equal(v.state, 'paused');
-  assert.equal(v.banner, 'The run is paused: the kit run is going: a kit runner process is alive');
+  assert.equal(v.banner, 'The run is paused: the kit run is going: a kit runner process is alive. The runner is gone. Use ti resume to go on.');
   assert.ok(banners(v).includes(v.banner));
 });
 
@@ -327,4 +327,10 @@ test('a control folder that is a link leaves the marks out and says so', async (
   const v = load(made);
   assert.ok(v.problems.some((p) => p.startsWith('control: could not be read')));
   assert.deepEqual(v.scores.helped, []);
+});
+
+test('a paused run whose runner is alive shows only the reason, with no recovery line', async () => {
+  const made = await fixtureRunFolder({ ...roots(), record: { state: 'paused', stoppedReason: 'the operator paused the run', owner: { pid: 1 } } });
+  const v = loadRunFolder({ dir: made.dir, alive: () => true });
+  assert.equal(v.banner, 'The run is paused: the operator paused the run');
 });

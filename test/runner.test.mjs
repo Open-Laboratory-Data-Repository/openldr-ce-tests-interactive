@@ -1008,3 +1008,13 @@ test('a reserved pause stays reserved until paused is saved', async () => {
   await assert.rejects(go(dir, fakeAgent([])));
   assert.equal(readRun(dir).control?.kind, 'pause');
 });
+
+test('the open record keeps where this attempt starts in progress.log', async () => {
+  const dir = makeRun();
+  appendFileSync(join(dir, 'progress.log'), '2026-12-08T09:00:00 START A1\n');
+  const size = statSync(join(dir, 'progress.log')).size;
+  let seen = null;
+  const a = fakeAgent([async (c) => { await c.wait(30); seen = readRun(c.opts.env.TI_RUN); await passAll(['A1', 'A2'])(c); }, passAll(['B1', 'B2'])]);
+  await go(dir, a);
+  assert.equal(seen.open.progressFrom, size);
+});

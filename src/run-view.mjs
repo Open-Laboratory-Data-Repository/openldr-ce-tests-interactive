@@ -8,12 +8,13 @@ import { readScores, problems as resultProblems, whereRunIs, scoreKind } from '.
 import { parseProgress } from './progress.mjs';
 import { cleanText } from './clean.mjs';
 import { computeScores } from './scores.mjs';
-import { readControl } from './control.mjs';
+import { readControl, requestStatus, KINDS } from './control.mjs';
 import { cleanEvent } from './events.mjs';
 import { ownerAlive } from './owner.mjs';
 
 const FEED_MAX = 300;
 const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
+const CONTROL_SHOWN = 50; // the page shows the latest requests only
 const TEXT_MAX = 4000;
 const LABEL_MAX = 60;
 const TOOL_LABEL_MAX = 200;
@@ -246,6 +247,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       skipped: sc.skipped,
       helped: sc.helped,
       blockedUnattended: sc.blockedUnattended,
+      cutoff: sc.cutoff,
       baseline: { label: settings.baseline.label, score: sc.comparedBaseline, unattended: sc.comparedUnattended, covers: sc.compared.length, total: sc.total },
     },
     feed: feed.slice(0, FEED_MAX),
@@ -321,9 +323,17 @@ function folderState(record, runnerAlive) {
   const s = typeof record.state === 'string' && /^[a-z]{1,20}$/.test(record.state) ? record.state : 'unknown';
   if ((s === 'running' || s === 'starting') && !runnerAlive) return { state: 'stopped', banner: 'The runner is gone. Use ti resume to go on.' };
   const reason = (v) => (typeof v === 'string' && v.trim() ? bounded(v) : 'no reason given');
-  if (s === 'paused') return { state: s, banner: `The run is paused: ${reason(record.stoppedReason)}` };
+  if (s === 'paused') return { state: s, banner: `The run is paused: ${reason(record.stoppedReason)}${runnerAlive ? '' : '. The runner is gone. Use ti resume to go on.'}` };
   if (s === 'failed') return { state: s, banner: `The run failed: ${reason(record.failure)}` };
   return { state: s, banner: null };
+}
+
+// The row this attempt has started and not ended: only progress lines after the attempt's own start offset
+// count (a log that shrank is read whole, as the runner does), so a START left by an older attempt is not it.
+function startedHere(text, from) {
+  const bytes = Buffer.from(text);
+  const at = Number.isInteger(from) && from >= 0 && from <= bytes.length ? from : 0;
+  return parseProgress(bytes.subarray(at).toString()).open?.id ?? null;
 }
 
 // The run's pinned secret commands: the same list the writer cleaned with.
@@ -374,7 +384,8 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
   const checklist = parseChecklist(fullMd);
   const theirs = parseChecklist(runMd);
   const resultsMd = read('results.md');
-  const progress = parseProgress(read('progress.log'));
+  const progressText = read('progress.log');
+  const progress = parseProgress(progressText);
 
   const feed = [];
   let broken = 0;
@@ -392,19 +403,50 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
 
   const runnerAlive = Boolean(record.owner) && alive(record.owner);
   const { state, banner } = folderState(record, runnerAlive);
+  let control = { requests: [], applied: new Map(), marks: [] };
+  try { control = readControl(dir); } catch (e) { problems.push(`control: could not be read${e.code ? ` (${e.code})` : ''}`); }
   const view = buildView({
     id, kind: 'folder', dir, checklist, settings, present: true, resultsMd, progress, theirs,
     state, ended: state !== 'running', feed, problems, now,
     model: typeof record.model === 'string' ? record.model : '',
     startedAt: typeof record.startedAt === 'string' ? record.startedAt : '',
-    marks: marksOf(dir, problems),
+    marks: control.marks,
   });
+  // What the page's controls aim at: the paused attempt while paused, else the open row of the open attempt.
+  // A row counts only when the open attempt holds it and the operator has not skipped it, so a START left
+  // over from an older attempt, or the gap after a Skip and before the next START, aims at nothing.
+  const paused = state === 'paused' && record.paused && typeof record.paused.attempt === 'string' ? record.paused : null;
+  const skippedRows = new Set(control.marks.filter((m) => m.kind === 'skip').map((m) => m.row));
+  const openRows = Array.isArray(record.open?.rows) ? record.open.rows : [];
+  let target = null;
+  if (paused) target = { attempt: paused.attempt, row: String(paused.row ?? ''), paused: true };
+  else if (state === 'running' && typeof record.open?.attempt === 'string' && view.current
+    && openRows.includes(view.current.id) && !skippedRows.has(view.current.id)
+    && startedHere(progressText, record.open.progressFrom) === view.current.id) target = { attempt: record.open.attempt, row: view.current.id, paused: false };
+  const requests = control.requests
+    .filter((r) => KINDS.includes(r.kind) && /^[A-Z][0-9]+$/.test(r.row ?? '') && /^[0-9a-f-]{36}$/.test(r.id))
+    .slice(-CONTROL_SHOWN)
+    .map((r) => {
+      const a = control.applied.get(r.id);
+      return {
+        id: r.id, kind: r.kind, row: r.row, attempt: bounded(String(r.attempt ?? ''), LABEL_MAX),
+        ...(r.kind === 'note' ? { text: bounded(String(r.text ?? '')) } : {}),
+        status: requestStatus(r, control.applied),
+        ...(typeof a?.reason === 'string' ? { reason: bounded(a.reason, LABEL_MAX) } : {}),
+        at: bounded(String(r.at ?? ''), LABEL_MAX),
+      };
+    });
+  const marks = control.marks
+    .filter((m) => (m.kind === 'skip' || m.kind === 'helped') && checklist.rows.has(m.row))
+    .map((m) => ({ row: m.row, kind: m.kind, attempt: bounded(String(m.attempt ?? ''), LABEL_MAX), at: bounded(String(m.at ?? ''), LABEL_MAX) }));
   return {
     ...view,
     agent: agentOf(record),
     banner,
     stopReason: state === 'stopped' && typeof record.stoppedReason === 'string' ? bounded(record.stoppedReason) : '',
     runnerAlive,
+    controls: { target, requests, canControl: runnerAlive && (state === 'running' || state === 'paused') },
+    marks,
   };
 }
 

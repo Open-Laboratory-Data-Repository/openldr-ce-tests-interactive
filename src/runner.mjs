@@ -259,7 +259,9 @@ export async function runChecklist({
       let deliverNote = carry?.note ?? null;
       carry = null;
       const minutes = sectionMinutes(settings.timeLimits, todo);
-      save({ state: 'running', open: { attempt, section: L, rows: todo } });
+      // Where this attempt's own progress lines begin: the page counts a START only after it.
+      const progressFrom = statSync(logPath, { throwIfNoEntry: false })?.size ?? 0;
+      save({ state: 'running', open: { attempt, section: L, rows: todo, progressFrom } });
 
       let openRow = null;
       const log = createEventLog(eventsPath, { section: L, rowOf: () => openRow, attemptOf: () => attempt, now, secretCommands });
@@ -292,7 +294,7 @@ export async function runChecklist({
       };
 
       // One poll: new log lines, changed scores, the verdict check, admit refusals and the kit.
-      let logOffset = statSync(logPath, { throwIfNoEntry: false })?.size ?? 0;
+      let logOffset = progressFrom;
       let lastScores = readScores(md);
       let pendingProblem = null;
       let admitSeen = 0;
@@ -474,7 +476,7 @@ export async function runChecklist({
         try { boot0 = bootId(); } catch { /* none */ }
         // A record that cannot be saved stops the agent first, through the normal stop and wait below.
         try {
-          save({ open: { attempt, section: L, rows: todo, process: { pid: proc.pid, bootId: boot0, start: startTime(proc.pid) } } });
+          save({ open: { attempt, section: L, rows: todo, progressFrom, process: { pid: proc.pid, bootId: boot0, start: startTime(proc.pid) } } });
         } catch (e) {
           failure = 'the run record could not be written';
           pollError = Object.assign(new Error(failure), { code: e?.code });

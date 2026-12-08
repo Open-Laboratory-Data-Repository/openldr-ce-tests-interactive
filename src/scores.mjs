@@ -32,21 +32,21 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
   const unattendedKind = new Map();
   const tainted = new Set();
   const blockedUnattended = [];
-  let ended = false;
+  let cutoff = null;
   for (const id of ids) {
     const k = kindOf(id);
     if (!skip.has(id) && SCORED.includes(k)) { counts[k] += 1; scored += 1; }
 
     const needsMarked = (rows.get(id)?.needs ?? []).some((n) => tainted.has(n));
     if (marked(id) || needsMarked) tainted.add(id);
-    if (ended) continue;
+    if (cutoff) continue;
     if (marked(id)) unattendedKind.set(id, 'fail');
     // BLOCKED replaces only a better verdict: a row the agent failed stays FAIL (the operator's ruling), so
     // blocking below a skip or help never raises the score. The root cutoff is a separate rule and can.
     else if (needsMarked && k === 'fail') unattendedKind.set(id, 'fail');
     else if (needsMarked) { unattendedKind.set(id, 'blocked'); blockedUnattended.push(id); }
     else if (SCORED.includes(k)) unattendedKind.set(id, k);
-    if (marked(id) && rows.get(id)?.root) ended = true;
+    if (marked(id) && rows.get(id)?.root) cutoff = id;
   }
 
   const points = (k) => POINTS[k] ?? 0;
@@ -74,6 +74,7 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
     skipped: ids.filter((id) => skip.has(id)),
     helped: ids.filter((id) => help.has(id) && !skip.has(id)),
     blockedUnattended,
+    cutoff,
     compared,
     comparedUnattended,
     comparedBaseline,

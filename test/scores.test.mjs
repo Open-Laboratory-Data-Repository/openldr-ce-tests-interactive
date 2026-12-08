@@ -106,3 +106,8 @@ test('a row the agent failed keeps its FAIL below a skipped row, so the skip can
   assert.deepEqual(after.blockedUnattended, []);
   assert.deepEqual([after.compared.length, after.comparedBaseline], [3, 3]);
 });
+
+test('the cutoff names the marked root row that ended the unattended count', () => {
+  assert.equal(run().cutoff, null);
+  assert.equal(run({ marks: [mark('A1', 'helped')] }).cutoff, 'A1');
+});
