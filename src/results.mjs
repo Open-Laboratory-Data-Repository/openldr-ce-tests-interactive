@@ -1,5 +1,6 @@
 // The kit's results rules (openldr_ce docs/testing/cli-run/results.mjs at cc5160760), ported.
 // A results row is "| ID | baseline | score | Via | Note |".
+import { readFileSync, writeFileSync } from 'node:fs';
 import { cells, unescapeCell, line } from './table.mjs';
 
 const ROW = /^\|\s*([A-Z][0-9]+)\s*\|/;
@@ -151,6 +152,12 @@ export function rootStop(md, rootIds) {
 // Read from the "Where a run is" block only, so a row note cannot fake it.
 export function stoppedAt(md) {
   return whereRunIs(md)[STOPPED] ?? '';
+}
+
+// Fills Stopped at in the results file itself. The runner calls it only once the agent has ended, so no
+// one else is writing the file.
+export function writeStoppedAt(resultsPath, text) {
+  writeFileSync(resultsPath, setStoppedAt(readFileSync(resultsPath, 'utf8'), text));
 }
 
 // Fills the Stopped at line of the "Where a run is" block and changes nothing else.

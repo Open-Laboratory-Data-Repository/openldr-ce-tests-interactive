@@ -9,6 +9,8 @@ import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
 import { listLocks, takeLocks, resourceKey } from '../src/locks.mjs';
 import { cmdRun, cmdResume, cmdStop, cmdStatus, cmdUnlock, cmdProbe, cmdAdmit, realDeps } from '../src/commands.mjs';
 import { tmp } from './helpers.mjs';
+import { stoppedAt } from '../src/results.mjs';
+import { readControl } from '../src/control.mjs';
 
 const CHECKLIST = `# Mini
 
@@ -391,4 +393,38 @@ test('a closed terminal (SIGHUP) stops the run the way Ctrl-C does', () => {
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) assert.equal(process.listenerCount(s), before[s] + 1, s);
   off();
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) assert.equal(process.listenerCount(s), before[s], s);
+});
+
+test('ti resume on a final stop refuses, and once no process is alive writes Stopped at and frees the locks', async () => {
+  const w = world({ live: ['5000:9'] });
+  const { dir } = madeRun(w, { patch: { state: 'stopped', resumable: false, stoppedReason: 'a process outlived the agent', survivors: [{ pid: 5000, bootId: 'boot', start: 9 }], finalStop: { row: 'A1', at: 't', requestId: 'r1' } } });
+  const resultsMd = () => readFileSync(join(dir, 'results.md'), 'utf8');
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+  assert.match(w.text(), /stopped from the page.*5000/s);
+  assert.equal(stoppedAt(resultsMd()).trim(), '');
+  assert.ok(heldKeys(w).length > 0);
+  w.alive.delete('5000:9');
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+  assert.equal(stoppedAt(resultsMd()).trim(), 'A1, stopped by the operator');
+  assert.deepEqual(heldKeys(w), []);
+  assert.equal(readControl(dir).applied.get('r1').outcome, 'applied');
+  const run = readRun(dir);
+  assert.equal(run.state, 'stopped');
+  assert.equal(run.resumable, false);
+  assert.equal(run.finalStop.written, true);
+  assert.deepEqual(run.survivors, []);
+  assert.equal(w.calls.runner.length, 0);
+  // A third try finds nothing left to do and still refuses.
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+  assert.match(w.text(), /cannot be resumed/);
+});
+
+test('ti resume after a written page stop refuses and leaves the locks to the run that holds them now', async () => {
+  const w = world();
+  const { dir } = madeRun(w, { patch: { state: 'stopped', resumable: false, stoppedReason: 'stopped from the page', finalStop: { row: 'A1', at: 't', requestId: 'r1', written: true } } });
+  const before = listLocks(w.roots.locks).map((l) => [l.key, l.lock?.run]).sort();
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+  assert.match(w.text(), /cannot be resumed/);
+  assert.deepEqual(listLocks(w.roots.locks).map((l) => [l.key, l.lock?.run]).sort(), before);
+  assert.equal(w.calls.runner.length, 0);
 });

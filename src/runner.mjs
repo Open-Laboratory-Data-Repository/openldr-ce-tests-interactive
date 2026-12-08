@@ -4,11 +4,15 @@
 //   2 stopped by the operator          3 a root row scored FAIL or BUG
 //   4 the tester wrote "Stopped at"    5 the kit run started: paused, can resume
 //   6 a process outlived the agent
+// The operator's controls from the page (control/requests.jsonl) are applied between polls: pause after a
+// row, resume, a final stop, skip of the open row, and a note. run.json `control` reserves a transition
+// before its effect, so a restarted runner finishes it from that record exactly once.
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { constants } from 'node:os';
 import { parseChecklist } from './checklist.mjs';
-import { readScores, scoreKind, problems, rootStop, stoppedAt, unscoredIds } from './results.mjs';
+import { readScores, scoreKind, problems, rootStop, stoppedAt, unscoredIds, writeStoppedAt } from './results.mjs';
+import { readControl, writeApplied, writeMark, TERMINAL } from './control.mjs';
 import { parseProgress } from './progress.mjs';
 import { readRun, writeRun, fill } from './run-folder.mjs';
 import { sectionPrompt, sectionMinutes, mcpConfig } from './section.mjs';
@@ -32,6 +36,8 @@ const STATES = {
   6: { state: 'stopped', resumable: true },
 };
 const OPERATOR = 'stopped by the operator';
+const PAGE_STOP = 'stopped from the page';
+const PAUSED = 'paused by the operator';
 
 const readOrEmpty = (p) => { try { return readFileSync(p, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } };
 
@@ -106,7 +112,76 @@ export async function runChecklist({
   const finish = (code, reason, log = runLog, extra = {}) => {
     say(code === 0 ? 'run finished' : `stopped: ${reason}`, log);
     save({ ...STATES[code], stoppedReason: code === 0 ? null : reason, open: null, ...extra });
+    // No request can run once this runner ends: each one still open gets its final outcome, except a page
+    // Stop that ti resume will finish once a surviving process is gone.
+    settle(code === 0 ? 'the run has finished' : 'the run has stopped', extra.finalStop?.written === false ? extra.finalStop.requestId : null);
     return { code, reason: code === 0 ? 'finished' : reason };
+  };
+
+  // ---- The operator's controls ----
+  const at = () => now().toISOString();
+  const status = (id, outcome, extra = {}) => writeApplied(dir, { id, outcome, ...extra, at: at() });
+  const openRequests = () => {
+    const c = readControl(dir);
+    return c.requests.filter((r) => !TERMINAL.includes(c.applied.get(r.id)?.outcome))
+      .map((r) => ({ ...r, outcome: c.applied.get(r.id)?.outcome }));
+  };
+  const skippedRows = () => readControl(dir).marks.filter((m) => m.kind === 'skip').map((m) => m.row);
+  function settle(reason, keep) {
+    for (const r of openRequests()) {
+      if (r.id === keep) continue;
+      if (r.kind === 'note' && r.outcome === 'waiting') status(r.id, 'not delivered');
+      else if (r.kind === 'note' && r.outcome === 'taking') status(r.id, 'uncertain');
+      else status(r.id, 'refused', { reason });
+    }
+  }
+  const outcomeOf = (id) => readControl(dir).applied.get(id)?.outcome;
+  // Clears run.json control only while it is still this request's: a later Stop may have replaced it.
+  const clearControl = (id) => { if (readRun(dir).control?.id === id) save({ control: null }); };
+  // A final stop. Stopped at is written only once no process of the run can still write results.md; with a
+  // survivor the stop is kept in run.json and ti resume writes it once nothing is alive.
+  const finalStop = (id, row, log = runLog, survivors = []) => {
+    const fs = { row, at: at(), requestId: id };
+    for (const r of openRequests()) if (r.id !== id) status(r.id, 'refused', { reason: 'the run was stopped' });
+    if (survivors.length) return finish(6, 'a process outlived the agent', log, { survivors, finalStop: { ...fs, written: false }, resumable: false, control: null, paused: null });
+    writeStoppedAt(resultsPath, `${row}, stopped by the operator`);
+    status(id, 'applied');
+    return finish(4, PAGE_STOP, log, { finalStop: { ...fs, written: true }, control: null, paused: null });
+  };
+  const sleep = (ms) => new Promise((resolve) => {
+    const done = () => { clearTimeout(t); signal?.removeEventListener('abort', done); resolve(); };
+    const t = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+  });
+  // Paused: the runner and its locks stay; only Resume (aimed at the paused attempt), Stop, or ti stop end it.
+  const waitPaused = async (paused) => {
+    for (;;) {
+      if (signal?.aborted) return { kind: 'abort' };
+      const reqs = openRequests();
+      // A queued Stop goes before anything else; finalStop then refuses the rest.
+      const stop = reqs.find((r) => r.kind === 'stop');
+      if (stop) {
+        save({ control: { id: stop.id, kind: 'stop', row: paused.row, attempt: stop.attempt } });
+        status(stop.id, 'taking');
+        return { kind: 'stop', id: stop.id };
+      }
+      for (const r of reqs) {
+        if (r.kind === 'resume' && r.attempt === paused.attempt) { status(r.id, 'applied'); return { kind: 'resume' }; }
+        status(r.id, 'refused', { reason: r.kind === 'resume' ? 'this attempt has ended' : 'the run is paused' });
+      }
+      await sleep(pollMs);
+    }
+  };
+  const pauseNow = async (paused, id, log = runLog) => {
+    status(id, 'applied');
+    save({ state: 'paused', stoppedReason: PAUSED, resumable: true, paused, control: null });
+    say(`paused by the operator after ${paused.row}`, log);
+    const w = await waitPaused(paused);
+    if (w.kind === 'abort') return { end: finish(2, OPERATOR, log, { paused }) };
+    if (w.kind === 'stop') return { end: finalStop(w.id, paused.row, log) };
+    save({ state: 'running', stoppedReason: null, paused: null });
+    say('resumed by the operator', log);
+    return { carry: { section: paused.section, resume: paused.session } };
   };
 
   const fresh = () => ({ tries: 0, interrupted: 0, attempts: 0, sessions: [], exits: [], complete: [] });
@@ -122,6 +197,31 @@ export async function runChecklist({
     say(`attempt ${o.attempt} was open when the runner stopped; it counts as interrupted`);
     save({ open: null });
   }
+  // A transition reserved by an earlier runner is finished from its record, never replayed: a stop writes
+  // Stopped at without starting an agent, a skip gets its one mark, a note that may have reached the agent
+  // is uncertain and not sent again, and a pause pauses.
+  let carry = null;
+  const rc = record.control;
+  if (rc?.id) {
+    if (rc.kind === 'stop') return finalStop(rc.id, rc.row);
+    if (rc.kind === 'skip') {
+      writeMark(dir, { row: rc.row, attempt: rc.attempt, kind: 'skip', requestId: rc.id, at: at() });
+      status(rc.id, 'applied');
+      carry = { section: String(rc.attempt).split('-')[0], resume: rc.session ?? null, skipped: rc.row };
+    }
+    // A note whose outcome was written before the crash keeps it.
+    if (rc.kind === 'note' && !TERMINAL.includes(outcomeOf(rc.id))) status(rc.id, 'uncertain');
+    // A pause keeps its reservation until pauseNow saves paused in the same run.json update.
+    if (rc.kind === 'pause') {
+      const p = await pauseNow(rc.paused, rc.id);
+      if (p.end) return p.end;
+      carry = p.carry;
+    } else save({ control: null });
+  } else if (record.paused) {
+    carry = { section: record.paused.section, resume: record.paused.session };
+    save({ paused: null });
+  }
+  for (const r of openRequests()) if (r.kind === 'note' && r.outcome === 'taking') status(r.id, 'uncertain');
   for (const section of checklist.sections) {
     const L = section.letter;
     for (;;) {
@@ -129,7 +229,12 @@ export async function runChecklist({
       const md = readOrEmpty(resultsPath);
       const c = check(md);
       if (c) return finish(c.code, c.reason);
-      const todo = unscoredIds(md, section.ids);
+      const skipped = skippedRows();
+      const todo = unscoredIds(md, section.ids).filter((id) => !skipped.includes(id));
+      if (carry && (carry.section !== L || todo.length === 0)) {
+        if (carry.note) { status(carry.note.id, 'not delivered'); clearControl(carry.note.id); }
+        carry = null;
+      }
       if (todo.length === 0) break;
       const st = sections[L] ?? fresh();
       sections[L] = st;
@@ -145,7 +250,14 @@ export async function runChecklist({
       // A fresh attempt ID, reserved in run.json before the agent starts.
       st.attempts = Math.max(st.attempts ?? 0, st.tries + st.interrupted) + 1;
       const attempt = `${L}-${st.attempts}`;
-      const prompt = sectionPrompt({ dir, template, checklistMd, notes: run.notes, letter: L, resultsMd: md, tried });
+      const prompt = sectionPrompt({
+        dir, template, checklistMd, notes: run.notes, letter: L, resultsMd: md, tried,
+        skippedRows: skipped, skipped: carry?.skipped, note: carry?.note?.text,
+      });
+      const resume = carry?.resume ?? null;
+      // A Codex note given in this prompt marks the first row this attempt starts.
+      let deliverNote = carry?.note ?? null;
+      carry = null;
       const minutes = sectionMinutes(settings.timeLimits, todo);
       save({ state: 'running', open: { attempt, section: L, rows: todo } });
 
@@ -161,10 +273,10 @@ export async function runChecklist({
       if (agent === 'claude') {
         const mcpFile = join(dir, `mcp-${L}.json`);
         writeFileSync(mcpFile, `${JSON.stringify(cfg, null, 2)}\n`);
-        const c2 = claudeStream.command({ bin: a.bin ?? 'claude', model, mcpConfig: mcpFile, addDirs, allowedTools: run.allowedTools ?? [], cwd: dir });
+        const c2 = claudeStream.command({ bin: a.bin ?? 'claude', model, mcpConfig: mcpFile, addDirs, allowedTools: run.allowedTools ?? [], cwd: dir, resume });
         cmd = { bin: c2.bin, args: c2.args, input: claudeStream.input(prompt) };
       } else {
-        const c2 = codexStream.command({ bin: a.bin ?? 'codex', model, mcpServers: cfg.mcpServers, cwd: dir });
+        const c2 = codexStream.command({ bin: a.bin ?? 'codex', model, mcpServers: cfg.mcpServers, cwd: dir, resume });
         cmd = { bin: c2.bin, args: c2.args, input: prompt };
       }
       const env = agentEnv(agent, { home, base, extra: { TI_RUN: dir, TI_ATTEMPT: attempt } });
@@ -185,13 +297,104 @@ export async function runChecklist({
       let pendingProblem = null;
       let admitSeen = 0;
       const admitsFile = join(dir, 'admits', `${attempt}.jsonl`);
+
+      // The operator's requests for this attempt. fired: the transition reserved in run.json.
+      let pendingPause = null;
+      let pendingNote = null;
+      let fired = null;
+      let sending = 0;
+      let endAfterStart = false;
+      const handled = new Set();
+      const reserve = (c) => { fired = c; save({ control: c }); };
+      const rowEnded = (row) => SCORED.includes(scoreKind(readScores(readOrEmpty(resultsPath)).get(row)?.score ?? ''))
+        && Boolean(parseProgress(readOrEmpty(logPath)).rows.get(row)?.endedAt);
+      const session = () => sessions[0] ?? null;
+      const pausedAt = (row) => ({ attempt, section: L, row, session: session() });
+      const firePause = () => {
+        if (!pendingPause || fired || stopInfo) return;
+        reserve({ id: pendingPause.id, kind: 'pause', paused: pausedAt(pendingPause.row) });
+        stopWith('control', PAUSED);
+      };
+      const fireNote = () => {
+        if (!pendingNote || fired || stopInfo) return;
+        status(pendingNote.id, 'taking');
+        reserve({ id: pendingNote.id, kind: 'note', row: pendingNote.row, attempt, text: pendingNote.text, session: session() });
+        pendingNote = null;
+        stopWith('control', 'a note from the operator');
+      };
+      // Why a skip or note cannot take its row now: it ended, or the agent is on another row.
+      const notOpen = (row) => (rowEnded(row) || section.ids.indexOf(row) < section.ids.indexOf(openRow) ? 'the row is no longer open' : 'the row is not open');
+      const sentNote = (r) => (res) => {
+        sending -= 1;
+        if (res === 'written') {
+          writeMark(dir, { row: r.row, attempt, kind: 'helped', requestId: r.id, at: at() });
+          status(r.id, 'delivered');
+        } else { pendingNote = r; status(r.id, 'waiting'); }
+      };
+      // One control is in progress at a time, in file order; a Stop goes before any of them.
+      const inProgress = () => Boolean(fired || pendingPause || pendingNote || sending > 0);
+      const handleRequests = () => {
+        if (stopInfo && stopInfo.code !== 'control') return;
+        const reqs = openRequests().filter((r) => !handled.has(r.id));
+        const stop = reqs.find((r) => r.kind === 'stop');
+        if (stop && fired?.kind !== 'stop') {
+          handled.add(stop.id);
+          status(stop.id, 'taking');
+          reserve({ id: stop.id, kind: 'stop', row: openRow ?? stop.row, attempt });
+          stopInfo = null;
+          stopWith('control', PAGE_STOP);
+        }
+        for (const r of reqs) {
+          if (r.kind === 'stop' || handled.has(r.id)) continue;
+          if (fired?.kind === 'stop') return;
+          // Requests that would change nothing are answered at once; the rest wait their turn.
+          const answerable = r.kind === 'resume' || r.attempt !== attempt;
+          if (!answerable && inProgress()) return;
+          handled.add(r.id);
+          if (r.kind === 'resume') { status(r.id, 'refused', { reason: 'the run is not paused' }); continue; }
+          if (r.attempt !== attempt) { status(r.id, 'refused', { reason: 'this attempt has ended' }); continue; }
+          if (r.kind === 'pause') {
+            if (r.row !== openRow) { status(r.id, 'refused', { reason: 'the row is no longer open' }); continue; }
+            pendingPause = r;
+            status(r.id, 'waiting');
+            continue;
+          }
+          // A note may still take the row that just ended: it then helps the next row, at admit's boundary.
+          const open = r.row === openRow && (r.kind === 'note' || !rowEnded(r.row));
+          if (!open || fired) { status(r.id, 'refused', { reason: open ? 'the run is changing' : notOpen(r.row) }); continue; }
+          if (r.kind === 'skip') {
+            status(r.id, 'taking');
+            reserve({ id: r.id, kind: 'skip', row: r.row, attempt, session: session() });
+            writeMark(dir, { row: r.row, attempt, kind: 'skip', requestId: r.id, at: at() });
+            stopWith('control', `the operator skipped ${r.row}`);
+          } else if (agent === 'claude' && typeof proc?.send === 'function' && !rowEnded(r.row)) {
+            status(r.id, 'taking');
+            sending += 1;
+            proc.send(claudeStream.input(`A note from the operator: ${r.text}`)).then(sentNote(r)).catch((e) => {
+              if (!pollError) { pollError = e; stopWith('error', 'the runner could not check the run'); }
+            });
+          } else {
+            pendingNote = r;
+            status(r.id, 'waiting');
+          }
+        }
+      };
+
       const poll = () => {
         const fresh = readFrom(logPath, logOffset);
         logOffset = fresh.next;
         for (const line of fresh.text.split('\n')) {
           if (line.trim() === '') continue;
           const start = line.match(/^\S+\s+START\s+([A-Z][0-9]+)\s*$/);
-          if (start) openRow = start[1];
+          if (start) {
+            openRow = start[1];
+            if (deliverNote) {
+              writeMark(dir, { row: openRow, attempt, kind: 'helped', requestId: deliverNote.id, at: at() });
+              status(deliverNote.id, 'delivered');
+              clearControl(deliverNote.id);
+              deliverNote = null;
+            }
+          }
           log.add({ kind: 'log', line });
         }
         const now2 = readOrEmpty(resultsPath);
@@ -213,16 +416,22 @@ export async function runChecklist({
           pendingProblem = null;
           if (v) stopWith(v.code, v.reason);
         }
+        handleRequests();
         const records = readOrEmpty(admitsFile).split('\n').filter(Boolean);
         for (const l of records.slice(admitSeen)) {
           let r;
           try { r = JSON.parse(l); } catch { continue; }
           if (r?.ok === false && typeof r.reason === 'string') {
+            // The operator's own barrier: the runner applies the control; a skipped row is not a refusal.
+            // Admit and the runner take the same first request in file order; only one is ever pending.
+            if (r.reason === 'the operator paused the run' || r.reason === 'a note from the operator is waiting') { firePause(); fireNote(); continue; }
+            if (r.reason.startsWith('the operator skipped ')) continue;
             const code = refusalCode(r.reason);
             stopWith(code ?? 'refused', code === 4 ? `the tester wrote "Stopped at" in ${resultsPath}; read the reason there` : r.reason);
           }
         }
         admitSeen = records.length;
+        if (pendingPause && rowEnded(pendingPause.row)) firePause();
         const busy2 = busyNow();
         if (busy2) stopWith(5, `the kit run is going: ${busy2}`);
       };
@@ -236,7 +445,7 @@ export async function runChecklist({
         raw.rawStderr = join(dir, 'raw', `${attempt}.stderr`);
       }
       proc = startAgent({
-        bin: cmd.bin, args: cmd.args, env, cwd: dir, input: cmd.input, limitMs: minutes * 60000, ...raw,
+        bin: cmd.bin, args: cmd.args, env, cwd: dir, input: cmd.input, keepInput: agent === 'claude', limitMs: minutes * 60000, ...raw,
         onJson: (o, size) => {
           // A line the mapping cannot handle (too deep, an odd shape) is one unreadable line, not a crash.
           let evs;
@@ -246,10 +455,16 @@ export async function runChecklist({
             evs = [...map(o)];
           } catch { log.unreadable(size ?? 0); return; }
           for (const ev of evs) log.add(ev);
+          // Claude keeps its input open for notes; after a result with no note being written, it is closed
+          // so the agent can end.
+          if (agent === 'claude' && o?.type === 'result' && sending === 0) {
+            if (proc) proc.endInput?.(); else endAfterStart = true;
+          }
         },
         onUnreadable: (size) => log.unreadable(size),
         onStderr: (line, size) => log.stderr(line, size),
       });
+      if (endAfterStart) proc.endInput?.();
       // The leader's identity, for a later runner to check while this attempt is open.
       // A check that throws stops the agent; the run is then left failed, not running.
       let pollError = null;
@@ -320,8 +535,20 @@ export async function runChecklist({
         throw pollError;
       }
 
-      // A try the runner interrupted (the kit, or the operator) does not count.
-      const interrupted = stopInfo?.code === 5 || stopInfo?.code === 2;
+      // A pause aimed at a row that ended before the agent did still pauses; any other request this attempt
+      // held is over with it.
+      // A Stop leaves these to finalStop, which refuses them.
+      if (pendingPause && !fired) {
+        if (rowEnded(pendingPause.row)) { fired = { id: pendingPause.id, kind: 'pause', paused: pausedAt(pendingPause.row) }; save({ control: fired }); }
+        else status(pendingPause.id, 'refused', { reason: 'this attempt has ended' });
+      }
+      if (fired?.kind !== 'stop') {
+        if (pendingNote) status(pendingNote.id, 'not delivered');
+        if (deliverNote) { status(deliverNote.id, 'not delivered'); clearControl(deliverNote.id); }
+      }
+
+      // A try the runner interrupted (the kit, the operator, or a control from the page) does not count.
+      const interrupted = stopInfo?.code === 5 || stopInfo?.code === 2 || stopInfo?.code === 'control';
       if (interrupted) st.interrupted += 1; else st.tries += 1;
       const exit = exitOf(done);
       st.exits.push(exit);
@@ -336,12 +563,27 @@ export async function runChecklist({
       st.complete = section.ids.filter((id) => valid(id) && ends.get(id)?.endedAt);
       for (const id of todo) if (valid(id) && !ends.get(id)?.endedAt) log.add({ kind: 'system', text: `${id} scored without an END line` });
 
+      if (alive.length && fired?.kind === 'stop') return finalStop(fired.id, fired.row, log, alive);
       if (alive.length) return finish(6, 'a process outlived the agent', log, { survivors: alive });
       save({ open: null });
-      if (stopInfo && stopInfo.code !== 'refused') return finish(stopInfo.code, stopInfo.reason, log);
+      if (fired?.kind === 'stop') return finalStop(fired.id, fired.row, log);
+      if (fired?.kind === 'pause') {
+        const p = await pauseNow(fired.paused, fired.id, log);
+        if (p.end) return p.end;
+        carry = p.carry;
+        continue;
+      }
+      if (fired?.kind === 'skip') {
+        status(fired.id, 'applied');
+        save({ control: null });
+        carry = { section: L, resume: fired.session, skipped: fired.row };
+      }
+      if (fired?.kind === 'note') carry = { section: L, resume: fired.session, note: { id: fired.id, text: fired.text } };
+      if (stopInfo && stopInfo.code !== 'refused' && stopInfo.code !== 'control') return finish(stopInfo.code, stopInfo.reason, log);
       const v = check(after);
       if (v) return finish(v.code, v.reason, log);
     }
   }
+  if (carry?.note) { status(carry.note.id, 'not delivered'); clearControl(carry.note.id); }
   return finish(0, null);
 }

@@ -15,7 +15,8 @@ import { prepareHome } from './agent-home.mjs';
 import { probeAgent, probeCommand, probeFingerprint, probePassed, PROBE_PROMPT } from './probe.mjs';
 import { runWorkers } from './agent-process.mjs';
 import { admit } from './admit.mjs';
-import { unscoredIds } from './results.mjs';
+import { unscoredIds, stoppedAt, writeStoppedAt } from './results.mjs';
+import { writeApplied } from './control.mjs';
 import { expandHome } from './paths.mjs';
 
 export const DEFAULT_ROOTS = {
@@ -177,12 +178,35 @@ export async function cmdRun({ checklistDir, agent, model, keepRaw = false, root
   return drive({ dir: made.dir, id: made.id, agent, home, owner, keepRaw, roots, deps });
 }
 
+// A stop from the page whose agent left a process behind. Stopped at waits until no process of the run can
+// still write results.md; then it is written under the run's locks, which are freed after. The run is never
+// started again.
+function finishFinalStop({ dir, id, record, roots, deps }) {
+  const live = stillAlive(dir, deps, record);
+  if (live.length) {
+    return refuse(deps, `This run was stopped from the page. A process of it is still alive (${pids(live)}). Run ti resume again once it has ended to write Stopped at and free the locks.`);
+  }
+  const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
+  const owner = deps.owner();
+  let r;
+  try { r = reclaimLocks(roots.locks, id, { keys: lockKeys(settings.run), owner, alive: deps.alive }); } catch (e) { r = { ok: false, reason: e.message }; }
+  if (!r.ok) return refuse(deps, `Stopped at is not written yet: the locks cannot be taken back: ${r.reason}`);
+  const fs = record.finalStop;
+  const resultsPath = join(dir, 'results.md');
+  if (stoppedAt(readFileSync(resultsPath, 'utf8')).trim() === '') writeStoppedAt(resultsPath, `${fs.row}, stopped by the operator`);
+  if (typeof fs.requestId === 'string') writeApplied(dir, { id: fs.requestId, outcome: 'applied', at: new Date().toISOString() });
+  writeRun(dir, { state: 'stopped', resumable: false, stoppedReason: 'stopped from the page', survivors: [], owner, finalStop: { ...fs, written: true } });
+  try { freeRunLocks(roots.locks, id, { owner, alive: deps.alive }); } catch (e) { return refuse(deps, `Stopped at is written, but the locks could not be freed: ${e.message}. See ti status.`); }
+  return refuse(deps, 'This run was stopped from the page, so it cannot be resumed. Stopped at is now written in its results, and its locks are free.');
+}
+
 export async function cmdResume({ runDir, keepRaw = false, roots, deps }) {
   const where = runFolderOf(runDir, roots);
   if (where.error) return refuse(deps, where.error);
   const { dir, id } = where;
   const record = readRunOrNull(dir);
   if (!record) return refuse(deps, `There is no run at ${dir}.`);
+  if (record.finalStop && !record.finalStop.written) return finishFinalStop({ dir, id, record, roots, deps });
   if (record.resumable !== true) {
     return refuse(deps, `This run cannot be resumed: it is ${record.state}${record.stoppedReason ? ` (${record.stoppedReason})` : ''}.`);
   }

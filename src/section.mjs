@@ -24,14 +24,20 @@ export function sectionRows(md, letter) {
 
 // template: the run's pinned section-prompt.md. checklistMd: the run's checklist copy (no earlier scores).
 // notes: the run settings' start, resume and resumeExtra notes. tried: an earlier try of this section began.
-export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, resultsMd, tried }) {
+// skippedRows: rows the operator skipped, left out of the rows to do. skipped: the row skipped just now, and
+// note: the operator's note for this try; each adds one line after the section note.
+export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, resultsMd, tried, skippedRows = [], skipped, note: operatorNote }) {
   const section = parseChecklist(checklistMd).sections.find((s) => s.letter === letter);
   if (!section) throw new Error(`no section ${letter} in the checklist`);
-  const todo = unscoredIds(resultsMd, section.ids);
+  const todo = unscoredIds(resultsMd, section.ids).filter((id) => !skippedRows.includes(id));
   const resumed = todo.length > 0 && (todo.length < section.ids.length || tried);
-  const note = resumed
+  const extra = [
+    ...(skipped ? [`The operator skipped ${skipped}. Leave it and go on with the next row.`] : []),
+    ...(operatorNote ? [`A note from the operator: ${operatorNote}`] : []),
+  ];
+  const note = [resumed
     ? fill(notes.resume ?? '', { FIRST: todo[0] }) + (notes.resumeExtra?.[letter] ?? '')
-    : (notes.start?.[letter] ?? '');
+    : (notes.start?.[letter] ?? ''), ...extra].filter(Boolean).join('\n\n');
   const values = {
     RUN: dir,
     RESULTS: join(dir, 'results.md'),

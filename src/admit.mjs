@@ -9,6 +9,7 @@ import { readScores, scoreKind, rootStop, stoppedAt, problems } from './results.
 import { parseProgress } from './progress.mjs';
 import { localStamp } from './preflight.mjs';
 import { withMutex } from './locks.mjs';
+import { readControl, TERMINAL } from './control.mjs';
 
 const ROW_ID = /^[A-Z][0-9]+$/;
 const ATTEMPT = /^[A-Z]-[0-9]+$/;
@@ -51,8 +52,12 @@ function refusal({ runDir, attempt, row, kitBusy, records, logText }) {
   const root = rootStop(md, checklist.roots);
   if (root) return `root row ${root} scored FAIL or BUG`;
   if (stoppedAt(md).trim() !== '') return 'Stopped at is filled';
+  let control;
+  try { control = readControl(runDir); } catch (e) { return `the run's control files cannot be read (${e.code ?? e.message})`; }
+  const skipped = new Set(control.marks.filter((m) => m.kind === 'skip').map((m) => m.row));
+  if (skipped.has(row)) return `the operator skipped ${row}`;
   const scores = readScores(md);
-  const next = open.rows.find((id) => !SCORED.includes(scoreKind(scores.get(id)?.score ?? ''))) ?? null;
+  const next = open.rows.find((id) => !skipped.has(id) && !SCORED.includes(scoreKind(scores.get(id)?.score ?? ''))) ?? null;
   if (row !== next) return `${row} is not the next row: ${next ?? 'none'} is`;
   // While this attempt runs, the row it admitted before must be ended in the log, not only scored. A score
   // with no END counts only from an attempt that is over.
@@ -62,6 +67,21 @@ function refusal({ runDir, attempt, row, kitBusy, records, logText }) {
     const busy = kitBusy();
     if (busy) return `the kit run is going: ${busy}`;
   }
+  // The operator's barrier: a pause or a Codex note aimed at the row before this one holds this row back,
+  // even before the runner has seen the request. The row before is the one this attempt admitted last, or
+  // the one before in the section when nothing was admitted through here.
+  const prev = before?.row ?? section.ids[section.ids.indexOf(row) - 1] ?? null;
+  // A reservation holds back only its own attempt: a resumed attempt carries the note and must start.
+  if (run.control?.kind === 'pause' && run.control.paused?.attempt === attempt) return 'the operator paused the run';
+  if (run.control?.kind === 'note' && run.control.attempt === attempt) return 'a note from the operator is waiting';
+  const live = control.requests.filter((r) => r.attempt === attempt && r.row === prev && prev !== null
+    && !TERMINAL.includes(control.applied.get(r.id)?.outcome));
+  // The first such request in file order holds the boundary, the same one the runner takes first.
+  const waits = (r) => r.kind === 'note' && (control.applied.get(r.id)?.outcome === 'waiting'
+    || (control.applied.get(r.id) === undefined && run.agent === 'codex'));
+  const holder = live.find((r) => r.kind === 'pause' || waits(r));
+  if (holder?.kind === 'pause') return 'the operator paused the run';
+  if (holder) return 'a note from the operator is waiting';
   return null;
 }
 

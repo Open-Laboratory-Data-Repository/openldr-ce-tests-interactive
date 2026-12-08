@@ -8,6 +8,8 @@ import { withDir, readRegular } from './run-view.mjs';
 
 export const KINDS = ['pause', 'resume', 'stop', 'skip', 'note'];
 export const NOTE_MAX = 2000;
+// Outcomes after which a request is done. taking and waiting are not: the runner still holds the request.
+export const TERMINAL = ['applied', 'refused', 'delivered', 'not delivered', 'uncertain'];
 
 const ATTEMPT = /^[A-Z]{1,2}-[0-9]{1,4}$/;
 const ROW = /^[A-Z][0-9]+$/; // the checklist's row ID pattern

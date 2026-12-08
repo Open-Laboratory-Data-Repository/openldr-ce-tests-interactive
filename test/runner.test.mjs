@@ -6,9 +6,11 @@ import { writeFileSync, readFileSync, appendFileSync, mkdirSync, existsSync, sta
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
-import { setStoppedAt } from '../src/results.mjs';
+import { setStoppedAt, stoppedAt } from '../src/results.mjs';
 import { runChecklist } from '../src/runner.mjs';
 import { tmp } from './helpers.mjs';
+import { appendRequest, readControl, writeApplied, writeMark } from '../src/control.mjs';
+import { admit } from '../src/admit.mjs';
 import { startTime } from '../src/owner.mjs';
 
 const CHECKLIST = `# Mini
@@ -28,7 +30,7 @@ const CHECKLIST = `# Mini
 | B2 | Do d. | d | B1 | PASS |
 `;
 
-function makeRun({ environment } = {}) {
+function makeRun({ environment, agent = 'claude' } = {}) {
   const src = tmp();
   writeFileSync(join(src, 'checklist.md'), CHECKLIST);
   const run = {
@@ -44,7 +46,7 @@ function makeRun({ environment } = {}) {
   writeFileSync(join(src, 'brief.md'), 'Brief for {{RUN}}: ask {{ADMIT}} first.\n');
   writeFileSync(join(src, 'section-prompt.md'), 'Model {{MODEL}}. Results {{RESULTS}}.\nSection {{SECTION}}. Rows: {{ROWS_TO_DO}}.\n\n{{SECTION_NOTE}}\n\n{{ROWS}}\n');
   const root = tmp();
-  const { dir } = createRunFolder({ folder: loadChecklistFolder(src), agent: 'claude', model: 'claude-sonnet-5-5', runsRoot: join(root, 'runs'), operatorRoot: join(root, 'operator') });
+  const { dir } = createRunFolder({ folder: loadChecklistFolder(src), agent, model: agent === 'codex' ? 'gpt-6.2-sol' : 'claude-sonnet-5-5', runsRoot: join(root, 'runs'), operatorRoot: join(root, 'operator') });
   return dir;
 }
 
@@ -68,21 +70,38 @@ function helpers(dir, attempt) {
 // scripts[i] runs as the i-th try. It may hang on ctx.stopped, which the runner's stop releases.
 function fakeAgent(scripts = []) {
   const calls = [];
+  const sent = [];
   const start = (opts) => {
     const i = calls.length;
     calls.push(opts);
+    sent.push([]);
     let stopReason = null;
     let release;
+    let inputOpen = Boolean(opts.keepInput);
     const stopped = new Promise((r) => { release = r; });
-    const ctx = { opts, attempt: opts.env.TI_ATTEMPT, stopped, ...helpers(opts.env.TI_RUN, opts.env.TI_ATTEMPT) };
+    const dir = opts.env.TI_RUN;
+    const attempt = opts.env.TI_ATTEMPT;
+    const ctx = {
+      opts, attempt, stopped, sent: sent[i], ...helpers(dir, attempt),
+      session: (id) => opts.onJson(opts.args.includes('--json') ? { type: 'thread.started', thread_id: id } : { type: 'system', subtype: 'init', session_id: id }),
+      result: () => opts.onJson({ type: 'result', subtype: 'success', result: 'done' }),
+      request: (kind, row, text, at = attempt) => appendRequest(dir, { kind, attempt: at, row, ...(text ? { text } : {}) }, { who: 'test' }),
+      admit: (row) => admit({ runDir: dir, attempt, row, kitBusy: () => null }),
+      until: async (ok, ms = 5000) => { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 5)); } },
+      inputOpen: () => inputOpen,
+    };
     const done = (async () => {
       const out = await (scripts[i] ?? (async () => {}))(ctx);
       if (stopReason) return { code: null, signal: 'SIGTERM', timedOut: false, stopped: stopReason, survivors: out?.survivors ?? [] };
       return { code: 0, signal: null, timedOut: false, stopped: null, survivors: [], ...out };
     })();
-    return { pid: 99999, pgid: 99999, done, stop: (r) => { if (!stopReason) { stopReason = r; release(); } } };
+    return {
+      pid: 99999, pgid: 99999, done, stop: (r) => { if (!stopReason) { stopReason = r; release(); } },
+      send: async (t) => { if (!inputOpen) return 'failed'; sent[i].push(t); return 'written'; },
+      endInput: () => { inputOpen = false; },
+    };
   };
-  return { start, calls };
+  return { start, calls, sent };
 }
 
 const go = (dir, agent, extra = {}) => runChecklist({ dir, agent: 'claude', home: '/agent-home', startAgent: agent.start, pollMs: 10, base: { PATH: '/usr/bin' }, ...extra });
@@ -528,4 +547,464 @@ test('a run record that cannot be saved after the spawn stops the agent before t
   assert.equal(run.state, 'failed');
   assert.match(run.failure, /^the run record could not be written \(E[A-Z]+\)$/);
   assert.equal(run.resumable, true);
+});
+
+// ---- Controls from the page (stage 2b) ----
+const results = (dir) => readFileSync(join(dir, 'results.md'), 'utf8');
+const outcome = (dir, id) => readControl(dir).applied.get(id)?.outcome;
+const waitFor = async (ok, ms = 5000) => { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 5)); } };
+const pageRequest = (dir, kind, attempt, row, text) => appendRequest(dir, { kind, attempt, row, ...(text ? { text } : {}) }, { who: 'test' });
+const SESS = '11111111-2222-3333-4444-555555555555';
+
+test('a page stop ends the run with Stopped at, code 4, not resumable', async () => {
+  const dir = makeRun();
+  let id;
+  const a = fakeAgent([async (c) => { c.log('START A1'); id = c.request('stop', 'A1'); await c.stopped; }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 4);
+  const run = readRun(dir);
+  assert.equal(run.state, 'stopped');
+  assert.equal(run.resumable, false);
+  assert.equal(run.finalStop.row, 'A1');
+  assert.equal(stoppedAt(results(dir)).trim(), 'A1, stopped by the operator');
+  assert.equal(outcome(dir, id), 'applied');
+  assert.equal(run.control, null);
+});
+
+test('pause waits for the END line and the score, then pauses and keeps the runner', async () => {
+  const dir = makeRun();
+  let pid;
+  const a = fakeAgent([
+    async (c) => {
+      c.session(SESS); c.log('START A1'); pid = c.request('pause', 'A1');
+      await c.until(() => outcome(dir, pid) === 'waiting');
+      assert.equal(readRun(dir).state, 'running');
+      c.score('A1', 'PASS'); c.log('END A1 PASS');
+      await c.stopped;
+    },
+    passAll(['A2']), passAll(['B1', 'B2']),
+  ]);
+  let settled = false;
+  const p = go(dir, a).then((x) => { settled = true; return x; });
+  await waitFor(() => readRun(dir).state === 'paused');
+  const run = readRun(dir);
+  assert.deepEqual(run.paused, { attempt: 'A-1', section: 'A', row: 'A1', session: SESS });
+  assert.equal(run.stoppedReason, 'paused by the operator');
+  assert.equal(run.resumable, true);
+  assert.equal(outcome(dir, pid), 'applied');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(settled, false);
+  assert.equal(a.calls.length, 1);
+  const rid = pageRequest(dir, 'resume', 'A-1', 'A1');
+  const r = await p;
+  assert.equal(r.code, 0);
+  assert.equal(outcome(dir, rid), 'applied');
+  // resume after pause starts a new attempt with --resume and the session id
+  const second = a.calls[1];
+  assert.equal(second.env.TI_ATTEMPT, 'A-2');
+  assert.deepEqual(second.args.slice(second.args.indexOf('--resume'), second.args.indexOf('--resume') + 2), ['--resume', SESS]);
+  assert.equal(readRun(dir).sections.A.tries, 1);
+  assert.equal(readRun(dir).paused, null);
+});
+
+test('skip of the open row marks SKIPPED, stops the agent and resumes without reopening the row', async () => {
+  const dir = makeRun();
+  let sid;
+  const a = fakeAgent([
+    async (c) => { c.session(SESS); c.log('START A1'); sid = c.request('skip', 'A1'); await c.stopped; },
+    passAll(['A2']), passAll(['B1', 'B2']),
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  const marks = readControl(dir).marks;
+  assert.deepEqual(marks.map((m) => [m.row, m.kind, m.requestId]), [['A1', 'skip', sid]]);
+  assert.equal(outcome(dir, sid), 'applied');
+  const second = a.calls[1];
+  assert.equal(second.env.TI_ATTEMPT, 'A-2');
+  assert.ok(second.args.includes(SESS));
+  assert.match(second.input, /The operator skipped A1\. Leave it and go on with the next row\./);
+  assert.match(second.input, /Rows: A2\./);
+  assert.equal(readRun(dir).sections.A.tries, 1);
+});
+
+test('skip aimed at a row that is no longer open is refused and marks nothing', async () => {
+  const dir = makeRun();
+  let sid;
+  const a = fakeAgent([
+    async (c) => {
+      c.log('START A1'); c.score('A1', 'PASS'); c.log('END A1 PASS'); c.log('START A2');
+      sid = c.request('skip', 'A1');
+      await c.until(() => outcome(dir, sid) !== undefined);
+      c.score('A2', 'PASS'); c.log('END A2 PASS');
+    },
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(outcome(dir, sid), 'refused');
+  assert.equal(readControl(dir).applied.get(sid).reason, 'the row is no longer open');
+  assert.deepEqual(readControl(dir).marks, []);
+});
+
+test('a request id already applied does nothing on the next poll', async () => {
+  const dir = makeRun();
+  const id = pageRequest(dir, 'stop', 'A-1', 'A1');
+  writeApplied(dir, { id, outcome: 'refused', reason: 'old', at: stamp });
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.equal(outcome(dir, id), 'refused');
+});
+
+test('a Claude note write is accepted by the agent\'s input and marks the target row helped', async () => {
+  const dir = makeRun();
+  let nid;
+  const a = fakeAgent([
+    async (c) => {
+      c.log('START A1'); nid = c.request('note', 'A1', 'use the CLI');
+      await c.until(() => outcome(dir, nid) === 'delivered');
+      c.score('A1', 'PASS'); c.log('END A1 PASS');
+      passAll(['A2'])(c); c.result();
+    },
+    passAll(['B1', 'B2']),
+  ]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.equal(a.calls[0].keepInput, true);
+  assert.equal(a.sent[0].length, 1);
+  assert.deepEqual(JSON.parse(a.sent[0][0]).message.content[0].text, 'A note from the operator: use the CLI');
+  assert.deepEqual(readControl(dir).marks.map((m) => [m.row, m.kind]), [['A1', 'helped']]);
+});
+
+test('the Claude input closes after a result event', async () => {
+  const dir = makeRun();
+  let open = null;
+  const a = fakeAgent([async (c) => { passAll(['A1', 'A2'])(c); c.result(); await new Promise((r) => setTimeout(r, 30)); open = c.inputOpen(); }, passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.equal(open, false);
+});
+
+test('a Codex note waits for the row to close and marks the next row that starts', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  let nid;
+  let refusal;
+  let admitted;
+  const a = fakeAgent([
+    async (c) => {
+      c.session(SESS); c.log('START A1'); nid = c.request('note', 'A1', 'NOTE-OK');
+      await c.until(() => outcome(dir, nid) === 'waiting');
+      c.score('A1', 'PASS'); c.log('END A1 PASS');
+      refusal = c.admit('A2');
+      await c.stopped;
+    },
+    async (c) => { admitted = c.admit('A2'); await c.until(() => outcome(dir, nid) === 'delivered'); c.score('A2', 'PASS'); c.log('END A2 PASS'); },
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await runChecklist({ dir, agent: 'codex', home: '/agent-home', startAgent: a.start, pollMs: 10, base: { PATH: '/usr/bin' } });
+  assert.equal(r.code, 0);
+  assert.deepEqual(refusal, { ok: false, reason: 'a note from the operator is waiting' });
+  assert.deepEqual(admitted, { ok: true });
+  const second = a.calls[1];
+  assert.deepEqual(second.args.slice(-3), ['resume', SESS, '-']);
+  assert.match(second.input, /A note from the operator: NOTE-OK/);
+  assert.deepEqual(readControl(dir).marks.map((m) => [m.row, m.kind, m.requestId]), [['A2', 'helped', nid]]);
+  assert.equal(readRun(dir).sections.A.tries, 1);
+});
+
+test('a Codex note with no row left to open is not delivered and marks nothing', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  let nid;
+  const a = fakeAgent([
+    async (c) => {
+      c.log('START A1'); c.score('A1', 'PASS'); c.log('END A1 PASS'); c.log('START A2');
+      nid = c.request('note', 'A2', 'late');
+      await c.until(() => outcome(dir, nid) === 'waiting');
+      c.score('A2', 'PASS'); c.log('END A2 PASS');
+    },
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await runChecklist({ dir, agent: 'codex', home: '/agent-home', startAgent: a.start, pollMs: 10, base: { PATH: '/usr/bin' } });
+  assert.equal(r.code, 0);
+  assert.equal(outcome(dir, nid), 'not delivered');
+  assert.deepEqual(readControl(dir).marks, []);
+});
+
+test('a pause is honoured when the agent asks admit for the next row before the poll sees the score', async () => {
+  const dir = makeRun();
+  let refusal;
+  const a = fakeAgent([
+    async (c) => {
+      c.admit('A1');
+      c.request('pause', 'A1'); c.score('A1', 'PASS'); c.log('END A1 PASS');
+      refusal = c.admit('A2');
+      await c.stopped;
+    },
+  ]);
+  const p = go(dir, a, { pollMs: 1000 });
+  await waitFor(() => readRun(dir).state === 'paused');
+  assert.deepEqual(refusal, { ok: false, reason: 'the operator paused the run' });
+  assert.equal(/START A2/.test(readFileSync(join(dir, 'progress.log'), 'utf8')), false);
+  pageRequest(dir, 'stop', 'A-1', 'A1');
+  assert.equal((await p).code, 4);
+});
+
+test('a note aimed at another row is refused', async () => {
+  const dir = makeRun();
+  let nid;
+  const a = fakeAgent([
+    async (c) => { c.log('START A1'); nid = c.request('note', 'A2', 'x'); await c.until(() => outcome(dir, nid) !== undefined); passAll(['A1', 'A2'])(c); },
+    passAll(['B1', 'B2']),
+  ]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.equal(outcome(dir, nid), 'refused');
+  assert.equal(readControl(dir).applied.get(nid).reason, 'the row is not open');
+  assert.deepEqual(a.sent[0], []);
+});
+
+test('a page stop with a survivor keeps the locks and waits to write Stopped at', async () => {
+  const dir = makeRun();
+  let id;
+  const a = fakeAgent([async (c) => { c.log('START A1'); id = c.request('stop', 'A1'); await c.stopped; return { survivors: [{ pid: process.pid, start: startTime(process.pid) }] }; }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 6);
+  const run = readRun(dir);
+  assert.equal(run.resumable, false);
+  assert.equal(run.finalStop.row, 'A1');
+  assert.equal(run.finalStop.requestId, id);
+  assert.equal(outcome(dir, id), 'taking');
+  assert.equal(run.survivors.length, 1);
+  assert.equal(stoppedAt(results(dir)).trim(), '');
+});
+
+test('ti stop still leaves the run resumable', async () => {
+  const dir = makeRun();
+  const ctl = new AbortController();
+  const a = fakeAgent([async (c) => { c.log('START A1'); setTimeout(() => ctl.abort(), 20); await c.stopped; }]);
+  const r = await go(dir, a, { signal: ctl.signal });
+  assert.equal(r.code, 2);
+  assert.equal(readRun(dir).resumable, true);
+  assert.equal(stoppedAt(results(dir)).trim(), '');
+});
+
+test('recovering a final stop writes Stopped at under the run\'s lock before freeing it, and never starts an agent', async () => {
+  const dir = makeRun();
+  const id = pageRequest(dir, 'stop', 'A-1', 'A1');
+  writeApplied(dir, { id, outcome: 'taking', at: stamp });
+  writeRun(dir, { control: { id, kind: 'stop', row: 'A1', attempt: 'A-1' } });
+  const a = fakeAgent([]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 4);
+  assert.equal(a.calls.length, 0);
+  assert.equal(stoppedAt(results(dir)).trim(), 'A1, stopped by the operator');
+  assert.equal(outcome(dir, id), 'applied');
+  assert.equal(readRun(dir).control, null);
+});
+
+test('stop while paused refuses the waiting requests and ends the run', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.log('START A1'); c.request('pause', 'A1'); c.score('A1', 'PASS'); c.log('END A1 PASS'); await c.stopped; }]);
+  const p = go(dir, a);
+  await waitFor(() => readRun(dir).state === 'paused');
+  const nid = pageRequest(dir, 'note', 'A-1', 'A1', 'too late');
+  await waitFor(() => outcome(dir, nid) !== undefined);
+  assert.equal(outcome(dir, nid), 'refused');
+  assert.equal(readControl(dir).applied.get(nid).reason, 'the run is paused');
+  const sid = pageRequest(dir, 'stop', 'A-1', 'A1');
+  const r = await p;
+  assert.equal(r.code, 4);
+  assert.equal(outcome(dir, sid), 'applied');
+  assert.equal(stoppedAt(results(dir)).trim(), 'A1, stopped by the operator');
+  assert.equal(a.calls.length, 1);
+});
+
+test('a reserved skip with no mark yet is finished with exactly one mark', async () => {
+  const dir = makeRun();
+  const id = pageRequest(dir, 'skip', 'A-1', 'A1');
+  writeApplied(dir, { id, outcome: 'taking', at: stamp });
+  writeRun(dir, { control: { id, kind: 'skip', row: 'A1', attempt: 'A-1', session: SESS } });
+  const a = fakeAgent([passAll(['A2']), passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.deepEqual(readControl(dir).marks.map((m) => [m.row, m.kind, m.requestId]), [['A1', 'skip', id]]);
+  assert.equal(outcome(dir, id), 'applied');
+  assert.ok(a.calls[0].args.includes(SESS));
+  assert.match(a.calls[0].input, /The operator skipped A1/);
+});
+
+test('a skip whose mark exists but has no terminal status is finished without a second mark', async () => {
+  const dir = makeRun();
+  const id = pageRequest(dir, 'skip', 'A-1', 'A1');
+  writeMark(dir, { row: 'A1', attempt: 'A-1', kind: 'skip', requestId: id, at: stamp });
+  writeRun(dir, { control: { id, kind: 'skip', row: 'A1', attempt: 'A-1', session: SESS } });
+  const a = fakeAgent([passAll(['A2']), passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.equal(readControl(dir).marks.length, 1);
+  assert.equal(outcome(dir, id), 'applied');
+});
+
+test('a note pending at a crash becomes uncertain and is not sent again', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  const id = pageRequest(dir, 'note', 'A-1', 'A1', 'NOTE-AGAIN');
+  writeApplied(dir, { id, outcome: 'taking', at: stamp });
+  writeRun(dir, { control: { id, kind: 'note', row: 'A1', attempt: 'A-1', text: 'NOTE-AGAIN', session: SESS } });
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  const r = await runChecklist({ dir, agent: 'codex', home: '/agent-home', startAgent: a.start, pollMs: 10, base: { PATH: '/usr/bin' } });
+  assert.equal(r.code, 0);
+  assert.equal(outcome(dir, id), 'uncertain');
+  assert.equal(a.calls.some((c) => c.input.includes('NOTE-AGAIN')), false);
+  assert.deepEqual(readControl(dir).marks, []);
+});
+
+test('recovery keeps a note that already has a final status', async () => {
+  for (const final of ['delivered', 'not delivered']) {
+    const dir = makeRun({ agent: 'codex' });
+    const id = pageRequest(dir, 'note', 'A-1', 'A1', 'x');
+    writeApplied(dir, { id, outcome: final, at: stamp });
+    writeRun(dir, { control: { id, kind: 'note', row: 'A1', attempt: 'A-1', text: 'x', session: SESS } });
+    const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+    assert.equal((await runChecklist({ dir, agent: 'codex', home: '/agent-home', startAgent: a.start, pollMs: 10, base: { PATH: '/usr/bin' } })).code, 0);
+    assert.equal(outcome(dir, id), final);
+    assert.equal(readRun(dir).control, null);
+  }
+});
+
+test('two notes in one attempt go one at a time, in file order', async () => {
+  const dir = makeRun();
+  let n1;
+  let n2;
+  const a = fakeAgent([
+    async (c) => {
+      c.log('START A1'); n1 = c.request('note', 'A1', 'first'); n2 = c.request('note', 'A1', 'second');
+      await c.until(() => outcome(dir, n2) === 'delivered');
+      passAll(['A1', 'A2'])(c);
+    },
+    passAll(['B1', 'B2']),
+  ]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.deepEqual(a.sent[0].map((t) => JSON.parse(t).message.content[0].text), ['A note from the operator: first', 'A note from the operator: second']);
+  assert.equal(outcome(dir, n1), 'delivered');
+  assert.equal(readControl(dir).marks.length, 2);
+});
+
+test('a second pause waits behind the first, and a Stop goes before both', async () => {
+  const dir = makeRun();
+  let p1;
+  let p2;
+  let st;
+  const a = fakeAgent([
+    async (c) => {
+      c.log('START A1'); p1 = c.request('pause', 'A1'); p2 = c.request('pause', 'A1');
+      await c.until(() => outcome(dir, p1) === 'waiting');
+      assert.equal(outcome(dir, p2), undefined);
+      st = c.request('stop', 'A1');
+      await c.stopped;
+    },
+  ]);
+  assert.equal((await go(dir, a)).code, 4);
+  assert.equal(outcome(dir, st), 'applied');
+  assert.deepEqual([outcome(dir, p1), outcome(dir, p2)], ['refused', 'refused']);
+  assert.equal(readControl(dir).applied.get(p1).reason, 'the run was stopped');
+});
+
+test('a clean page stop is recorded as written', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.log('START A1'); c.request('stop', 'A1'); await c.stopped; }]);
+  assert.equal((await go(dir, a)).code, 4);
+  assert.equal(readRun(dir).finalStop.written, true);
+});
+
+const goCodex = (dir, a) => runChecklist({ dir, agent: 'codex', home: '/agent-home', startAgent: a.start, pollMs: 10, base: { PATH: '/usr/bin' } });
+
+test('a Codex note queued as its row ends still holds the next row and is delivered', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  let nid;
+  let refusal;
+  let admitted;
+  const a = fakeAgent([
+    async (c) => { c.session(SESS); c.admit('A1'); nid = c.request('note', 'A1', 'fast'); c.score('A1', 'PASS'); c.log('END A1 PASS'); refusal = c.admit('A2'); await c.stopped; },
+    async (c) => { admitted = c.admit('A2'); await c.until(() => outcome(dir, nid) === 'delivered'); c.score('A2', 'PASS'); c.log('END A2 PASS'); },
+    passAll(['B1', 'B2']),
+  ]);
+  assert.equal((await goCodex(dir, a)).code, 0);
+  assert.deepEqual(refusal, { ok: false, reason: 'a note from the operator is waiting' });
+  assert.deepEqual(admitted, { ok: true });
+  assert.equal(outcome(dir, nid), 'delivered');
+});
+
+test('a Codex note then a pause: the note holds the boundary, and the pause ends with the attempt', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  let nid;
+  let pid;
+  let refusal;
+  const a = fakeAgent([
+    async (c) => { c.session(SESS); c.admit('A1'); nid = c.request('note', 'A1', 'n'); pid = c.request('pause', 'A1'); c.score('A1', 'PASS'); c.log('END A1 PASS'); refusal = c.admit('A2'); await c.stopped; },
+    async (c) => { c.admit('A2'); await c.until(() => outcome(dir, nid) === 'delivered'); c.score('A2', 'PASS'); c.log('END A2 PASS'); },
+    passAll(['B1', 'B2']),
+  ]);
+  assert.equal((await goCodex(dir, a)).code, 0);
+  assert.equal(refusal.reason, 'a note from the operator is waiting');
+  assert.equal(outcome(dir, nid), 'delivered');
+  assert.equal(outcome(dir, pid), 'refused');
+});
+
+test('a pause then a Codex note: the pause holds the boundary, and Stop refuses the note', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  let nid;
+  let refusal;
+  const a = fakeAgent([
+    async (c) => { c.admit('A1'); c.request('pause', 'A1'); nid = c.request('note', 'A1', 'n'); c.score('A1', 'PASS'); c.log('END A1 PASS'); refusal = c.admit('A2'); await c.stopped; },
+  ]);
+  const p = goCodex(dir, a);
+  await waitFor(() => readRun(dir).state === 'paused');
+  assert.equal(refusal.reason, 'the operator paused the run');
+  pageRequest(dir, 'stop', 'A-1', 'A1');
+  assert.equal((await p).code, 4);
+  assert.equal(outcome(dir, nid), 'refused');
+});
+
+test('Stop refuses a waiting Codex note', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  let nid;
+  const a = fakeAgent([async (c) => { c.log('START A1'); nid = c.request('note', 'A1', 'n'); await c.until(() => outcome(dir, nid) === 'waiting'); c.request('stop', 'A1'); await c.stopped; }]);
+  assert.equal((await goCodex(dir, a)).code, 4);
+  assert.equal(outcome(dir, nid), 'refused');
+  assert.equal(readControl(dir).applied.get(nid).reason, 'the run was stopped');
+});
+
+test('while paused, a queued Stop goes before a queued Resume', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.log('START A1'); c.request('pause', 'A1'); c.score('A1', 'PASS'); c.log('END A1 PASS'); await c.stopped; }]);
+  const p = go(dir, a, { pollMs: 200 });
+  await waitFor(() => readRun(dir).state === 'paused');
+  const rid = pageRequest(dir, 'resume', 'A-1', 'A1');
+  pageRequest(dir, 'stop', 'A-1', 'A1');
+  assert.equal((await p).code, 4);
+  assert.equal(outcome(dir, rid), 'refused');
+  assert.equal(a.calls.length, 1);
+});
+
+test('a run that ends settles every request still queued', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  let n1;
+  let n2;
+  const a = fakeAgent([
+    passAll(['A1', 'A2']),
+    async (c) => {
+      passAll(['B1'])(c); c.log('START B2');
+      n1 = c.request('note', 'B2', 'one'); n2 = c.request('note', 'B2', 'two');
+      await c.until(() => outcome(dir, n1) === 'waiting');
+      c.score('B2', 'PASS'); c.log('END B2 PASS');
+    },
+  ]);
+  assert.equal((await goCodex(dir, a)).code, 0);
+  assert.equal(outcome(dir, n1), 'not delivered');
+  assert.equal(outcome(dir, n2), 'refused');
+  assert.equal(readControl(dir).applied.get(n2).reason, 'the run has finished');
+});
+
+test('a reserved pause stays reserved until paused is saved', async () => {
+  const dir = makeRun();
+  const id = pageRequest(dir, 'pause', 'A-1', 'A1');
+  writeRun(dir, { control: { id, kind: 'pause', paused: { attempt: 'A-1', section: 'A', row: 'A1', session: SESS } } });
+  // applied.jsonl cannot be written: the runner fails at its first control write, as a crash would.
+  mkdirSync(join(dir, 'control', 'applied.jsonl'));
+  await assert.rejects(go(dir, fakeAgent([])));
+  assert.equal(readRun(dir).control?.kind, 'pause');
 });
