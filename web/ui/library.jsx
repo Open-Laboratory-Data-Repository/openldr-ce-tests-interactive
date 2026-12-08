@@ -192,7 +192,7 @@ function Setup({ choices, initial }) {
     </>
   );
 }
-function Editor({ original, draftKey, save }) {
+function Editor({ original, draftKey, editingReference, save }) {
   const [c, set] = useState(() => structuredClone(original)),
     [idx, select] = useState(0),
     [error, err] = useState(""),
@@ -257,9 +257,10 @@ function Editor({ original, draftKey, save }) {
   return (
     <>
       <HeaderBlock
-        title={draftKey ? "Edit draft" : "Create checklist"}
-        action={<Button onClick={submit}>Save draft</Button>}
+        title={draftKey || editingReference ? "Edit checklist" : "Create checklist"}
+        action={<Button onClick={submit}>{editingReference ? "Save local copy" : "Save draft"}</Button>}
       />
+      {editingReference && <p className="meta mb-4">Your edits will be saved to Your drafts in this browser. The reference checklist stays unchanged.</p>}
       {error && (
         <p className="warn" role="alert">
           {error}
@@ -332,6 +333,7 @@ function Editor({ original, draftKey, save }) {
                         />
                       ) : (
                         <Textarea
+                          aria-label={name}
                           value={r[k]}
                           onChange={(e) => row(r.id, { [k]: e.target.value })}
                         />
@@ -423,7 +425,7 @@ export function Library() {
     );
   if (
     query.has("new") ||
-    (c && (query.has("copy") || (query.has("edit") && !ref)))
+    (c && (query.has("copy") || query.has("edit")))
   )
     return (
       <Editor
@@ -434,7 +436,8 @@ export function Library() {
               ? { ...c, name: c.name + " copy" }
               : c
         }
-        draftKey={query.has("edit") ? id : null}
+        draftKey={query.has("edit") && !ref ? id : null}
+        editingReference={query.has("edit") && ref}
         save={save}
       />
     );
@@ -445,16 +448,14 @@ export function Library() {
           title={c.name}
           meta={meta(c)}
           action={
-            <div className="controls">
-              <Link href={url(ref ? "copy" : "edit", id)}>
-                {ref ? "Use as template" : "Edit draft"}
-              </Link>
-              {rowCount(c) > 0 && (
-                <Link variant="default" href={url("start", id)}>
-                  Run checklist
-                </Link>
-              )}
-            </div>
+            <Menu
+              label="Checklist actions"
+              items={[
+                ["Edit checklist", () => location.assign(url("edit", id))],
+                ...(ref ? [["Use as template", () => location.assign(url("copy", id))]] : []),
+                ...(rowCount(c) ? [["Run checklist", () => location.assign(url("start", id))]] : []),
+              ]}
+            />
           }
         />
         <Accordion

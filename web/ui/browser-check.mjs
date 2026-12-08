@@ -182,7 +182,23 @@ try {
     await p.getByRole("menuitem", { name: "Remove row" }).click();
     await p.getByRole("button", { name: "Save draft" }).click();
     await p.getByRole("heading", { name: "Local test" }).waitFor();
-    await p.getByRole("link", { name: "Run checklist", exact: true }).click();
+    const action = async (name) => {
+      await p.getByRole("button", { name: "Checklist actions" }).click();
+      await p.getByRole("menuitem", { name, exact: true }).click();
+    };
+    const draftUrl = p.url();
+    await action("Edit checklist");
+    await p.getByLabel("Step", { exact: true }).fill("Updated step");
+    await p.getByRole("button", { name: "Save draft" }).click();
+    await p.getByText("Updated step", { exact: true }).waitFor();
+    assert.equal(p.url(), draftUrl);
+    await p.goto(base + "/?checklists&open=openldr-ce");
+    await action("Edit checklist");
+    await p.getByLabel("Checklist name", { exact: true }).fill("My reference edits");
+    await p.getByRole("button", { name: "Save local copy" }).click();
+    await p.getByRole("heading", { name: "My reference edits" }).waitFor();
+    assert(!p.url().endsWith("open=openldr-ce"));
+    await action("Run checklist");
     const bounds = async (label) =>
       p.getByRole("combobox", { name: label, exact: true }).boundingBox();
     const checklist = await bounds("Checklist"), model = await bounds("Model"),
