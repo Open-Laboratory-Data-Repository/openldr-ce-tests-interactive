@@ -131,7 +131,7 @@ git commit -m "Parse checklist tables"
 - [ ] **Step 1: Import the checklist, read only**
 
 ```bash
-git -C /home/fredrick/Projects/Repositories/openldr_ce show cc5160760:docs/testing/computer-use-checklist.md > checklists/openldr-ce/checklist.md
+git -C ~/Projects/Repositories/openldr_ce show cc5160760:docs/testing/computer-use-checklist.md > checklists/openldr-ce/checklist.md
 ```
 
 `SOURCE.md` says where it came from: the repo, the path, commit `cc5160760`, the date, and that this repo never writes back.
