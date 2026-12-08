@@ -140,3 +140,39 @@ test('export keeps root markers, dependencies and escaped pipes',()=>{
  draft.name='Sample';s.title='Check';Object.assign(r,{root:true,step:'Read A | B',pass:'Ready'});
  assert.ok(markdown(draft).includes('| A1 | **root** Read A \\| B | Ready |  |'));
 });
+
+import { noteHint, requestLabel, markLabel } from '../web/view.mjs';
+
+test('noteHint says what a note does for each agent', () => {
+  assert.equal(noteHint('claude'), 'Marks this row as helped.');
+  assert.equal(noteHint('codex'), 'Codex gets it before the next row. It marks that row as helped.');
+});
+
+test('requestLabel maps each status to its words', () => {
+  assert.equal(requestLabel({ kind: 'skip', row: 'A2', status: 'requested' }), 'Skip A2: requested');
+  assert.equal(requestLabel({ kind: 'pause', row: 'A1', status: 'waiting' }), 'Pause after A1: waiting for the row to end');
+  assert.equal(requestLabel({ kind: 'note', row: 'A1', status: 'taking' }), 'Note for A1: being applied');
+  assert.equal(requestLabel({ kind: 'note', row: 'A1', status: 'delivered' }), 'Note for A1: delivered');
+  assert.equal(requestLabel({ kind: 'note', row: 'A1', status: 'not delivered' }), 'Note for A1: not delivered');
+  assert.equal(requestLabel({ kind: 'note', row: 'A1', status: 'uncertain' }), 'Note for A1: may not have reached the agent');
+  assert.equal(requestLabel({ kind: 'stop', row: 'A1', status: 'applied' }), 'Stop: applied');
+  assert.equal(requestLabel({ kind: 'resume', row: 'A1', status: 'refused', reason: 'the run is not paused' }), 'Resume: refused, the run is not paused');
+});
+
+test('markLabel names a skipped and a helped row', () => {
+  assert.equal(markLabel({ kind: 'skip' }), 'Skipped by the operator');
+  assert.equal(markLabel({ kind: 'helped' }), 'Helped by the operator');
+});
+
+test('the coverage line puts the unattended number beside the baseline', () => {
+  assert.equal(coverageLine({ label: 'Dec 4 Claude', score: 2, unattended: 0, covers: 2, total: 4 }), 'Dec 4 Claude: 2, this run unattended 0, compares 2 of 4 rows');
+});
+
+import { rowShown } from '../web/view.mjs';
+
+test('a skipped row shows as skipped, and a verdict written after the skip shows as history', () => {
+  assert.deepEqual(rowShown({ state: 'pass', score: 'PASS' }, { kind: 'skip' }), { state: 'skipped', late: 'PASS' });
+  assert.deepEqual(rowShown({ state: 'todo', score: '' }, { kind: 'skip' }), { state: 'skipped', late: '' });
+  assert.deepEqual(rowShown({ state: 'pass', score: 'PASS' }, { kind: 'helped' }), { state: 'pass', late: '' });
+  assert.deepEqual(rowShown({ state: 'fail', score: 'FAIL' }, undefined), { state: 'fail', late: '' });
+});

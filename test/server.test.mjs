@@ -506,3 +506,18 @@ test('a retry of the same row has no target until this attempt starts it', async
   appendFileSync(join(w.made.dir, 'progress.log'), '2026-12-08T10:05:00 START A1\n');
   assert.deepEqual((await w.view()).controls.target, { attempt: 'A-2', row: 'A1', paused: false });
 });
+
+test('Stop has an aim before the first START, when no row is targeted', async () => {
+  const w = await controlWorld({ record: { open: { attempt: 'A-2', section: 'A', rows: ['A1', 'A2'], progressFrom: Buffer.byteLength('2026-12-08T10:00:01 START A1\n') } } });
+  const v = await w.view();
+  assert.equal(v.controls.target, null);
+  assert.deepEqual(v.controls.stop, { attempt: 'A-2', row: 'A1' });
+  assert.equal((await w.send({ kind: 'stop', ...v.controls.stop })).status, 202);
+});
+
+test('Stop aims at the target row while one is open, and at the paused row while paused', async () => {
+  let w = await controlWorld();
+  assert.deepEqual((await w.view()).controls.stop, { attempt: 'A-1', row: 'A1' });
+  w = await controlWorld({ record: { state: 'paused', open: null, paused: { attempt: 'A-1', section: 'A', row: 'A2', session: null } } });
+  assert.deepEqual((await w.view()).controls.stop, { attempt: 'A-1', row: 'A2' });
+});

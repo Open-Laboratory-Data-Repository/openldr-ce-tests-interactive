@@ -26,7 +26,36 @@ export function clock(ms) {
 }
 
 export function coverageLine(baseline) {
-  return `${baseline.label}: ${baseline.score}, compares ${baseline.covers} of ${baseline.total} rows`;
+  const run = Number.isFinite(baseline.unattended) ? `, this run unattended ${baseline.unattended}` : '';
+  return `${baseline.label}: ${baseline.score}${run}, compares ${baseline.covers} of ${baseline.total} rows`;
+}
+
+// What a note sent to the agent does. Claude reads it at once; Codex gets it when it asks for the next row.
+export function noteHint(agent) {
+  return agent === 'codex' ? 'Codex gets it before the next row. It marks that row as helped.' : 'Marks this row as helped.';
+}
+
+const STATUS_WORDS = {
+  requested: 'requested',
+  taking: 'being applied',
+  waiting: 'waiting for the row to end',
+  applied: 'applied',
+  delivered: 'delivered',
+  'not delivered': 'not delivered',
+  uncertain: 'may not have reached the agent',
+  refused: 'refused',
+};
+
+// One request from the page, as the operator reads it: what was asked and where it stands. A completed
+// write to the agent's input shows as delivered; that is not the agent's own acknowledgement.
+export function requestLabel(r) {
+  const what = { pause: `Pause after ${r.row}`, resume: 'Resume', stop: 'Stop', skip: `Skip ${r.row}`, note: `Note for ${r.row}` }[r.kind] ?? r.kind;
+  const words = STATUS_WORDS[r.status] ?? r.status;
+  return `${what}: ${words}${r.status === 'refused' && r.reason ? `, ${r.reason}` : ''}`;
+}
+
+export function markLabel(m) {
+  return m.kind === 'skip' ? 'Skipped by the operator' : 'Helped by the operator';
 }
 
 // The lines shown above the page when something needs the operator's eye.
@@ -112,4 +141,11 @@ export function checklistParts(text = '') {
 
 export function visibleFeed(feed, limit) {
   return feed.filter(e => !(e.kind === 'system' && e.text === 'The agent sent something this page does not show.')).slice(0, limit);
+}
+
+// How a row shows beside the operator's mark. A skipped row is out of the score, so it shows as skipped;
+// a verdict the agent wrote anyway is kept as history (late), not as the row's state.
+export function rowShown(row, mark) {
+  if (mark?.kind !== 'skip') return { state: row.state, late: '' };
+  return { state: 'skipped', late: row.score || '' };
 }

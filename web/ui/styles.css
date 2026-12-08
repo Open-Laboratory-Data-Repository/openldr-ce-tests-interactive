@@ -605,7 +605,7 @@ body[data-ui-scroll-lock] {
     grid-column: 2;
     grid-row: 2;
   }
-  .scorebar > .controls:last-child {
+  .scorebar > .controls.actions {
     flex-wrap: nowrap;
   }
   .event {
@@ -616,4 +616,23 @@ body[data-ui-scroll-lock] {
   .brandbar nav [data-slot="button"] {
     padding-inline: 7px;
   }
+}
+/* Stage 2b: the operator's controls */
+.rowhead .mark {
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.current .request {
+  display: block;
+  color: var(--muted-foreground);
+}
+.agent-note {
+  margin-top: 8px;
+}
+
+.cardhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }

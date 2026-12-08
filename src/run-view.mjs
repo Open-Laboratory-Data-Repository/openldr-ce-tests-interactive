@@ -423,6 +423,15 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
   else if (state === 'running' && typeof record.open?.attempt === 'string' && view.current
     && openRows.includes(view.current.id) && !skippedRows.has(view.current.id)
     && startedHere(progressText, record.open.progressFrom) === view.current.id) target = { attempt: record.open.attempt, row: view.current.id, paused: false };
+  // Stop belongs to the run, not a row: it needs only the live attempt. Its row is where the run stands,
+  // which the runner writes as Stopped at when no row is open: the target, the paused row, or the
+  // attempt's first row with no verdict yet.
+  let stopAim = null;
+  if (target) stopAim = { attempt: target.attempt, row: target.row };
+  else if (state === 'running' && typeof record.open?.attempt === 'string' && openRows.length) {
+    const next = openRows.find((r) => !view.rows.some((x) => x.id === r && x.score)) ?? openRows[0];
+    stopAim = { attempt: record.open.attempt, row: next };
+  }
   const requests = control.requests
     .filter((r) => KINDS.includes(r.kind) && /^[A-Z][0-9]+$/.test(r.row ?? '') && /^[0-9a-f-]{36}$/.test(r.id))
     .slice(-CONTROL_SHOWN)
@@ -445,7 +454,7 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
     banner,
     stopReason: state === 'stopped' && typeof record.stoppedReason === 'string' ? bounded(record.stoppedReason) : '',
     runnerAlive,
-    controls: { target, requests, canControl: runnerAlive && (state === 'running' || state === 'paused') },
+    controls: { target, stop: stopAim, requests, canControl: runnerAlive && (state === 'running' || state === 'paused') },
     marks,
   };
 }

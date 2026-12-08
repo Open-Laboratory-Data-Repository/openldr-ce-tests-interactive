@@ -34,6 +34,10 @@ import {
   visibleFeed,
   whenStarted,
   liveCurrent,
+  noteHint,
+  requestLabel,
+  markLabel,
+  rowShown,
 } from "../view.mjs";
 
 function Events({ events, inspect }) {
@@ -188,7 +192,68 @@ function Workspace({ snapshot, api }) {
     [notes, setNotes] = useState(() => read(notesKey, {})),
     [note, setNote] = useState(null),
     [draft, setDraft] = useState(""),
-    [problem, setProblem] = useState("");
+    [problem, setProblem] = useState(""),
+    [asking, setAsking] = useState(null),
+    [agentNote, setAgentNote] = useState(null),
+    [agentDraft, setAgentDraft] = useState(""),
+    [sendProblem, setSendProblem] = useState(""),
+    [sending, setSending] = useState(false);
+  // The page's controls. The runner decides what each request does; the view shows the outcome.
+  const ctl = v.controls || null,
+    target = ctl?.target ?? null,
+    can = !!ctl?.canControl && !!target,
+    // Stop is the run's, so it needs only a live attempt, not a row.
+    canStop = !!ctl?.canControl && !!ctl?.stop,
+    requests = ctl?.requests ?? [],
+    marks = new Map((v.marks ?? []).map((m) => [m.row, m]));
+  async function control(body) {
+    setSendProblem("");
+    setSending(true);
+    try {
+      const r = await fetch(api + "/control", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (r.status === 202) return true;
+      const j = await r.json().catch(() => ({}));
+      setSendProblem("Not sent: " + (j.error || "the server refused it") + ".");
+      return false;
+    } catch {
+      setSendProblem("Not sent: the server could not be reached.");
+      return false;
+    } finally {
+      setSending(false);
+    }
+  }
+  const aim = { attempt: target?.attempt, row: target?.row };
+  // A note box and a confirmation hold the attempt and row they were opened for. When the live target
+  // moves on, they no longer send: a repeated row ID in a new attempt is a different target.
+  const same = (a) => !!a && !!target && !target.paused && target.attempt === a.attempt && target.row === a.row;
+  const noteStale = !!agentNote && !same(agentNote);
+  useEffect(() => {
+    if (asking?.kind === "skip" && !same(asking)) {
+      setAsking(null);
+      setSendProblem("Not sent: the agent moved on from " + asking.row + " before you confirmed.");
+    }
+  }, [target?.attempt, target?.row, target?.paused, asking]);
+  function openAgentNote(id) {
+    setAgentNote({ attempt: target.attempt, row: id });
+    setAgentDraft("");
+    setSendProblem("");
+  }
+  async function sendAgentNote() {
+    if (noteStale) return;
+    if (await control({ kind: "note", attempt: agentNote.attempt, row: agentNote.row, text: agentDraft }))
+      setAgentNote(null);
+  }
+  function controlActions(id) {
+    if (!can || target.paused || target.row !== id) return [];
+    return [
+      ["Send note to agent", () => openAgentNote(id)],
+      ["Skip row", () => setAsking({ kind: "skip", attempt: target.attempt, row: id })],
+    ];
+  }
   const feed = useMemo(() => visibleFeed(v.feed, v.feed.length), [v.feed]),
     byId = useMemo(() => new Map(v.rows.map((r) => [r.id, r])), [v.rows]);
   const [now, setNow] = useState(Date.now);
@@ -282,25 +347,51 @@ function Workspace({ snapshot, api }) {
             ))}
           <State value="todo">{s.total - s.scored} unscored</State>
         </div>
+        {(v.state === "running" || v.state === "paused") && (
         <div
-          className="controls"
-          title="Run controls are available from the CLI."
+          className="controls actions"
+          title={canStop ? undefined : "Run controls are available from the CLI."}
         >
-          <small className="wide">Read only</small>
+          {!canStop && <small className="wide">Read only</small>}
           <Button
             variant="outline"
             size="icon-sm"
-            aria-label={v.state === "running" ? "Pause" : "Resume"}
-            disabled
+            aria-label={
+              target?.paused
+                ? "Resume"
+                : "Pause after " + (target?.row ?? "this row")
+            }
+            title={
+              target?.paused
+                ? "Resume"
+                : "Pause after " + (target?.row ?? "this row")
+            }
+            disabled={!can || sending}
+            onClick={() =>
+              control({ kind: target.paused ? "resume" : "pause", ...aim })
+            }
           >
-            {v.state === "running" ? <Pause /> : <Play />}
+            {target?.paused ? <Play /> : <Pause />}
           </Button>
-          <Button variant="outline" size="icon-sm" aria-label="Stop" disabled>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label="Stop"
+            title="Stop"
+            disabled={!canStop || sending}
+            onClick={() => setAsking({ kind: "stop", ...ctl.stop })}
+          >
             <Square />
           </Button>
         </div>
+        )}
       </div>
       <div className="stack">
+        {sendProblem && !agentNote && (
+          <Alert className="warn" role="alert">
+            <AlertDescription>{sendProblem}</AlertDescription>
+          </Alert>
+        )}
         {[...new Set([...banners({ ...v, current }), ...v.problems])].map(
           (m, i) => (
             <Alert className="warn" key={i}>
@@ -310,9 +401,20 @@ function Workspace({ snapshot, api }) {
         )}
         {current && (
           <Card className="panel current gap-1">
-            <small className="eyebrow">
-              {cur.id} · {cur.sectionTitle}
-            </small>
+            <div className="cardhead">
+              <small className="eyebrow">
+                {cur.id} · {cur.sectionTitle}
+              </small>
+              <Menu
+                label={"Current row actions"}
+                items={[
+                  ["Show row " + cur.id, () => reveal(cur.id, true)],
+                  ...(agentNote
+                    ? [["Cancel note", () => setAgentNote(null)]]
+                    : controlActions(cur.id)),
+                ]}
+              />
+            </div>
             <h2>
               <Rich text={cur.step} />
             </h2>
@@ -338,24 +440,59 @@ function Workspace({ snapshot, api }) {
             />
             <h3 className="mt-3">Latest AI activity</h3>
             <Events events={latest ? [latest] : []} inspect={inspect} />
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => reveal(cur.id, true)}
-            >
-              Show row {cur.id}
-            </Button>
+            {requests
+              .filter((r) => r.row === cur.id && r.kind === "note")
+              .map((r) => (
+                <small key={r.id} className="request">
+                  {requestLabel(r)}
+                </small>
+              ))}
+            {agentNote && (
+              <div className="stack agent-note">
+                <Label htmlFor="agent-note">Note to the agent · {agentNote.row}</Label>
+                <Textarea
+                  id="agent-note"
+                  maxLength={2000}
+                  value={agentDraft}
+                  onChange={(e) => setAgentDraft(e.target.value)}
+                />
+                <small>{noteHint(v.agent)}</small>
+                {noteStale && (
+                  <p role="alert">
+                    The agent moved on from {agentNote.row}. This note can no longer be sent; copy it if you need it.
+                  </p>
+                )}
+                {sendProblem && <p role="alert">{sendProblem}</p>}
+                <div className="controls">
+                  <Button
+                    size="sm"
+                    disabled={!agentDraft.trim() || sending || noteStale}
+                    onClick={sendAgentNote}
+                  >
+                    Send note
+                  </Button>
+                </div>
+              </div>
+            )}
           </Card>
         )}
         <Fold name="Score details">
           <div className="summary-grid">
             {[
               ["Scored rows", s.scored + " / " + s.total, ""],
+              ["Agent score", s.agent, "As the agent scored its rows"],
               [
                 "Unattended score",
                 s.unattended,
-                "Agent " + s.agent + " · Reviewed " + s.reviewed,
+                [
+                  s.helped?.length ? s.helped.length + " helped" : "",
+                  s.skipped?.length ? s.skipped.length + " skipped" : "",
+                  s.cutoff ? "counting stops at " + s.cutoff : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "No help from the operator",
               ],
+              ["Reviewed score", s.reviewed, "Your review verdicts come later"],
               ["CLI only", s.cliOnly, "Of " + s.scored + " scored rows"],
               ["Baseline", s.baseline.score, coverageLine(s.baseline)],
             ].map(([k, n, sub]) => (
@@ -367,6 +504,28 @@ function Workspace({ snapshot, api }) {
             ))}
           </div>
         </Fold>
+        {requests.length > 0 && (
+          <Fold name={"Requests to the agent (" + requests.length + ")"}>
+            <Table className="note-table">
+              <TableBody>
+                {[...requests].reverse().map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell>{r.row}</TableCell>
+                    <TableCell>
+                      {requestLabel(r)}
+                      {r.text && (
+                        <>
+                          <br />
+                          <small>{r.text}</small>
+                        </>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Fold>
+        )}
         <Fold name={"Review notes (" + Object.keys(notes).length + ")"}>
           {Object.keys(notes).length ? (
             <Table className="note-table">
@@ -473,11 +632,14 @@ function Workspace({ snapshot, api }) {
                             </span>
                           </span>
                         </AccordionTrigger>
-                        <State value={r.state} />
+                        {marks.get(r.id)?.kind === "helped" && (
+                          <small className="mark">Helped</small>
+                        )}
+                        <State value={rowShown(r, marks.get(r.id)).state} />
                         <Menu
                           label={"Actions for " + r.id}
                           noted={!!notes[r.id]}
-                          items={noteActions(r.id)}
+                          items={[...noteActions(r.id), ...controlActions(r.id)]}
                         />
                       </div>
                       <AccordionContent>
@@ -486,8 +648,12 @@ function Workspace({ snapshot, api }) {
                             <b>Pass when</b> · <Rich text={r.passWhen} />
                           </p>
                           <small>Via · {r.via || "Not recorded"}</small>
+                          {marks.get(r.id) && <small>{markLabel(marks.get(r.id))}</small>}
                           {(r.note || r.score) && (
                             <p>
+                              {rowShown(r, marks.get(r.id)).late && (
+                                <small>Written after the skip, not counted · </small>
+                              )}
                               <strong>{r.score}</strong> <Rich text={r.note} />
                             </p>
                           )}
@@ -545,6 +711,33 @@ function Workspace({ snapshot, api }) {
           choice={choice}
           close={() => inspect(null)}
         />
+      )}
+      {asking && (
+        <Modal
+          title={asking.kind === "stop" ? "Stop the run" : "Skip " + asking.row}
+          description={
+            asking.kind === "stop"
+              ? "The agent stops now and the run ends. Stopped at is written in the results. The run cannot be resumed."
+              : "The agent leaves " + asking.row + " unscored and goes on with the next row. The unattended score counts it as failed."
+          }
+          close={() => setAsking(null)}
+        >
+          {sendProblem && <p role="alert">{sendProblem}</p>}
+          <div className="controls">
+            <Button
+              variant={asking.kind === "stop" ? "destructive" : "default"}
+              disabled={sending}
+              onClick={async () => {
+                if (await control({ kind: asking.kind, attempt: asking.attempt, row: asking.row })) setAsking(null);
+              }}
+            >
+              {asking.kind === "stop" ? "Stop run" : "Skip row"}
+            </Button>
+            <Button variant="ghost" onClick={() => setAsking(null)}>
+              Cancel
+            </Button>
+          </div>
+        </Modal>
       )}
       {note && (
         <Modal

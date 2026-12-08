@@ -45,8 +45,20 @@ const v = {
     agent: 0,
     reviewed: 0,
     cliOnly: 0,
-    baseline: { score: 0, covers: 0, total: 1, label: "Reference" },
+    baseline: { score: 0, unattended: 0, covers: 0, total: 1, label: "Reference" },
+    helped: [],
+    skipped: [],
+    cutoff: null,
   },
+  controls: {
+    target: { attempt: "A-1", row: "A1", paused: false },
+    stop: { attempt: "A-1", row: "A1" },
+    canControl: true,
+    requests: [
+      { id: "r0", kind: "note", row: "A1", attempt: "A-1", text: "Use the CLI", status: "delivered", at: "2026-12-08T10:00:01Z" },
+    ],
+  },
+  marks: [],
   feed: [
     {
       kind: "system",
@@ -69,6 +81,7 @@ try {
       requests = [];
     let releases = 0,
       version = "v1";
+    const controls = [];
     await p.exposeFunction("reportPolicyViolation", (v) =>
       errors.push("CSP: " + v),
     );
@@ -82,6 +95,10 @@ try {
       const req = route.request(),
         path = new URL(req.url()).pathname;
       requests.push([req.method(), path]);
+      if (path.endsWith("/control")) {
+        controls.push(req.postDataJSON());
+        return route.fulfill({ status: 202, json: { id: "r" + controls.length } });
+      }
       if (path.endsWith("/release")) {
         assert.deepEqual(req.postDataJSON(), { run: "fixture-run", version });
         releases++;
@@ -116,7 +133,7 @@ try {
       if (path.endsWith("/stream"))
         return route.fulfill({
           contentType: "text/event-stream",
-          body: "event: run\ndata: " + JSON.stringify(v) + "\n\n",
+          body: "retry: 150\nevent: run\ndata: " + JSON.stringify(v) + "\n\n",
         });
       if (path === "/api/runs/example") return route.fulfill({ json: v });
       throw Error("Unexpected request " + path);
@@ -152,9 +169,72 @@ try {
     await p.getByRole("button", { name: "Release", exact: true }).click();
     await p.getByText("Cleaned evidence").waitFor();
     await p.keyboard.press("Escape");
+    // The operator's controls: each sends exactly one request for the open row.
+    const sent = async (n) => {
+      for (let i = 0; i < 100 && controls.length < n; i++) await p.waitForTimeout(20);
+      assert.equal(controls.length, n);
+    };
+    await p.getByText("Note for A1: delivered").first().waitFor();
+    // The current card keeps its actions in one menu: no loose buttons until a note box is open.
+    for (const name of [/^Show row/, /^Send note/, /^Cancel/]) assert.equal(await p.locator(".current").getByRole("button", { name }).count(), 0);
+    await p.getByRole("button", { name: "Current row actions" }).click();
+    await p.getByRole("menuitem", { name: "Show row A1" }).waitFor();
+    await p.getByRole("menuitem", { name: "Send note to agent" }).click();
+    await p.getByLabel("Note to the agent · A1").waitFor();
+    assert.equal(await p.locator(".current").getByRole("button", { name: "Cancel" }).count(), 0);
+    await p.getByRole("button", { name: "Current row actions" }).click();
+    await p.getByRole("menuitem", { name: "Cancel note" }).click();
+    await p.getByLabel("Note to the agent · A1").waitFor({ state: "detached" });
+    await p.getByRole("button", { name: "Current row actions" }).click();
+    await p.getByRole("menuitem", { name: "Send note to agent" }).click();
+    await p.getByText("Marks this row as helped.").waitFor();
+    await p.getByLabel("Note to the agent · A1").fill("Try the CLI");
+    await p.getByRole("button", { name: "Send note", exact: true }).click();
+    await sent(1);
+    assert.deepEqual(controls[0], { kind: "note", attempt: "A-1", row: "A1", text: "Try the CLI" });
+    await p.getByRole("button", { name: "Pause after A1" }).click();
+    await sent(2);
+    assert.deepEqual(controls[1], { kind: "pause", attempt: "A-1", row: "A1" });
+    await p.getByRole("button", { name: "Stop", exact: true }).click();
+    await p.getByRole("dialog").getByText(/cannot be resumed/).waitFor();
+    await p.getByRole("button", { name: "Stop run" }).click();
+    await sent(3);
+    assert.deepEqual(controls[2], { kind: "stop", attempt: "A-1", row: "A1" });
+    // A confirmation holds the attempt and row it opened for: when the live target moves on, it closes.
+    const live = v.controls;
+    await p.getByRole("button", { name: "Actions for A1", exact: true }).click();
+    await p.getByRole("menuitem", { name: "Skip row" }).click();
+    await p.getByRole("dialog").waitFor();
+    v.controls = { ...live, target: { attempt: "A-2", row: "A2", paused: false }, stop: { attempt: "A-2", row: "A2" } };
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    await p.getByText("Not sent: the agent moved on from A1 before you confirmed.").waitFor();
+    assert.equal(controls.length, 3);
+    // A note box opened for A-1/A1 no longer sends once the target is A-2, even for the same row ID.
+    v.controls = live;
+    await p.getByRole("button", { name: "Current row actions" }).waitFor();
+    await p.waitForFunction(() => document.querySelector('[aria-label="Pause after A1"]'));
+    await p.getByRole("button", { name: "Current row actions" }).click();
+    await p.getByRole("menuitem", { name: "Send note to agent" }).click();
+    await p.getByLabel("Note to the agent · A1").fill("Late note");
+    v.controls = { ...live, target: { attempt: "A-2", row: "A1", paused: false }, stop: { attempt: "A-2", row: "A1" } };
+    await p.getByText("The agent moved on from A1.", { exact: false }).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Send note", exact: true }).isDisabled(), true);
+    assert.equal(controls.length, 3);
+    await p.getByRole("button", { name: "Current row actions" }).click();
+    await p.getByRole("menuitem", { name: "Cancel note" }).click();
+    // Stop stays available with no row target, before the first START or between rows.
+    v.controls = { ...live, target: null, stop: { attempt: "A-2", row: "A2" } };
+    await p.waitForFunction(() => !document.querySelector('[aria-label="Pause after A1"]:not([disabled])'));
+    await p.getByRole("button", { name: "Stop", exact: true }).click();
+    await p.getByRole("button", { name: "Stop run" }).click();
+    await sent(4);
+    assert.deepEqual(controls[3], { kind: "stop", attempt: "A-2", row: "A2" });
+    v.controls = live;
+    await p.waitForFunction(() => document.querySelector('[aria-label="Pause after A1"]:not([disabled])'));
     await p
       .getByRole("button", { name: "Actions for A1", exact: true })
       .click();
+    await p.getByRole("menuitem", { name: "Skip row" }).waitFor();
     await p.getByRole("menuitem", { name: "Add note" }).click();
     await p.getByRole("textbox", { name: "Review note" }).fill("Review later");
     await p.getByRole("button", { name: "Save note" }).click();
@@ -169,6 +249,16 @@ try {
     assert.deepEqual(runLayout.bar, runLayout.menu);
     assert(Math.abs(runLayout.tabs[0][1] - runLayout.tabs[1][1]) < 1);
     assert(runLayout.controls[2][1] > 0);
+    // A run that has ended shows no pause or stop buttons at all.
+    v.state = "finished";
+    await p.reload();
+    await p.getByText("Review notes", { exact: false }).first().waitFor();
+    assert.equal(await p.getByRole("button", { name: "Stop", exact: true }).count(), 0);
+    assert.equal(await p.getByRole("button", { name: /^Pause after/ }).count(), 0);
+    // The badges wrap inside the page instead of running off its edge.
+    const over = await p.evaluate(() => [...document.querySelectorAll(".scorebar .state")].some((e) => e.getBoundingClientRect().right > innerWidth));
+    assert.equal(over, false);
+    v.state = "running";
     await p.goto(base + "/?checklists&new");
     await p.locator("header").getByText("Local", { exact: true }).waitFor();
     assert.deepEqual(await headerLayout(), runLayout);
