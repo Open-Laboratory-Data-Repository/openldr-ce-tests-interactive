@@ -69,8 +69,14 @@ const EVIDENCE_MODES = ['open', 'held', 'strict'];
 
 // A checklist folder: checklist.md and settings.json.
 export function loadChecklistFolder(dir) {
-  const checklist = parseChecklist(readFileSync(join(dir, 'checklist.md'), 'utf8'));
-  const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
+  // Each file is read once. The texts travel with the folder, so a run is made from exactly what was checked.
+  const checklistText = readFileSync(join(dir, 'checklist.md'), 'utf8');
+  const settingsText = readFileSync(join(dir, 'settings.json'), 'utf8');
+  let sourceText = null;
+  try { sourceText = readFileSync(join(dir, 'SOURCE.md'), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const texts = { checklistText, settingsText, sourceText };
+  const checklist = parseChecklist(checklistText);
+  const settings = JSON.parse(settingsText);
   for (const key of SETTINGS_KEYS) {
     if (settings[key] === undefined) throw new Error(`${join(dir, 'settings.json')}: missing key ${key}`);
   }
@@ -99,11 +105,11 @@ export function loadChecklistFolder(dir) {
   // Every column after Needs holds an earlier run's verdicts, so all of them are stripped before an
   // agent sees the checklist. The baseline column above is only the one the page compares with.
   const stripColumns = checklist.baselineNames;
-  if (settings.run === undefined) return { dir, checklist, settings, stripColumns, brief: null, promptTemplate: null };
+  if (settings.run === undefined) return { dir, checklist, settings, stripColumns, brief: null, promptTemplate: null, ...texts };
   checkRun(settings.run, fail);
   const brief = readPart(dir, 'brief.md');
   const promptTemplate = readPart(dir, 'section-prompt.md');
-  return { dir, checklist, settings, stripColumns, brief, promptTemplate };
+  return { dir, checklist, settings, stripColumns, brief, promptTemplate, ...texts };
 }
 
 // The placeholders a brief, a section prompt or the run settings may hold.
