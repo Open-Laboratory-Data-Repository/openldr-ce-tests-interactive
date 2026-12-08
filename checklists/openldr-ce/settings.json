@@ -1,0 +1,7 @@
+{
+  "name": "OpenLDR CE computer-use checklist",
+  "timeLimits": { "default": 15, "E9": 90, "E10": 90 },
+  "evidence": "open",
+  "heldRows": ["A4", "A5", "A9", "B1", "B5", "C1", "C2", "C3", "C5", "C6", "C7", "C9", "D9", "J1", "J9", "L6", "N3", "R0", "R1", "R2", "R6", "R7", "R11", "S4", "V2", "V7", "W2", "X3", "Y3", "Y12"],
+  "baseline": { "column": "Claude", "label": "Dec 4 Claude" }
+}

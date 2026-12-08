@@ -1,4 +1,6 @@
 // Reads a checklist file: "## <letter>. <title>" sections holding "| ID | Step | Pass when | Needs | ... |" tables.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { cells, unescapeCell } from './table.mjs';
 
 const ROW = /^\|\s*([A-Z][0-9]+)\s*\|/;
@@ -54,4 +56,36 @@ export function parseChecklist(md) {
     roots: ids.filter((id) => rows.get(id).root),
     baselineNames: baselineNames ?? [],
   };
+}
+
+const SETTINGS_KEYS = ['name', 'timeLimits', 'evidence', 'heldRows', 'baseline'];
+const EVIDENCE_MODES = ['open', 'held', 'strict'];
+
+// A checklist folder: checklist.md and settings.json.
+export function loadChecklistFolder(dir) {
+  const checklist = parseChecklist(readFileSync(join(dir, 'checklist.md'), 'utf8'));
+  const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
+  for (const key of SETTINGS_KEYS) {
+    if (settings[key] === undefined) throw new Error(`${join(dir, 'settings.json')}: missing key ${key}`);
+  }
+  const fail = (text) => { throw new Error(`${join(dir, 'settings.json')}: ${text}`); };
+  const text = (v) => typeof v === 'string' && v.trim() !== '';
+  const minutes = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  if (!EVIDENCE_MODES.includes(settings.evidence)) {
+    fail(`evidence must be ${EVIDENCE_MODES.join(', ')}, not ${settings.evidence}`);
+  }
+  if (!text(settings.name)) fail('name must be a nonempty string');
+  if (!Array.isArray(settings.heldRows)) fail('heldRows must be a list of row IDs');
+  for (const id of settings.heldRows) if (!checklist.rows.has(id)) fail(`heldRows names ${id}, which is not a checklist row`);
+  if (!minutes(settings.timeLimits.default)) fail('timeLimits default must be a positive number of minutes');
+  for (const [id, v] of Object.entries(settings.timeLimits)) {
+    if (id === 'default') continue;
+    if (!checklist.rows.has(id)) fail(`timeLimits names ${id}, which is not a checklist row`);
+    if (!minutes(v)) fail(`timeLimits ${id} must be a positive number of minutes`);
+  }
+  if (!text(settings.baseline.column) || !checklist.baselineNames.includes(settings.baseline.column)) {
+    fail(`baseline column ${settings.baseline.column} is not a column of the checklist`);
+  }
+  if (!text(settings.baseline.label)) fail('baseline label must be a nonempty string');
+  return { dir, checklist, settings };
 }
