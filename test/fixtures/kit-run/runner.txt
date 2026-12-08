@@ -1,0 +1,3 @@
+2026-12-08T12:16:00 section A try 1 start: A1 A2
+2026-12-08T12:31:00 section A try 1 end, exit 0
+2026-12-08T12:31:01 section B try 1 start: B1
