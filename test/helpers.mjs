@@ -1,9 +1,17 @@
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// Scratch folders made by this test process; removed when it exits, so runs do not fill /tmp.
+const made = [];
+process.on('exit', () => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+
 export function tmp() {
-  return mkdtempSync(join(tmpdir(), 'ti-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'ti-test-'));
+  made.push(dir);
+  return dir;
 }
 
 const fixtureChecklist = new URL('./fixtures/checklist.md', import.meta.url);
