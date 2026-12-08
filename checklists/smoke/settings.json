@@ -15,7 +15,8 @@
         "model": "claude-sonnet-5-5"
       },
       "codex": {
-        "model": "gpt-6.2-sol"
+        "model": "gpt-6.2-sol",
+        "bin": "/usr/lib/chatgpt/resources/codex"
       }
     },
     "addDirs": [],

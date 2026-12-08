@@ -44,3 +44,8 @@ fixed model name and `{{RUN}}/brief.md` for the brief's path in the checkout.
 - `environment.absent` is what a clean start must not find: `~/cu-test`, those app and launcher
   folders, the app's autostart file, the X99 display's socket and lock (another X server on :99 is
   live, not leftover), and containers whose compose folder is under `~/cu-test`.
+
+Codex runs with the ChatGPT app's bundled CLI, `/usr/lib/chatgpt/resources/codex` (0.174.0-alpha.17 on
+2026-12-08): the `codex` on PATH (0.159.2) is refused `gpt-6.2-sol` for this ChatGPT sign-in. The
+operator chose this on 2026-12-08. The configuration check's fingerprint covers the CLI's real path and
+version, so an app update makes the check run again.

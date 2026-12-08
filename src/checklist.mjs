@@ -147,7 +147,10 @@ function checkRun(run, fail) {
   if (run === null || typeof run !== 'object') fail('run must be an object');
   const agents = Object.entries(run.agents ?? {});
   if (agents.length === 0) fail('run agents must name at least one agent');
-  for (const [name, a] of agents) if (!text(a?.model)) fail(`run agents ${name} needs a model`);
+  for (const [name, a] of agents) {
+    if (!text(a?.model)) fail(`run agents ${name} needs a model`);
+    if (a.bin !== undefined && !text(a.bin)) fail(`run agents ${name} bin must be a command or a path`);
+  }
   const env = run.environment;
   const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   if (env !== undefined) {

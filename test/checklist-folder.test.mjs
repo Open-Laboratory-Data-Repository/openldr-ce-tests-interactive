@@ -66,6 +66,7 @@ test('the OpenLDR folder loads with its run block', () => {
   const f = loadChecklistFolder(openldr);
   assert.equal(f.settings.run.agents.claude.model, 'claude-sonnet-5-5');
   assert.equal(f.settings.run.agents.codex.model, 'gpt-6.2-sol');
+  assert.equal(f.settings.run.agents.codex.bin, '/usr/lib/chatgpt/resources/codex');
   assert.ok(f.settings.run.environment.lock.ports.includes(3100));
   assert.ok(f.settings.run.environment.lock.ports.includes(3443));
   assert.match(f.brief, /\{\{ADMIT\}\}/);
@@ -85,6 +86,7 @@ test('the smoke folder loads with its run block', () => {
 
 const badRun = [
   ['an agent has no model', { agents: { claude: {} } }, /agents.*claude.*model/],
+  ['an agent bin is not a path', { agents: { codex: { model: 'm', bin: 3 } } }, /agents codex bin must be a command or a path/],
   ['no agent is named', { agents: {} }, /agents/],
   ['a port is out of range', { environment: { lock: { folders: [], ports: [70000] } } }, /port.*70000/],
   ['a port is not a whole number', { environment: { lock: { folders: [], ports: ['8081'] } } }, /port.*8081/],
