@@ -380,3 +380,12 @@ test('an open stream never follows a run folder swapped for a link', async () =>
   assert.equal(text.includes('zz-swapped-in'), false);
   assert.equal((await w.get(`/api/runs/${w.newer.id}`)).status, 404);
 });
+
+test('only the HTML document permits the pinned Select viewport stylesheet', async () => {
+  const page = await get('/');
+  const css = page.headers['content-security-policy'];
+  assert.match(css, /style-src-elem 'self' 'sha256-[A-Za-z0-9+/]+=*'/);
+  assert.doesNotMatch(css, /unsafe-inline|unsafe-eval/);
+  assert.match(css, /frame-ancestors 'none'/);
+  assert.doesNotMatch((await get('/api/runs')).headers['content-security-policy'], /style-src/);
+});

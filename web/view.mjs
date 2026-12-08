@@ -97,3 +97,19 @@ export function whenStarted(t) {
   const d = new Date(s);
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
+// Only checklist emphasis and inline code are interpreted. All content stays text.
+export function checklistParts(text = '') {
+  const parts = [];
+  let end = 0;
+  for (const match of text.matchAll(/\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*/g)) {
+    if (match.index > end) parts.push({ text: text.slice(end, match.index) });
+    parts.push(match[1] === undefined ? { tag: 'strong', text: match[2] } : { tag: 'code', text: match[1] });
+    end = match.index + match[0].length;
+  }
+  if (end < text.length) parts.push({ text: text.slice(end) });
+  return parts;
+}
+
+export function visibleFeed(feed, limit) {
+  return feed.filter(e => !(e.kind === 'system' && e.text === 'The agent sent something this page does not show.')).slice(0, limit);
+}

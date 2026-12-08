@@ -96,3 +96,47 @@ test('a start time is shown as a local date and minute, and free text stays as w
   assert.equal(whenStarted('2026-12-08 12:16 EAT'), '2026-12-08 12:16 EAT');
   assert.equal(whenStarted(''), '');
 });
+import { checklistParts, visibleFeed } from '../web/view.mjs';
+
+test('checklist emphasis and code stay text, including HTML inside a span', () => {
+  assert.deepEqual(checklistParts('**root** Run `<img>`.'), [
+    { tag: 'strong', text: 'root' }, { text: ' Run ' }, { tag: 'code', text: '<img>' }, { text: '.' },
+  ]);
+  assert.deepEqual(checklistParts('Unclosed **marker'), [{ text: 'Unclosed **marker' }]);
+});
+
+test('a hidden event does not displace useful feed entries', () => {
+  const text = 'The agent sent something this page does not show.';
+  const say = { kind: 'say', text };
+  const tool = { kind: 'tool', label: 'Run check' };
+  assert.deepEqual(visibleFeed([{ kind: 'system', text }, say, tool], 2), [say, tool]);
+});
+
+import { addSection, blankChecklist, removeRefs, validate, markdown } from '../web/ui/drafts.mjs';
+
+test('draft sections append after the highest allocated ID, including after Z', () => {
+  let draft = blankChecklist();
+  for(let i=0;i<27;i++) draft=addSection(draft);
+  assert.deepEqual(draft.sections.slice(-3).map(s=>s.letter),['Z','AA','AB']);
+  draft.sections.pop();
+  const next=addSection(draft).sections.at(-1);
+  assert.equal(next.letter,'AC');
+  assert.equal(next.rows[0].id,'AC1');
+});
+
+test('draft removal clears dependencies without renumbering surviving rows',()=>{
+ const draft=addSection(blankChecklist());
+ draft.name='Install';draft.sections.forEach(s=>{s.title='Test';s.rows[0].step='Run';s.rows[0].pass='Ready'});
+ draft.sections[1].rows[0].needs='A1';
+ assert.equal(validate(draft),'');
+ assert.equal(removeRefs(draft.sections,new Set(['A1']))[1].rows[0].needs,'');
+ assert.equal(draft.sections[1].rows[0].needs,'A1');
+ draft.sections[0].rows[0].needs='B1';
+ assert.match(validate(draft),/earlier row IDs/);
+});
+
+test('export keeps root markers, dependencies and escaped pipes',()=>{
+ const draft=blankChecklist(),s=draft.sections[0],r=s.rows[0];
+ draft.name='Sample';s.title='Check';Object.assign(r,{root:true,step:'Read A | B',pass:'Ready'});
+ assert.ok(markdown(draft).includes('| A1 | **root** Read A \\| B | Ready |  |'));
+});

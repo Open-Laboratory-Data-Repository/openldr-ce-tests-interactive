@@ -26,6 +26,12 @@ const SECURITY = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
 };
+// Radix Select inserts this one fixed viewport stylesheet. Trust its exact
+// bytes only on the HTML document. Script, image and API policies stay intact.
+const PAGE_HEADERS = {
+  'content-security-policy': SECURITY['content-security-policy'] +
+    "; style-src-elem 'self' 'sha256-441zG27rExd4/il+NvIqyL8zFx5XmyNQtE381kSkUJk='",
+};
 const JSON_TYPE = 'application/json; charset=utf-8';
 const RUN_ID = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9-]+$/;
 
@@ -216,7 +222,7 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
         const [file, type] = STATIC[path];
         let body;
         try { body = readFileSync(new URL(file, WEB)); } catch { return send(res, 404, { error: 'not found' }); }
-        return send(res, 200, body, type);
+        return send(res, 200, body, type, path === '/' ? PAGE_HEADERS : {});
       }
       if (path === '/api/runs') return send(res, 200, list());
       const m = /^\/api\/runs\/([^/]+)(?:\/(stream)|\/evidence\/([^/]+)|\/tools\/([^/]+))?$/.exec(path);
