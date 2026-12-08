@@ -77,7 +77,8 @@ test('a child that outlives the agent is listed as a survivor', async () => {
   const child = got.json[0].child;
   try {
     assert.ok(Number.isInteger(child));
-    assert.deepEqual(r.survivors, [child]);
+    assert.deepEqual(r.survivors.map((m) => m.pid), [child]);
+    assert.ok(/^[0-9]+$/.test(String(r.survivors[0].start)));
   } finally { reap(child); }
 });
 

@@ -148,7 +148,7 @@ export function startAgent({
       clearTimeout(limitTimer);
       // A survivor may still hold the pipes: wait a little for them, then read what came.
       const started = Date.now();
-      const report = () => resolve({ code, signal: sig, timedOut, stopped, survivors: groupMembers(pgid, procRoot) });
+      const report = () => resolve({ code, signal: sig, timedOut, stopped, survivors: readGroup(pgid, procRoot).map((m) => ({ pid: m.pid, start: Number(m.start) })) });
       const finish = async () => {
         if (!(outClosed && errClosed) && Date.now() - started < PIPE_WAIT_MS) { setTimeout(finish, 20); return; }
         finished = true;

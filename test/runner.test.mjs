@@ -1,0 +1,455 @@
+// The section loop, with a scripted fake agent. Ports the kit's run-all tests (openldr_ce cc5160760,
+// docs/testing/cli-run/runner.test.mjs) and adds the checks the kit could not make while a try runs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync, readFileSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadChecklistFolder } from '../src/checklist.mjs';
+import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
+import { setStoppedAt } from '../src/results.mjs';
+import { runChecklist } from '../src/runner.mjs';
+import { tmp } from './helpers.mjs';
+import { startTime } from '../src/owner.mjs';
+
+const CHECKLIST = `# Mini
+
+## A. Root
+
+| ID | Step | Pass when | Needs | Claude |
+|----|------|-----------|-------|--------|
+| A1 | **root** Do a. | a | | PASS |
+| A2 | Do b. | b | A1 | PASS |
+
+## B. Next
+
+| ID | Step | Pass when | Needs | Claude |
+|----|------|-----------|-------|--------|
+| B1 | Do c. | c | A1 | PASS |
+| B2 | Do d. | d | B1 | PASS |
+`;
+
+function makeRun({ environment } = {}) {
+  const src = tmp();
+  writeFileSync(join(src, 'checklist.md'), CHECKLIST);
+  const run = {
+    agents: { claude: { model: 'claude-sonnet-5-5' }, codex: { model: 'gpt-6.2-sol', bin: 'codex' } },
+    addDirs: [], allowedTools: ['Bash', 'Read'], mcpServers: {},
+    notes: { start: { A: 'Start note for A.' }, resume: 'Resume note: begin at {{FIRST}}.', resumeExtra: {} },
+    secretCommands: ['auth setup-code'],
+  };
+  if (environment) run.environment = environment;
+  writeFileSync(join(src, 'settings.json'), JSON.stringify({
+    name: 'Mini', timeLimits: { default: 15, B2: 30 }, evidence: 'open', heldRows: [], baseline: { column: 'Claude', label: 'x' }, run,
+  }));
+  writeFileSync(join(src, 'brief.md'), 'Brief for {{RUN}}: ask {{ADMIT}} first.\n');
+  writeFileSync(join(src, 'section-prompt.md'), 'Model {{MODEL}}. Results {{RESULTS}}.\nSection {{SECTION}}. Rows: {{ROWS_TO_DO}}.\n\n{{SECTION_NOTE}}\n\n{{ROWS}}\n');
+  const root = tmp();
+  const { dir } = createRunFolder({ folder: loadChecklistFolder(src), agent: 'claude', model: 'claude-sonnet-5-5', runsRoot: join(root, 'runs'), operatorRoot: join(root, 'operator') });
+  return dir;
+}
+
+const stamp = '2026-12-08T10:00:00';
+function helpers(dir, attempt) {
+  const results = join(dir, 'results.md');
+  const edit = (f) => writeFileSync(results, f(readFileSync(results, 'utf8')));
+  return {
+    score: (id, s) => edit((md) => md.replace(new RegExp(`^\\| ${id} \\|.*$`, 'm'), `| ${id} | | ${s} | CLI | note |`)),
+    breakRow: (id) => edit((md) => md.replace(new RegExp(`^\\| ${id} \\|.*\\n`, 'm'), '')),
+    stoppedAt: (text) => edit((md) => setStoppedAt(md, text)),
+    log: (line) => appendFileSync(join(dir, 'progress.log'), `${stamp} ${line}\n`),
+    refuse: (row, reason) => {
+      mkdirSync(join(dir, 'admits'), { recursive: true });
+      appendFileSync(join(dir, 'admits', `${attempt}.jsonl`), `${JSON.stringify({ row, ok: false, reason, t: stamp })}\n`);
+    },
+    wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+}
+
+// scripts[i] runs as the i-th try. It may hang on ctx.stopped, which the runner's stop releases.
+function fakeAgent(scripts = []) {
+  const calls = [];
+  const start = (opts) => {
+    const i = calls.length;
+    calls.push(opts);
+    let stopReason = null;
+    let release;
+    const stopped = new Promise((r) => { release = r; });
+    const ctx = { opts, attempt: opts.env.TI_ATTEMPT, stopped, ...helpers(opts.env.TI_RUN, opts.env.TI_ATTEMPT) };
+    const done = (async () => {
+      const out = await (scripts[i] ?? (async () => {}))(ctx);
+      if (stopReason) return { code: null, signal: 'SIGTERM', timedOut: false, stopped: stopReason, survivors: out?.survivors ?? [] };
+      return { code: 0, signal: null, timedOut: false, stopped: null, survivors: [], ...out };
+    })();
+    return { pid: 99999, pgid: 99999, done, stop: (r) => { if (!stopReason) { stopReason = r; release(); } } };
+  };
+  return { start, calls };
+}
+
+const go = (dir, agent, extra = {}) => runChecklist({ dir, agent: 'claude', home: '/agent-home', startAgent: agent.start, pollMs: 10, base: { PATH: '/usr/bin' }, ...extra });
+const runnerText = (dir) => readFileSync(join(dir, 'runner.txt'), 'utf8');
+const events = (dir) => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const passAll = (ids) => async (c) => { for (const id of ids) { c.log(`START ${id}`); c.score(id, 'PASS'); c.log(`END ${id} PASS`); } };
+
+test('a run that scores every row finishes with code 0', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 2);
+  const run = readRun(dir);
+  assert.equal(run.state, 'finished');
+  assert.equal(run.sections.A.tries, 1);
+  assert.deepEqual(run.sections.A.complete, ['A1', 'A2']);
+  assert.match(runnerText(dir), /section A try 1 start: A1, A2\n/);
+  assert.match(runnerText(dir), /section A try 1 end, exit 0\n/);
+  assert.match(runnerText(dir), /run finished\n/);
+  const first = a.calls[0];
+  assert.equal(first.env.TI_RUN, dir);
+  assert.equal(first.env.TI_ATTEMPT, 'A-1');
+  assert.equal(first.env.CLAUDE_CONFIG_DIR, '/agent-home');
+  assert.ok(first.args.includes('--mcp-config'));
+  assert.equal(readFileSync(join(dir, 'attempts', 'A'), 'utf8').trim().split('\n').length, 1);
+  assert.ok(events(dir).some((e) => e.kind === 'verdict' && e.row === 'A1' && e.score === 'PASS'));
+  assert.ok(events(dir).some((e) => e.kind === 'log' && e.line.endsWith('START A1')));
+});
+
+test('the limit is the sum of the open rows\' limits', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  await go(dir, a);
+  assert.equal(a.calls[0].limitMs, 30 * 60000);
+  assert.equal(a.calls[1].limitMs, 45 * 60000);
+});
+
+test('the prompt is built from the run folder\'s pinned copy, with the start note on the first try', async () => {
+  const dir = makeRun();
+  writeFileSync(join(dir, 'section-prompt.md'), `PINNED ${readFileSync(join(dir, 'section-prompt.md'), 'utf8')}`);
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  await go(dir, a);
+  const input = JSON.parse(a.calls[0].input).message.content[0].text;
+  assert.match(input, /^PINNED Model claude-sonnet-5-5\./);
+  assert.match(input, /Rows: A1, A2\./);
+  assert.match(input, /Start note for A\./);
+  assert.doesNotMatch(input, /Claude \|/);
+});
+
+test('a try that ends mid-row gets the resume note, and the attempt count goes up by one', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    async (c) => { c.log('START A1'); },
+    passAll(['A1', 'A2']),
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls[1].env.TI_ATTEMPT, 'A-2');
+  const second = JSON.parse(a.calls[1].input).message.content[0].text;
+  assert.match(second, /Resume note: begin at A1\./);
+  assert.doesNotMatch(second, /Start note/);
+  assert.equal(readRun(dir).sections.A.tries, 2);
+  assert.equal(readFileSync(join(dir, 'attempts', 'A'), 'utf8').trim().split('\n').length, 2);
+});
+
+test('an END line without a score leaves the row to do', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.log('START A1'); c.log('END A1 PASS'); }, passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  await go(dir, a);
+  assert.match(JSON.parse(a.calls[1].input).message.content[0].text, /Rows: A1, A2\./);
+});
+
+test('a score then an END line, and an END line then a score, both complete the row', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    async (c) => {
+      c.log('START A1'); c.score('A1', 'PASS'); await c.wait(40); c.log('END A1 PASS');
+      c.log('START A2'); c.log('END A2 PASS'); await c.wait(40); c.score('A2', 'PASS');
+    },
+    passAll(['B1', 'B2']),
+  ]);
+  await go(dir, a);
+  assert.deepEqual(readRun(dir).sections.A.complete, ['A1', 'A2']);
+});
+
+test('a score with no END at the end of a try is kept, with a system event', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.log('START A1'); c.score('A1', 'PASS'); c.log('START A2'); c.score('A2', 'PASS'); c.log('END A2 PASS'); }, passAll(['B1', 'B2'])]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 2);
+  assert.ok(events(dir).some((e) => e.kind === 'system' && e.text === 'A1 scored without an END line'));
+  assert.deepEqual(readRun(dir).sections.A.complete, ['A2']);
+});
+
+test('a root FAIL while the agent keeps running stops it at once with code 3', async () => {
+  const dir = makeRun();
+  let stoppedAt = null;
+  const a = fakeAgent([async (c) => { c.log('START A1'); c.score('A1', 'FAIL: no install'); await c.stopped; stoppedAt = Date.now(); }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 3);
+  assert.ok(stoppedAt);
+  assert.match(r.reason, /root row A1/);
+  assert.match(runnerText(dir), /stopped: root row A1/);
+  const run = readRun(dir);
+  assert.equal(run.state, 'stopped');
+  assert.equal(run.resumable, false);
+});
+
+test('a root BUG stops it the same way, and no later section runs', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.score('A1', 'BUG: crash'); await c.stopped; }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 3);
+  assert.equal(a.calls.length, 1);
+});
+
+test('a run stops before any section when a root row already failed', async () => {
+  const dir = makeRun();
+  helpers(dir).score('A1', 'FAIL: x');
+  const a = fakeAgent();
+  const r = await go(dir, a);
+  assert.equal(r.code, 3);
+  assert.equal(a.calls.length, 0);
+});
+
+test('Stopped at stops with code 4, and its text stays out of the runner lines', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.stoppedAt('preflight: no v0.1.22'); await c.stopped; }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 4);
+  assert.match(runnerText(dir), /stopped: the tester wrote "Stopped at" in .*results\.md; read the reason there/);
+  assert.doesNotMatch(runnerText(dir), /no v0\.1\.22/);
+  assert.doesNotMatch(readFileSync(join(dir, 'events.jsonl'), 'utf8'), /no v0\.1\.22/);
+});
+
+test('a broken results line stops with code 1 and names the row', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.breakRow('A2'); await c.stopped; }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 1);
+  assert.match(runnerText(dir), /stopped: results file problems: A2: no line/);
+});
+
+test('a bad score is reported by row and kind, not by its text', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.score('A1', 's3cretValue99'); await c.stopped; }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 1);
+  assert.match(runnerText(dir), /A1: unknown score/);
+  assert.doesNotMatch(runnerText(dir) + readFileSync(join(dir, 'events.jsonl'), 'utf8'), /s3cretValue99/);
+});
+
+test('two unfinished tries stop with code 1', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async () => ({ code: 1 }), async () => ({ code: 1 })]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 1);
+  assert.equal(a.calls.length, 2);
+  assert.match(runnerText(dir), /stopped: section A unfinished after 2 tries/);
+  assert.equal(readRun(dir).resumable, false);
+});
+
+test('an admit refusal for the kit stops the agent and returns code 5', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.refuse('A1', 'the kit run is going: its log moved 2 minutes ago'); await c.stopped; }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 5);
+  const run = readRun(dir);
+  assert.equal(run.state, 'paused');
+  assert.equal(run.resumable, true);
+  assert.equal(run.sections.A.tries, 0);
+  assert.equal(run.sections.A.interrupted, 1);
+});
+
+test('an admit refusal for a root verdict returns code 3', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.refuse('A2', 'root row A1 scored FAIL or BUG'); await c.stopped; }]);
+  assert.equal((await go(dir, a)).code, 3);
+});
+
+test('the kit starting mid-row stops the agent within one poll and returns code 5', async () => {
+  const dir = makeRun({ environment: { lock: { folders: [tmp()], ports: [] } } });
+  let busy = null;
+  let stoppedAfter = null;
+  const a = fakeAgent([async (c) => { c.log('START A1'); await c.wait(30); busy = 'a kit runner is alive'; const t = Date.now(); await c.stopped; stoppedAfter = Date.now() - t; }]);
+  const r = await go(dir, a, { kitBusy: () => busy });
+  assert.equal(r.code, 5);
+  assert.ok(stoppedAfter < 200, `stopped after ${stoppedAfter} ms`);
+  assert.equal(readRun(dir).state, 'paused');
+});
+
+test('a busy kit before a try starts no agent', async () => {
+  const dir = makeRun({ environment: { lock: { folders: [tmp()], ports: [] } } });
+  const a = fakeAgent();
+  const r = await go(dir, a, { kitBusy: () => 'a kit runner is alive' });
+  assert.equal(r.code, 5);
+  assert.equal(a.calls.length, 0);
+});
+
+test('a survivor stops the run with code 6', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async () => ({ survivors: [{ pid: process.pid, start: startTime(process.pid) }] })]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 6);
+  assert.match(runnerText(dir), /stopped: a process outlived the agent/);
+  const run = readRun(dir);
+  assert.equal(run.resumable, true);
+  assert.equal(run.survivors.length, 1);
+  assert.equal(run.survivors[0].pid, process.pid);
+  assert.ok(run.survivors[0].bootId);
+  assert.ok(Number.isInteger(run.survivors[0].start));
+  assert.equal(run.state, 'stopped');
+  assert.equal(run.open, null);
+});
+
+test('a survivor PID that is gone, or now names another process, does not stop the run', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); return { survivors: [{ pid: 2 ** 22 + 1, start: 5 }, { pid: process.pid, start: 1 }] }; }, passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+});
+
+test('the try count survives a resume: a section tried once gets one more try', async () => {
+  const dir = makeRun();
+  writeRun(dir, { sections: { A: { tries: 1, interrupted: 0, sessions: [], exits: [0], complete: [] } } });
+  const a = fakeAgent([async () => ({ code: 1 })]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 1);
+  assert.equal(a.calls.length, 1);
+  assert.equal(a.calls[0].env.TI_ATTEMPT, 'A-2');
+  assert.match(JSON.parse(a.calls[0].input).message.content[0].text, /Resume note: begin at A1\./);
+});
+
+test('a kit conflict during the second try is an interrupted try: the run is resumable and the resume gets that second try', async () => {
+  const dir = makeRun({ environment: { lock: { folders: [tmp()], ports: [] } } });
+  writeRun(dir, { sections: { A: { tries: 1, interrupted: 0, sessions: [], exits: [0], complete: [] } } });
+  let busy = null;
+  const first = fakeAgent([async (c) => { busy = 'kit log moved'; await c.stopped; }]);
+  assert.equal((await go(dir, first, { kitBusy: () => busy })).code, 5);
+  assert.equal(readRun(dir).sections.A.tries, 1);
+  assert.equal(readRun(dir).resumable, true);
+  busy = null;
+  const again = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  const r = await go(dir, again, { kitBusy: () => busy });
+  assert.equal(r.code, 0);
+  assert.equal(again.calls[0].env.TI_ATTEMPT, 'A-3');
+  assert.match(JSON.parse(again.calls[0].input).message.content[0].text, /Resume note/);
+  assert.equal(readRun(dir).sections.A.tries, 2);
+});
+
+test('an operator stop during the first try does not use it up', async () => {
+  const dir = makeRun();
+  const ctl = new AbortController();
+  const a = fakeAgent([async (c) => { c.log('START A1'); setTimeout(() => ctl.abort(), 20); await c.stopped; }]);
+  const r = await go(dir, a, { signal: ctl.signal });
+  assert.equal(r.code, 2);
+  const run = readRun(dir);
+  assert.equal(run.state, 'stopped');
+  assert.equal(run.stoppedReason, 'stopped by the operator');
+  assert.equal(run.resumable, true);
+  assert.equal(run.sections.A.tries, 0);
+  assert.equal(run.sections.A.interrupted, 1);
+  assert.equal(run.open, null);
+});
+
+test('the agent\'s stream becomes cleaned events, and its session ID is kept', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    async (c) => {
+      c.opts.onJson({ type: 'system', subtype: 'init', session_id: '00000000-0000-4000-8000-000000000009' });
+      c.opts.onJson({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'the password is Hunter2!' }] } });
+      c.opts.onStderr('warning: token=abc', 18);
+      await passAll(['A1', 'A2'])(c);
+    },
+    passAll(['B1', 'B2']),
+  ]);
+  await go(dir, a);
+  const text = readFileSync(join(dir, 'events.jsonl'), 'utf8');
+  assert.doesNotMatch(text, /Hunter2|token=abc/);
+  assert.deepEqual(readRun(dir).sections.A.sessions, ['00000000-0000-4000-8000-000000000009']);
+  assert.ok(events(dir).some((e) => e.kind === 'say' && e.attempt === 'A-1' && e.section === 'A'));
+});
+
+test('a section with every row scored is skipped', async () => {
+  const dir = makeRun();
+  const h = helpers(dir);
+  h.score('A1', 'PASS');
+  h.score('A2', 'PASS');
+  const a = fakeAgent([passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.equal(a.calls.length, 1);
+  assert.equal(a.calls[0].env.TI_ATTEMPT, 'B-1');
+  assert.ok(!existsSync(join(dir, 'attempts', 'A')));
+});
+
+test('an agent that cannot start leaves the run failed and resumable, with no open attempt', async () => {
+  const dir = makeRun();
+  const start = () => {
+    const e = Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' });
+    return { pid: undefined, pgid: undefined, done: Promise.reject(e), stop() {} };
+  };
+  await assert.rejects(runChecklist({ dir, agent: 'claude', home: '/h', startAgent: start, pollMs: 10, base: {} }), /ENOENT/);
+  const run = readRun(dir);
+  assert.equal(run.state, 'failed');
+  assert.equal(run.failure, 'the agent could not start (ENOENT)');
+  assert.equal(run.resumable, true);
+  assert.equal(run.open, null);
+  assert.equal(run.sections.A.interrupted, 1);
+  assert.equal(run.sections.A.tries, 0);
+});
+
+test('a check error with a live survivor keeps the survivor and stops with code 6', async () => {
+  const dir = makeRun({ environment: { lock: { folders: [tmp()], ports: [] } } });
+  let calls = 0;
+  const kitBusy = () => { calls += 1; if (calls > 1) throw Object.assign(new Error('boom'), { code: 'EIO' }); return null; };
+  const a = fakeAgent([async (c) => { await c.stopped; return { survivors: [{ pid: process.pid, start: startTime(process.pid) }] }; }]);
+  const r = await go(dir, a, { kitBusy });
+  assert.equal(r.code, 6);
+  const run = readRun(dir);
+  assert.equal(run.state, 'stopped');
+  assert.equal(run.resumable, true);
+  assert.equal(run.survivors.length, 1);
+  assert.equal(run.survivors[0].pid, process.pid);
+  assert.equal(run.open, null);
+  assert.equal(run.sections.A.interrupted, 1);
+  assert.equal(run.sections.A.tries, 0);
+  assert.match(runnerText(dir), /the runner could not check the run \(EIO\)/);
+});
+
+test('an attempt left open by a crashed runner counts as interrupted, and the next try gets a fresh ID', async () => {
+  const dir = makeRun();
+  writeRun(dir, { state: 'running', open: { attempt: 'A-1', section: 'A', rows: ['A1', 'A2'] } });
+  helpers(dir, 'A-1').refuse('A1', 'the kit run is going: old refusal');
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls[0].env.TI_ATTEMPT, 'A-2');
+  const run = readRun(dir);
+  assert.equal(run.sections.A.tries, 1);
+  assert.equal(run.sections.A.interrupted, 1);
+  assert.match(runnerText(dir), /attempt A-1 was open when the runner stopped/);
+});
+
+test('each try reserves its attempt ID in run.json before the agent starts', async () => {
+  const dir = makeRun();
+  let seen = null;
+  const a = fakeAgent([async (c) => { await c.wait(30); seen = readRun(c.opts.env.TI_RUN); await passAll(['A1', 'A2'])(c); }, passAll(['B1', 'B2'])]);
+  await go(dir, a);
+  assert.equal(seen.open.attempt, 'A-1');
+  assert.equal(seen.sections.A.attempts, 1);
+  assert.equal(seen.open.process.pid, 99999);
+});
+
+test('an error in a check while a try runs stops the agent and leaves the run failed', async () => {
+  const dir = makeRun({ environment: { lock: { folders: [tmp()], ports: [] } } });
+  let calls = 0;
+  let stopped = false;
+  const kitBusy = () => { calls += 1; if (calls > 1) throw Object.assign(new Error('boom'), { code: 'EIO' }); return null; };
+  const a = fakeAgent([async (c) => { await c.stopped; stopped = true; }]);
+  await assert.rejects(go(dir, a, { kitBusy }), /boom/);
+  assert.equal(stopped, true);
+  const run = readRun(dir);
+  assert.equal(run.state, 'failed');
+  assert.equal(run.failure, 'the runner could not check the run (EIO)');
+  assert.equal(run.resumable, true);
+  assert.equal(run.open, null);
+  assert.equal(run.sections.A.tries, 0);
+});
