@@ -7,6 +7,7 @@
 //                  "stubborn" for a child that ignores SIGTERM
 //   hang:          true to keep running until killed (ignores SIGTERM when hang is "stubborn")
 //   exitCode:      the code to exit with (default 0)
+//   echoInput:     true to print each stdin line back as {"type":"echo","text":line}, exiting when stdin closes
 import { spawn } from 'node:child_process';
 
 const spec = JSON.parse(process.argv[2] ?? '{}');
@@ -14,7 +15,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const write = (s) => new Promise((r) => (process.stdout.write(s) ? r() : process.stdout.once('drain', r)));
 
 process.stdin.resume();
-process.stdin.on('data', () => {});
+if (spec.echoInput) {
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => {
+    buf += d;
+    for (let i; (i = buf.indexOf('\n')) >= 0;) { process.stdout.write(`${JSON.stringify({ type: 'echo', text: buf.slice(0, i) })}\n`); buf = buf.slice(i + 1); }
+  });
+  process.stdin.on('end', () => process.exit(spec.exitCode ?? 0));
+} else process.stdin.on('data', () => {});
 if (spec.hang === 'stubborn') process.on('SIGTERM', () => {});
 
 for (const t of spec.stderr ?? []) process.stderr.write(t);
@@ -35,5 +44,6 @@ if (spec.longLineBytes) {
   await write('\n');
   for (const l of spec.after ?? []) await write(l);
 }
+if (spec.echoInput) await new Promise(() => {});
 if (spec.hang) await new Promise(() => setInterval(() => {}, 1000));
 process.exit(spec.exitCode ?? 0);

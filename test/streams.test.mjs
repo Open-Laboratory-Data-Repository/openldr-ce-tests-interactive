@@ -151,3 +151,19 @@ test('the command lines carry the kit\'s flags', () => {
   assert.equal(a.at(-1), '-');
   assert.throws(() => codex.command({ model: 'm', cwd: '/', mcpServers: { 'bad name': { command: 'x' } } }), /server name/);
 });
+
+test('claude command adds --resume', () => {
+  const c = claude.command({ model: 'm', mcpConfig: '/m.json', cwd: '/run/checkout', resume: 'sess-1' });
+  const i = c.args.indexOf('--resume');
+  assert.ok(i > 0);
+  assert.equal(c.args[i + 1], 'sess-1');
+  assert.equal(claude.command({ model: 'm', mcpConfig: '/m.json', cwd: '/' }).args.includes('--resume'), false);
+});
+
+test('codex resume keeps every run flag before resume, then the session id and -', () => {
+  const opts = { model: 'gpt-6.2-sol', cwd: '/run/checkout', mcpServers: { s: { command: '/c/s' } } };
+  const fresh = codex.command(opts).args;
+  const resumed = codex.command({ ...opts, resume: 'thread-9' }).args;
+  assert.deepEqual(resumed.slice(0, fresh.length - 1), fresh.slice(0, -1));
+  assert.deepEqual(resumed.slice(fresh.length - 1), ['resume', 'thread-9', '-']);
+});

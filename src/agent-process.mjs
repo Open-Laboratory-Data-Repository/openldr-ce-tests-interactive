@@ -121,11 +121,21 @@ export function runWorkers(runDir, { procRoot = '/proc', open, self = process.pi
 }
 
 export function startAgent({
-  bin, args = [], env, cwd, input = '', limitMs, graceMs = 120000, rawStdout, rawStderr, procRoot = '/proc',
+  bin, args = [], env, cwd, input = '', keepInput = false, limitMs, graceMs = 120000, rawStdout, rawStderr, procRoot = '/proc',
   onJson = () => {}, onUnreadable = () => {}, onStderr = () => {},
 }) {
   const child = spawn(bin, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const pgid = child.pid;
+  // With keepInput the first input is written and stdin stays open for send() until endInput().
+  let inputOpen = false;
+  const endInput = () => { if (inputOpen) { inputOpen = false; child.stdin.end(); } };
+  // 'written' once the pipe took the whole line (the write callback), 'failed' when the input is closed
+  // or the write errors. A queued write under backpressure resolves only when it completes.
+  const send = (text) => new Promise((resolve) => {
+    if (!inputOpen || child.stdin.destroyed) { resolve('failed'); return; }
+    child.stdin.write(text, (err) => resolve(err ? 'failed' : 'written'));
+  });
+  child.stdin.on('close', () => { inputOpen = false; });
   let timedOut = false;
   let stopped = null;
   let finished = false;
@@ -240,7 +250,7 @@ export function startAgent({
     });
   });
   child.stdin.on('error', () => { /* the agent closed its input */ });
-  if (pgid) child.stdin.end(input);
+  if (pgid && keepInput) { inputOpen = true; child.stdin.write(input); } else if (pgid) child.stdin.end(input);
 
-  return { pid: child.pid, pgid, done, stop };
+  return { pid: child.pid, pgid, done, stop, send, endInput };
 }

@@ -23,12 +23,14 @@ function serverFlags(name, s) {
   return out;
 }
 
-export function command({ bin = 'codex', model, mcpServers = {}, cwd }) {
+// resume: a session ID to continue. The run flags stay before `resume`; the parser rejects them after it.
+export function command({ bin = 'codex', model, mcpServers = {}, cwd, resume }) {
   const args = [
     'exec', '--json', '-m', model, '-s', 'danger-full-access', '-c', 'approval_policy="never"',
     '-C', cwd, '--skip-git-repo-check',
     ...ISOLATION,
     ...Object.entries(mcpServers).flatMap(([name, s]) => serverFlags(name, s)),
+    ...(resume ? ['resume', resume] : []),
     '-',
   ];
   return { bin, args, cwd };

@@ -229,3 +229,42 @@ test('raw copies never keep a line the secret check flags, even a last line with
   assert.match(err, /^warn\n\[a line the secret check flagged, \d+ bytes, was not kept\]\n$/);
   assert.equal(statSync(rawStdout).mode & 0o777, 0o600);
 });
+
+const until = async (ok, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!ok()) { if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 10)); }
+};
+const echoes = (got) => got.json.filter((o) => o.type === 'echo').map((o) => o.text);
+
+test('keepInput leaves stdin open until endInput', async () => {
+  const { a, got } = run({ echoInput: true }, { keepInput: true });
+  await until(() => echoes(got).includes('hello'));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(alive(a.pid));
+  a.endInput();
+  const r = await a.done;
+  assert.equal(r.code, 0);
+});
+
+test('send resolves written once the agent has the line', async () => {
+  const { a, got } = run({ echoInput: true }, { keepInput: true });
+  assert.equal(await a.send('more\n'), 'written');
+  await until(() => echoes(got).includes('more'));
+  a.endInput();
+  await a.done;
+  assert.deepEqual(echoes(got), ['hello', 'more']);
+});
+
+test('send after endInput resolves failed', async () => {
+  const { a } = run({ echoInput: true }, { keepInput: true });
+  a.endInput();
+  assert.equal(await a.send('late\n'), 'failed');
+  await a.done;
+});
+
+test('without keepInput the input is closed and send resolves failed', async () => {
+  const { a, got } = run({ echoInput: true });
+  await a.done;
+  assert.deepEqual(echoes(got), ['hello']);
+  assert.equal(await a.send('late\n'), 'failed');
+});
