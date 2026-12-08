@@ -391,3 +391,12 @@ test('following next reaches a row past the first 8 MB', async () => {
   }
   assert.deepEqual(seen, ['start', 'the end']);
 });
+
+test('a skipped row with a START and no END is not reported as a problem', async () => {
+  const made = await fixtureRunFolder({ ...roots() });
+  writeFileSync(join(made.dir, 'progress.log'), '2026-12-08T10:00:01 START A1\n2026-12-08T10:00:02 END A1 PASS\n2026-12-08T10:00:03 START A2\n2026-12-08T10:00:09 START A3\n');
+  mkdirSync(join(made.dir, 'control'), { mode: 0o700 });
+  writeFileSync(join(made.dir, 'control', 'marks.jsonl'), `${JSON.stringify({ row: 'A2', attempt: 'A-1', kind: 'skip', requestId: 'r1', at: 't' })}\n`);
+  const v = load(made);
+  assert.equal(v.problems.some((p) => p.startsWith('A2: no END line')), false);
+});

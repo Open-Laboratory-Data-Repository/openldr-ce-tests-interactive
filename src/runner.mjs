@@ -306,7 +306,8 @@ export async function runChecklist({
       let fired = null;
       let sending = 0;
       let endAfterStart = false;
-      const handled = new Set();
+      // A note carried into this attempt is its own to deliver: it is not answered again as a stale request.
+      const handled = new Set(deliverNote ? [deliverNote.id] : []);
       const reserve = (c) => { fired = c; save({ control: c }); };
       const rowEnded = (row) => SCORED.includes(scoreKind(readScores(readOrEmpty(resultsPath)).get(row)?.score ?? ''))
         && Boolean(parseProgress(readOrEmpty(logPath)).rows.get(row)?.endedAt);

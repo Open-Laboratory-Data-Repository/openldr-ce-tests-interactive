@@ -125,6 +125,49 @@ If a process outlives the agent, the run stops with code 6 and keeps its locks. 
 run's state and its locks. The processes themselves, each with its PID and start time, are listed under
 `survivors` in the run's `run.json`. End them yourself, then use `ti resume`.
 
+### Controls on the page
+
+A `ti run` that is still going can be steered from its page. The Pause and Stop buttons sit beside the
+scores. The current row's "..." menu holds Show row, Send note to agent and Skip row. The buttons show
+only while the run is running or paused. Each one writes a request to `control/requests.jsonl` in the
+run folder. The runner acts on it and writes each step to `control/applied.jsonl`. "Requests to the
+agent" on the page lists them with their state: being applied, waiting for the row to end, applied,
+delivered, refused (with the reason), not delivered or uncertain.
+
+| Control | What happens | Mark in `control/marks.jsonl` |
+|---------|--------------|-------------------------------|
+| Pause after the row | The agent finishes the current row, then stops. The run is saved as paused. | none |
+| Resume | The run goes on, in the same agent session when its ID was captured. | none |
+| Send note to agent | Claude gets the note at once, in the current row. Codex gets it when the next row starts. | `helped` on the row that got it |
+| Skip row | The agent leaves the row unscored and goes on with the next row. | `skip` on that row |
+| Stop | The agent stops now. "Stopped at" is written in the results and `ti run` exits with 4. If a process outlives the agent, it exits with 6 and keeps the locks until the stop can finish (see Stopping a run). | none |
+
+A page Stop is final: the run cannot be resumed. Use Pause to stop and come back later. While a run
+is paused, only Resume and Stop act; a note or a skip is refused until you resume. A verdict the agent
+writes for a row after it was skipped is kept as history and not counted.
+
+### The three scores
+
+- Agent: what the agent scored. PASS is +1, FAIL is -1, BUG and BLOCKED are 0. A skipped row is left out.
+- Unattended: what the agent would have scored alone. A helped or skipped row counts as FAIL. A row that
+  needs one, directly or through other rows, counts as BLOCKED, unless the agent failed it. A helped or
+  skipped root row ends the count: later rows add nothing, and the page says where it stopped.
+- Reviewed: the agent score for now. Operator verdicts come in a later stage.
+
+The baseline line compares the unattended score with the checklist's baseline column. Both numbers
+count the same rows: those whose wording matches the baseline and that have a baseline verdict, among
+the rows the agent scored or you marked.
+
+### Replay and compare
+
+A finished, stopped or failed run keeps its events. Open a row on its page to see what the agent did
+for that row, oldest first, with Show more for long rows.
+
+"Compare runs" on the runs page puts two runs side by side, or a run and its baseline, and lists only
+the rows that differ. Between two runs, a row differs when its verdict or its Via differs, and a
+skipped row differs from any verdict. Against the baseline, only the matched rows are listed, by the
+verdict the unattended score gives them. The page warns when the two runs use different checklists.
+
 ## The page
 
 ```bash
@@ -187,7 +230,7 @@ working in that folder.
 
 ## Later stages
 
-Stage 2b adds buttons on the page to start, stop and resume runs. Stages 3 to 7 come later: operator
+Stages 3 to 7 come later: operator
 verdicts and remarks, partial runs, a quick single row, the same rows done two ways, and making
 checklists. See the design:
 [docs/superpowers/specs/2026-12-08-tests-interactive-design.md](docs/superpowers/specs/2026-12-08-tests-interactive-design.md).

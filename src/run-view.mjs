@@ -139,7 +139,9 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
   const unverified = new Set();
   if (present) {
     problems.push(...resultProblems(resultsMd, checklist.ids));
-    for (const rid of progress.noEnd) problems.push(`${rid}: no END line`);
+    // A skipped row has no END by design: the agent left it when the operator skipped it.
+    const skippedByMark = new Set(marks.filter((m) => m?.kind === 'skip').map((m) => m.row));
+    for (const rid of progress.noEnd) if (!skippedByMark.has(rid)) problems.push(`${rid}: no END line`);
     for (const rid of theirs.ids) if (!checklist.rows.has(rid)) problems.push(`${rid}: in the run's checklist but not in this one`);
     if (theirs.ids.length === 0) problems.push("checklist.md: the run's own checklist is missing");
     for (const rid of checklist.ids) {

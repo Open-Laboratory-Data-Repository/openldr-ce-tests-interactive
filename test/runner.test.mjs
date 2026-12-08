@@ -1018,3 +1018,27 @@ test('the open record keeps where this attempt starts in progress.log', async ()
   await go(dir, a);
   assert.equal(seen.open.progressFrom, size);
 });
+
+test('a carried Codex note is not refused by the next attempt before its row starts', async () => {
+  const dir = makeRun({ agent: 'codex' });
+  let nid;
+  const a = fakeAgent([
+    async (c) => {
+      c.session(SESS); c.log('START A1'); nid = c.request('note', 'A1', 'NOTE-OK');
+      await c.until(() => outcome(dir, nid) === 'waiting');
+      c.score('A1', 'PASS'); c.log('END A1 PASS');
+      c.admit('A2');
+      await c.stopped;
+    },
+    async (c) => {
+      // The runner polls several times before this attempt starts its first row.
+      await new Promise((r) => setTimeout(r, 80));
+      c.admit('A2'); await c.until(() => outcome(dir, nid) === 'delivered'); c.score('A2', 'PASS'); c.log('END A2 PASS');
+    },
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await runChecklist({ dir, agent: 'codex', home: '/agent-home', startAgent: a.start, pollMs: 10, base: { PATH: '/usr/bin' } });
+  assert.equal(r.code, 0);
+  const history = readFileSync(join(dir, 'control', 'applied.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.id === nid).map((e) => e.outcome);
+  assert.deepEqual(history, ['waiting', 'taking', 'delivered']);
+});
