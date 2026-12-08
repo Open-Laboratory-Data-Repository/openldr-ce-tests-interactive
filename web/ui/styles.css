@@ -408,6 +408,12 @@ main.shell {
 .note-table td:last-child {
   width: 3rem;
 }
+/* For later: the last column holds "Open A1" or "Not in this checklist", kept whole. */
+.later-table td:last-child {
+  width: 8rem;
+  text-align: right;
+  white-space: normal;
+}
 .run-table td {
   white-space: normal;
 }

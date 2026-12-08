@@ -333,6 +333,13 @@ try {
     await p.getByText("Not in this checklist").waitFor();
     assert.equal(await p.getByRole("button", { name: "Open Z9" }).count(), 0);
     await p.getByRole("button", { name: "Open A1" }).waitFor();
+    // The open button sits whole inside its table, at every width.
+    const fits = await p.evaluate(() => {
+      const b = [...document.querySelectorAll("button")].find((x) => x.textContent === "Open A1");
+      const t = b.closest("table").getBoundingClientRect(), r = b.getBoundingClientRect();
+      return r.left >= t.left && r.right <= t.right + 1 && b.scrollWidth <= b.clientWidth + 1;
+    });
+    assert.equal(fits, true, "the Open A1 button is not cut off");
     await p.getByRole("button", { name: "Switch to light mode" }).click();
     await p.getByRole("button", { name: "Switch to dark mode" }).waitFor();
     const runLayout = await headerLayout();

@@ -7,9 +7,10 @@ The page watches two kinds of run: the OpenLDR CE computer-use run that the open
 every row by state, the latest verdicts, the evidence for each row and, for a `ti run`, the agent's
 own activity.
 
-This is stage 2b of 7. You start runs from the command line. While a `ti run` is going, its page can
-pause, resume, skip a row, send the agent a note, or stop it (see "Controls on the page"). The kit run
-stays read only.
+This is stage 3 of 7. You start runs from the command line. While a `ti run` is going, its page can
+pause, resume, skip a row, send the agent a note, or stop it (see "Controls on the page"). On any run,
+the kit run too, you can give a row your own verdict with a remark and pictures (see "Your verdicts").
+The kit folder stays read only.
 
 ## Needs
 
@@ -76,7 +77,7 @@ It holds everything the run reads and writes:
 | `raw/` | Only with `--keep-raw`: the agent's output, line by line. A line the secret check flags, or one too long to check, is replaced with a marker. The check looks for token-shaped values, so it can miss one it does not recognise. Claude's IDs look like tokens to the check, so most Claude lines become markers. Private to you. Never served. |
 
 The full checklist, with the earlier verdicts, goes to `~/tests-interactive/operator/<run>`, which the
-agent is never pointed at.
+agent is never pointed at. Your own verdicts on the run are kept there too (see "Your verdicts").
 
 ### Agent homes and the probe
 
@@ -153,11 +154,46 @@ writes for a row after it was skipped is kept as history and not counted.
 - Unattended: what the agent would have scored alone. A helped or skipped row counts as FAIL. A row that
   needs one, directly or through other rows, counts as BLOCKED, unless the agent failed it. A helped or
   skipped root row ends the count: later rows add nothing, and the page says where it stopped.
-- Reviewed: the agent score for now. Operator verdicts come in a later stage.
+- Reviewed: the agent score with your verdicts in place of the agent's (see "Your verdicts").
 
 The baseline line compares the unattended score with the checklist's baseline column. Both numbers
 count the same rows: those whose wording matches the baseline and that have a baseline verdict, among
 the rows the agent scored or you marked.
+
+### Your verdicts
+
+Open a row's menu (the three dots) and choose "Your verdict". Pick PASS, FAIL or BUG and write a remark;
+the remark is required. You can add up to 3 pictures, PNG, JPEG or WebP, up to 10 MB each. The server
+checks each picture's first bytes, not only its name. A picture opens only when you tap it.
+
+"Change verdict" starts from your current remark and pictures and saves a new verdict; the newest
+counts. A picture leaves it only when you remove it. "Withdraw verdict" takes yours back, with a remark.
+The row then scores as if you had never judged it: by the agent's verdict, which another of your
+verdicts can still block, and a skipped row stays outside the count. Every earlier verdict stays in the
+row's history.
+
+Your verdict never changes `results.md`, the agent score, the unattended score or what a running run
+does, and it never marks a row as helped. It changes only the Reviewed score:
+
+- It counts on any row, also one the agent never scored or that you skipped.
+- Where you turn a row into FAIL that the agent had not failed, the rows that need it, directly or
+  through other rows, are affected unless you gave them a verdict too. An agent PASS, BUG or GIVEN on
+  such a row counts as BLOCKED, and the page marks it "Blocked by your verdict". An agent FAIL stays
+  FAIL. A skipped or unscored row stays outside the count.
+
+The "For later" list on the run page holds every remark, newest first. A remark whose row is still in
+the checklist has a button to open that row; one whose row is gone says "Not in this checklist".
+A later stage turns these into draft checklist rows.
+
+Where they are kept: in their own folders, apart from the files the runner gives the agent. The agent
+runs as the same user as you, so this keeps them out of its way, not out of its reach.
+
+- A `ti run`: `review.jsonl` and the pictures in `review/`, in `~/tests-interactive/operator/<run>`.
+- The kit run: in the state folder, `reviews/kit-<id>/`, one folder per kit run, named from its model and
+  start time. A new kit run starts with no verdicts, and a form opened on the old run cannot save onto
+  the new one: the page asks you to open the row again.
+
+Each verdict records who set it: "local" on this computer, or your Tailscale name.
 
 ### Replay and compare
 
@@ -200,6 +236,8 @@ results of calls it could not show whole, stay hidden.
 - From your phone: the computer's Tailscale address, `http://<tailscale ip -4>:7090/`. Only devices
   of the same Tailscale person get an answer. Everyone else gets 403.
 - A request that names another host is refused, so another web site cannot reach the page.
+- A control, a release or a verdict is taken only from the page's own address, so another web site
+  open in the same browser cannot send one.
 
 ## Evidence
 
@@ -231,7 +269,6 @@ working in that folder.
 
 ## Later stages
 
-Stages 3 to 7 come later: operator
-verdicts and remarks, partial runs, a quick single row, the same rows done two ways, and making
+Stages 4 to 7 come later: partial runs, a quick single row, the same rows done two ways, and making
 checklists. See the design:
 [docs/superpowers/specs/2026-12-08-tests-interactive-design.md](docs/superpowers/specs/2026-12-08-tests-interactive-design.md).

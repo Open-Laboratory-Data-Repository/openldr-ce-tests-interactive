@@ -237,7 +237,7 @@ export function YourVerdict({ row, inspect }) {
 export function ForLater({ entries, open }) {
   if (!entries.length) return <small>Your remarks appear here.</small>;
   return (
-    <Table className="note-table">
+    <Table className="note-table later-table">
       <TableBody>
         {entries.map((e) => (
           <TableRow key={e.id}>
