@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { cpSync, writeFileSync, readFileSync } from 'node:fs';
+import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { resolveEvidence } from '../src/evidence.mjs';
@@ -212,4 +212,14 @@ test('the run identity uses the full Model line, not the cut display value', asy
   const b = (await request(srv, 'GET', `/api/runs/kit/evidence/${ref}`)).json().run;
   srv.server.close();
   assert.notEqual(a, b);
+});
+
+test('a state folder inside the kit folder is refused before anything is made', () => {
+  const d = tmp();
+  cpSync(fixture, d, { recursive: true });
+  const before = readdirSync(d).sort();
+  assert.throws(() => createServer({ kitDir: d, folder, stateDir: join(d, 'state'), identify, allowedOrigins: [] }), /--state/);
+  assert.throws(() => createServer({ kitDir: d, folder, stateDir: d, identify, allowedOrigins: [] }), /--state/);
+  assert.equal(existsSync(join(d, 'state')), false);
+  assert.deepEqual(readdirSync(d).sort(), before);
 });

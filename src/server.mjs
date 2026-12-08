@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { loadChecklistFolder } from './checklist.mjs';
 import { loadKitRun, kitAlive, evidenceName, kitRunIdentity } from './kit-run.mjs';
 import { resolveEvidence, evidenceDecision, rowOf } from './evidence.mjs';
-import { createReleases } from './releases.mjs';
+import { createReleases, stateOverlapsKit } from './releases.mjs';
 import { cleanText } from './clean.mjs';
 import { originAllowed, tailnetIdentity, serveTailnet } from './access.mjs';
 
@@ -46,6 +46,8 @@ function readBody(req) {
 }
 
 export function createServer({ kitDir, folder, stateDir, evidenceMode, identify, allowedOrigins, pollMs = 2000, alive }) {
+  // Checked before the state folder is made or its mode changed: the kit folder is never written.
+  if (stateOverlapsKit(stateDir, kitDir)) throw new Error('--state must be outside --kit, which is read only');
   const releases = createReleases(stateDir);
   const mode = evidenceMode ?? folder.settings.evidence;
   const origins = () => (typeof allowedOrigins === 'function' ? allowedOrigins() : allowedOrigins);

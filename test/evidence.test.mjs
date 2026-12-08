@@ -4,7 +4,7 @@ import { writeFileSync, mkdirSync, symlinkSync, statSync, appendFileSync } from 
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { resolveEvidence, evidenceDecision, rowOf } from '../src/evidence.mjs';
-import { createReleases } from '../src/releases.mjs';
+import { createReleases, stateOverlapsKit } from '../src/releases.mjs';
 import { tmp } from './helpers.mjs';
 
 const base = tmp();
@@ -102,4 +102,20 @@ test('only complete release records are listed', () => {
   rel.add({ runId: 'kit', name: 'C3-x.png', version: 'v1', who: 'local' });
   appendFileSync(join(dir, 'releases.jsonl'), 'null\n7\n{"runId":"kit","name":5,"version":"v1","who":"x","t":"y"}\n{"runId":"kit"}\n');
   assert.deepEqual(createReleases(dir).list('kit').map((r) => r.name), ['C3-x.png']);
+});
+
+test('a state folder equal to or inside the kit folder is caught, through links too', () => {
+  const d = tmp();
+  const kit = join(d, 'kit');
+  mkdirSync(join(kit, 'evidence'), { recursive: true });
+  symlinkSync(kit, join(d, 'kit-link'));
+  assert.equal(stateOverlapsKit(kit, kit), true);
+  assert.equal(stateOverlapsKit(join(kit, 'state'), kit), true);
+  assert.equal(stateOverlapsKit(join(kit, 'evidence', 'a', 'b'), kit), true);
+  assert.equal(stateOverlapsKit(join(d, 'kit-link'), kit), true);
+  assert.equal(stateOverlapsKit(join(d, 'kit-link', 'state'), kit), true);
+  assert.equal(stateOverlapsKit(join(kit, '..', 'kit', 'state'), kit), true);
+  assert.equal(stateOverlapsKit(join(d, 'state'), kit), false);
+  assert.equal(stateOverlapsKit(join(d, 'kit2'), kit), false);
+  assert.equal(stateOverlapsKit(d, kit), false);
 });
