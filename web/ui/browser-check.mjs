@@ -78,6 +78,20 @@ const v = {
     },
   ],
 };
+// A finished partial run: A2 chosen, A1 its setup row, B1 not in this run.
+const partialRow = (id, section, scope, state) => ({ ...row, id, section, scope, state, score: state === "pass" ? "PASS" : "", evidence: [] });
+const partial = {
+  ...v,
+  id: "partial",
+  state: "finished",
+  current: null,
+  controls: false,
+  feed: [],
+  scope: { chosen: 1, setup: 1, install: "reuse" },
+  sections: [{ letter: "A", title: "Install", ids: ["A1", "A2"] }, { letter: "B", title: "Next", ids: ["B1"] }],
+  rows: [partialRow("A1", "A", "setup", "pass"), partialRow("A2", "A", "chosen", "pass"), partialRow("B1", "B", "out", "out")],
+  scores: { ...v.scores, counts: { pass: 1, fail: 0, bug: 0, blocked: 0, given: 0 }, total: 1, scored: 1, agent: 1, unattended: 1, reviewed: 1, reviewedRows: 0, blockedReviewed: [] },
+};
 try {
   const firstRow = { ...v.rows[0] };
   for (const width of [390, 1440]) {
@@ -160,7 +174,7 @@ try {
       if (path.endsWith("/stream"))
         return route.fulfill({
           contentType: "text/event-stream",
-          body: "retry: 150\nevent: run\ndata: " + JSON.stringify(v) + "\n\n",
+          body: "retry: 150\nevent: run\ndata: " + JSON.stringify(path.includes("/partial/") ? partial : v) + "\n\n",
         });
       if (path === "/api/runs/example/rows/A1/events") {
         const from = new URL(req.url()).searchParams.get("from");
@@ -171,6 +185,8 @@ try {
         });
       }
       if (path === "/api/runs/example") return route.fulfill({ json: v });
+      if (path === "/api/runs/partial") return route.fulfill({ json: partial });
+      if (path.startsWith("/api/runs/partial/")) return route.fulfill({ json: { events: [], next: null } });
       if (path === "/api/runs")
         return route.fulfill({ json: [
           { id: "example", title: "Smoke", agent: "claude", state: "finished", startedAt: current.startedAt },
@@ -455,6 +471,21 @@ try {
     const panel = await p.locator(".run-setup").boundingBox();
     assert(Math.abs(panel.x * 2 + panel.width - width) < 2);
     assert.equal(await p.locator("main").getByRole("link", { name: "Runs" }).count(), 0);
+    // A partial run: its scope under the title, the chosen rows by section, then Setup, then the fold.
+    await p.goto(base + "/?run=partial");
+    await p.getByText("Partial run · 1 row · 1 setup row · reuse").waitFor();
+    await p.getByText("1 of 1 row scored").waitFor();
+    const triggers = await p.locator(".section-body > [data-slot=accordion-item] > h3 button, .section-body > div > h3 button").allTextContents();
+    assert.deepEqual(triggers.map((t) => t.replace(/\s+/g, " ").trim()), ["A. Install1 / 1 scored", "Setup1 / 1 scored", "Not in this run (1)1 row"]);
+    for (const name of [/^Setup/, /^Not in this run/]) {
+      const b = p.getByRole("button", { name });
+      if ((await b.getAttribute("aria-expanded")) !== "true") await b.click();
+    }
+    assert.equal(await p.locator("#item-A1.setup").count(), 1);
+    assert.equal(await p.locator("#item-B1.out").count(), 1);
+    assert.equal(await p.locator("#item-A2.setup, #item-A2.out").count(), 0);
+    assert(Number(await p.locator("#item-A1 .row-title").evaluate((e) => getComputedStyle(e).opacity)) < 1);
+    if (process.env.TI_SHOTS) await p.screenshot({ path: process.env.TI_SHOTS + "/partial-" + width + ".png", fullPage: true });
     assert.deepEqual(errors, []);
     assert(
       await p.evaluate(

@@ -59,3 +59,25 @@ test('rows only one run has are listed as differences', () => {
   const b = run('r2', [row('A1', 'PASS'), row('B1', 'FAIL')]);
   assert.deepEqual(compareRuns(a, b).rows, [{ id: 'B1', step: 'Step B1', a: plain('', ''), b: plain('FAIL', '') }]);
 });
+
+test('a partial run compares with another run only on its chosen rows', () => {
+  const a = run('part', [row('A1', 'PASS', 'CLI', '', { scope: 'setup' }), row('A2', 'PASS', 'CLI', '', { scope: 'chosen' }), row('A3', '', '', '', { scope: 'out' })]);
+  const b = run('whole', [row('A1', 'FAIL', 'UI'), row('A2', 'FAIL', 'CLI'), row('A3', 'PASS', 'CLI')]);
+  for (const c of [compareRuns(a, b), compareRuns(b, a)]) {
+    assert.deepEqual(c.rows.map((r) => r.id), ['A2']);
+    assert.equal(c.covers, 1);
+    assert.equal(c.total, 1);
+  }
+});
+
+test('a row a partial run does not have never takes part, but two whole runs still list one-sided rows', () => {
+  const a = run('part', [row('A1', 'PASS', 'CLI', '', { scope: 'chosen' })], { scope: { chosen: 1, setup: 0, install: 'clean' } });
+  const b = run('whole', [row('A1', 'PASS', 'CLI'), row('B1', 'FAIL', 'UI')]);
+  for (const c of [compareRuns(a, b), compareRuns(b, a)]) {
+    assert.deepEqual(c.rows, []);
+    assert.equal(c.covers, 1);
+    assert.equal(c.total, 1);
+  }
+  const w = run('w2', [row('A1', 'PASS', 'CLI')]);
+  assert.deepEqual(compareRuns(w, b).rows.map((r) => r.id), ['B1']);
+});

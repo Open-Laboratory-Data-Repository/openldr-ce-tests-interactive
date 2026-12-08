@@ -683,3 +683,7 @@ body[data-ui-scroll-lock] {
 .picture-add input {
   max-width: 100%;
 }
+
+/* A partial run: setup rows and rows not in this run are dimmed; they are outside the score. */
+.scope-line { margin-top: 0.125rem; }
+.setup .row-title, .out .row-title { opacity: 0.6; }

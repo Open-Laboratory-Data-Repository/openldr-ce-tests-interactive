@@ -35,10 +35,15 @@ function rowSide(v, r, withCounts) {
 // Rows in a's order, then rows only b has. A skipped row is its own kind: it differs from any verdict, and
 // sits outside the scored coverage. Otherwise a row differs when its verdict kind differs (PASS and
 // "pass, ok" are the same verdict) or its Via differs. covers counts rows scored on both sides.
+// A partial run takes part only with its chosen rows: its setup and out-of-scope rows, and rows it does not
+// have, add neither coverage nor a difference. total counts only rows both sides take part in. A whole run
+// takes part with every row, and with rows it lacks, so two whole runs still list one-sided rows.
+const takesPart = (v, r) => (r ? !r.scope || r.scope === 'chosen' : !v.scope);
 export function compareRuns(a, b) {
   const byA = new Map(a.rows.map((r) => [r.id, r]));
   const byB = new Map(b.rows.map((r) => [r.id, r]));
-  const ids = [...a.rows.map((r) => r.id), ...b.rows.map((r) => r.id).filter((id) => !byA.has(id))];
+  const ids = [...a.rows.map((r) => r.id), ...b.rows.map((r) => r.id).filter((id) => !byA.has(id))]
+    .filter((id) => takesPart(a, byA.get(id)) && takesPart(b, byB.get(id)));
   const kind = (v, r) => (r && v.scores?.skipped?.includes(r.id) ? 'skipped' : kindOf(r?.score));
   const rows = [];
   let covers = 0;

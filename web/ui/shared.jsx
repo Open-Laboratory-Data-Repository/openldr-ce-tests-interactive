@@ -120,6 +120,7 @@ const labels = {
   idle: "Quiet",
   missing: "No run yet",
   ended: "Awaiting score",
+  out: "Not in this run",
 };
 export function State({ value, children }) {
   return (

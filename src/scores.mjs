@@ -19,8 +19,13 @@ const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
 const POINTS = { pass: 1, fail: -1 };
 
 // baseline(id): the baseline verdict text for a row whose wording matches, '' otherwise.
-export function computeScores({ ids, rows, scores, marks = [], baseline = () => '', reviews = new Map() }) {
+// counted: for a partial run, the chosen rows. Counts, totals, the three scores and the comparison cover only
+// them. The chains here still walk every row, so an operator mark or verdict on a setup row still blocks the
+// chosen rows below it. A setup row the agent scores FAIL or BUG blocks them as in a whole run: the tester
+// writes BLOCKED by that row, as the checklist says; these scores keep the verdicts as written. null: all.
+export function computeScores({ ids, rows, scores, marks = [], baseline = () => '', reviews = new Map(), counted = null }) {
   const known = new Set(ids);
+  const isCounted = (id) => !counted || counted.has(id);
   const skip = new Set();
   const help = new Set();
   for (const m of marks) {
@@ -39,7 +44,7 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
   let cutoff = null;
   for (const id of ids) {
     const k = kindOf(id);
-    if (!skip.has(id) && SCORED.includes(k)) { counts[k] += 1; scored += 1; }
+    if (isCounted(id) && !skip.has(id) && SCORED.includes(k)) { counts[k] += 1; scored += 1; }
 
     const needsMarked = (rows.get(id)?.needs ?? []).some((n) => tainted.has(n));
     if (marked(id) || needsMarked) tainted.add(id);
@@ -56,7 +61,7 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
   const points = (k) => POINTS[k] ?? 0;
   const agent = counts.pass - counts.fail;
   let unattended = 0;
-  for (const k of unattendedKind.values()) unattended += points(k);
+  for (const [id, k] of unattendedKind) if (isCounted(id)) unattended += points(k);
 
   const reviewedOf = {};
   const blockedReviewed = [];
@@ -76,12 +81,14 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
     else reviewedOf[id] = k;
   }
   let reviewed = 0;
-  for (const k of Object.values(reviewedOf)) reviewed += points(k);
+  const reviewedCounted = Object.keys(reviewedOf).filter(isCounted);
+  for (const id of reviewedCounted) reviewed += points(reviewedOf[id]);
 
   const compared = [];
   let comparedUnattended = 0;
   let comparedBaseline = 0;
   for (const id of ids) {
+    if (!isCounted(id)) continue;
     const b = scoreKind(baseline(id) ?? '');
     if (!SCORED.includes(b)) continue;
     if (!marked(id) && !SCORED.includes(kindOf(id))) continue;
@@ -94,7 +101,7 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
     agent,
     unattended,
     reviewed,
-    reviewedScored: Object.keys(reviewedOf).length,
+    reviewedScored: reviewedCounted.length,
     reviewedOf,
     blockedReviewed,
     counts,
@@ -107,6 +114,6 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
     comparedUnattended,
     comparedBaseline,
     scored,
-    total: ids.length,
+    total: counted ? ids.filter(isCounted).length : ids.length,
   };
 }

@@ -488,3 +488,45 @@ test('a review of a row no longer in the checklist is not counted but its remark
   assert.equal(v.forLater[0].remark, 'row since removed');
   assert.equal(v.forLater[0].known, false);
 });
+
+test('a partial run marks each row chosen, setup or out, and scores the chosen rows only', async () => {
+  const made = await fixtureRunFolder({ ...roots(), record: { scope: { chosen: ['A2'], setup: ['A1'], install: 'reuse' } } });
+  passBoth(made);
+  const v = load(made);
+  assert.deepEqual(v.rows.map((r) => r.scope), ['setup', 'chosen']);
+  assert.deepEqual(v.scope, { chosen: 1, setup: 1, install: 'reuse' });
+  assert.equal(v.scores.total, 1);
+  assert.equal(v.scores.scored, 1);
+  assert.equal(v.scores.agent, 1);
+  assert.equal(v.scores.baseline.total, 2);
+  assert.deepEqual(v.rows.map((r) => r.compared), [false, v.rows[1].baseline !== '']);
+  const s = runSummary({ dir: made.dir, alive: () => false });
+  assert.equal(s.total, 1);
+  assert.equal(s.scored, 1);
+});
+
+test('an out-of-scope row is not to do, and a whole run has no scope', async () => {
+  const made = await fixtureRunFolder({ ...roots(), record: { scope: { chosen: ['A1'], setup: [], install: 'clean' } } });
+  const v = load(made);
+  assert.deepEqual(v.rows.map((r) => [r.scope, r.state]), [['chosen', 'todo'], ['out', 'out']]);
+  const whole = load(await fixtureRunFolder(roots()));
+  assert.equal(whole.scope, null);
+  assert.deepEqual(whole.rows.map((r) => r.scope), [null, null]);
+});
+
+test('a partial run counts CLI-only and reviewed rows over its chosen rows, and the baseline over the whole checklist', async () => {
+  const { appendReview } = await import('../src/reviews.mjs');
+  const { compareWithBaseline } = await import('../src/compare.mjs');
+  const made = await fixtureRunFolder({ ...roots(), record: { scope: { chosen: ['A2'], setup: ['A1'], install: 'clean' } } });
+  passBoth(made);
+  appendReview(made.operatorDir, { row: 'A1', verdict: 'FAIL', remark: 'setup', pictures: [] }, { who: 'local' });
+  appendReview(made.operatorDir, { row: 'A2', verdict: 'BUG', remark: 'chosen', pictures: [] }, { who: 'local' });
+  const v = load(made);
+  assert.equal(v.scores.scored, 1);
+  assert.equal(v.scores.total, 1);
+  assert.equal(v.scores.cliOnly, 1);
+  assert.equal(v.scores.reviewedRows, 1);
+  assert.equal(v.scores.baseline.total, 2);
+  assert.equal(compareWithBaseline(v).pair.total, 2);
+  assert.equal(v.rows.find((r) => r.id === 'A1').review.verdict, 'FAIL');
+});

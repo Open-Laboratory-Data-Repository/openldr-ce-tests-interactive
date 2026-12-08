@@ -1115,3 +1115,13 @@ test('a reuse run gives its first section the reuse note in place of the start n
   assert.match(text, /Reuse note\./);
   assert.doesNotMatch(text, /Start note for A\./);
 });
+
+test('a root setup row that fails stops a partial run, as in a whole run', async () => {
+  const dir = makeRun();
+  writeRun(dir, { scope: SCOPE });
+  const a = fakeAgent([async (c) => { c.log('START A1'); c.score('A1', 'FAIL: could not'); c.log('END A1 FAIL'); }]);
+  const r = await go(dir, a);
+  assert.notEqual(r.code, 0);
+  assert.equal(a.calls.length, 1);
+  assert.doesNotMatch(runnerText(dir), /section B/);
+});

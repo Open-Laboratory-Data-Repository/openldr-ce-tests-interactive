@@ -200,3 +200,22 @@ test('the review status a row trigger speaks', () => {
   assert.equal(reviewSpoken({ verdict: 'FAIL' }, true), 'reviewed, now FAIL');
   assert.equal(reviewSpoken(null, false), '');
 });
+
+import { scopeLine, rowGroups } from '../web/view.mjs';
+
+test('scopeLine names a partial run and is empty for a whole run', () => {
+  assert.equal(scopeLine({ scope: { chosen: 5, setup: 8, install: 'reuse' } }), 'Partial run · 5 rows · 8 setup rows · reuse');
+  assert.equal(scopeLine({ scope: { chosen: 1, setup: 1, install: 'clean' } }), 'Partial run · 1 row · 1 setup row · clean');
+  assert.equal(scopeLine({ scope: null }), '');
+});
+
+test('rowGroups keeps sections for a whole run and adds Setup and Not in this run for a partial one', () => {
+  const sections = [{ letter: 'A', title: 'Root', ids: ['A1', 'A2'] }, { letter: 'B', title: 'Next', ids: ['B1', 'B2'] }];
+  const rows = (scopes) => Object.entries(scopes).map(([id, scope]) => ({ id, scope }));
+  assert.deepEqual(rowGroups({ scope: null, sections, rows: rows({ A1: null, A2: null, B1: null, B2: null }) }), sections.map((s) => ({ ...s, kind: 'section' })));
+  assert.deepEqual(rowGroups({ scope: { chosen: 1, setup: 2, install: 'clean' }, sections, rows: rows({ A1: 'setup', A2: 'out', B1: 'setup', B2: 'chosen' }) }), [
+    { letter: 'B', title: 'Next', ids: ['B2'], kind: 'section' },
+    { letter: 'setup', title: 'Setup', ids: ['A1', 'B1'], kind: 'setup' },
+    { letter: 'out', title: 'Not in this run (1)', ids: ['A2'], kind: 'out' },
+  ]);
+});

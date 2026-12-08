@@ -169,3 +169,44 @@ test('a review of a row outside the checklist is ignored', () => {
   const s = run({ reviews: review({ Z9: 'fail' }) });
   assert.equal(s.reviewed, s.agent);
 });
+
+// A partial run: C1 chosen; A1, A2 (roots), B1, B2 its setup; C2 out of scope.
+const pIds = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+const pRows = new Map([
+  ['A1', { needs: [], root: true }], ['A2', { needs: ['A1'], root: true }],
+  ['B1', { needs: ['A2'], root: false }], ['B2', { needs: ['B1'], root: false }],
+  ['C1', { needs: ['B2'], root: false }], ['C2', { needs: ['A2'], root: false }],
+]);
+const pScores = verdicts({ A1: 'PASS', A2: 'PASS', B1: 'PASS', B2: 'PASS', C1: 'PASS' });
+const partial = (o) => computeScores({ ids: pIds, rows: pRows, scores: pScores, baseline: none, counted: new Set(['C1']), ...o });
+
+test('a partial run counts only its chosen rows', () => {
+  const s = partial();
+  assert.equal(s.total, 1);
+  assert.equal(s.scored, 1);
+  assert.equal(s.agent, 1);
+  assert.equal(s.unattended, 1);
+  assert.equal(s.reviewed, 1);
+  assert.equal(s.reviewedScored, 1);
+  assert.deepEqual(s.counts, { pass: 1, fail: 0, bug: 0, blocked: 0, given: 0 });
+});
+
+test('a helped setup row still blocks the chosen row that needs it', () => {
+  const s = partial({ marks: [mark('B2', 'helped')] });
+  assert.equal(s.unattendedOf.C1, 'blocked');
+  assert.equal(s.unattended, 0);
+  assert.equal(s.agent, 1);
+});
+
+test('a GIVEN setup row counts nowhere', () => {
+  const s = partial({ scores: verdicts({ A1: 'GIVEN', A2: 'GIVEN', B1: 'GIVEN', B2: 'GIVEN', C1: 'FAIL' }) });
+  assert.deepEqual(s.counts, { pass: 0, fail: 1, bug: 0, blocked: 0, given: 0 });
+  assert.equal(s.agent, -1);
+  assert.equal(s.scored, 1);
+});
+
+test('a partial run compares with the baseline on its chosen rows only', () => {
+  const s = partial({ baseline: () => 'PASS' });
+  assert.deepEqual(s.compared, ['C1']);
+  assert.equal(s.comparedBaseline, 1);
+});

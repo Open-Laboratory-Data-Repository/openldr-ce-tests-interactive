@@ -8,6 +8,7 @@ import { readScores, problems as resultProblems, whereRunIs, scoreKind } from '.
 import { parseProgress } from './progress.mjs';
 import { cleanText } from './clean.mjs';
 import { computeScores } from './scores.mjs';
+import { scopeOf } from './scope.mjs';
 import { readControl, requestStatus, KINDS } from './control.mjs';
 import { cleanEvent } from './events.mjs';
 import { ownerAlive } from './owner.mjs';
@@ -145,7 +146,10 @@ const shownReview = (e) => ({
 
 // The view from what a run's files say. checklist: the operator's full checklist; theirs: the copy the
 // agent read; state and ended: the caller's reading of the run; feed: its events, any order.
-export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt, marks = [], reviews = [] }) {
+// scope: the run record's scope field; a partial run's rows are chosen, setup or out, and only chosen rows count.
+export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt, marks = [], reviews = [], scope = null }) {
+  const part = scopeOf({ scope });
+  const scopeOfRow = (rid) => (!part ? null : part.chosen.has(rid) ? 'chosen' : part.setup.has(rid) ? 'setup' : 'out');
   const meta = whereRunIs(resultsMd);
   const scores = readScores(resultsMd);
 
@@ -184,6 +188,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     if (ended && openRaw?.id === rid && kindOf(rid) === 'empty') return 'interrupted';
     const k = kindOf(rid);
     if (k !== 'empty') return k;
+    if (scopeOfRow(rid) === 'out') return 'out';
     // The log says the row ended, but its score is not in the results file yet.
     return progress.rows.get(rid)?.endedAt ? 'ended' : 'todo';
   };
@@ -209,6 +214,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       noEnd: progress.noEnd.includes(rid),
       evidence: labelled(rid, evidence.get(rid)),
       baseline: bounded(baselineOf(rid), LABEL_MAX),
+      scope: scopeOfRow(rid),
     };
   });
 
@@ -217,6 +223,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     ids: checklist.ids, rows: checklist.rows, scores, marks,
     baseline: baselineOf,
     reviews: new Map([...reviewNow].map(([rid, e]) => [rid, e.verdict.toLowerCase()])),
+    counted: part ? part.chosen : null,
   });
   // Each row's verdict as the unattended score counts it: '' when it adds nothing (unscored, or past the cutoff).
   // compared: the row is in the baseline comparison set, the rows both baseline numbers count.
@@ -234,8 +241,10 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
   }
   const skipped = new Set(sc.skipped);
   let cliOnly = 0;
+  // A partial run's counts cover its chosen rows only; the rows keep their own marks and reviews.
+  const counted = (rid) => !part || part.chosen.has(rid);
   for (const rid of checklist.ids) {
-    if (skipped.has(rid) || !SCORED.includes(kindOf(rid))) continue;
+    if (!counted(rid) || skipped.has(rid) || !SCORED.includes(kindOf(rid))) continue;
     const via = scores.get(rid).via.split('+').map((v) => v.trim()).filter(Boolean);
     if (via.length > 0 && via.every((v) => v === 'MCP' || v === 'CLI')) cliOnly += 1;
   }
@@ -271,6 +280,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     startedAt: bounded(startedAt ?? meta['Started (date, time)'] ?? '', LABEL_MAX),
     stoppedAt: bounded(stoppedAt),
     current,
+    scope: part ? { chosen: checklist.ids.filter((r) => part.chosen.has(r)).length, setup: checklist.ids.filter((r) => part.setup.has(r)).length, install: part.install } : null,
     sections: checklist.sections.map((s) => ({ letter: s.letter, title: s.title, ids: s.ids })),
     rows,
     scores: {
@@ -278,7 +288,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       unattended: sc.unattended,
       reviewed: sc.reviewed,
       reviewedScored: sc.reviewedScored,
-      reviewedRows: [...reviewNow.keys()].filter((rid) => checklist.rows.has(rid)).length,
+      reviewedRows: [...reviewNow.keys()].filter((rid) => checklist.rows.has(rid) && counted(rid)).length,
       blockedReviewed: sc.blockedReviewed,
       scored: sc.scored,
       total: sc.total,
@@ -288,7 +298,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       helped: sc.helped,
       blockedUnattended: sc.blockedUnattended,
       cutoff: sc.cutoff,
-      baseline: { label: settings.baseline.label, score: sc.comparedBaseline, unattended: sc.comparedUnattended, covers: sc.compared.length, total: sc.total },
+      baseline: { label: settings.baseline.label, score: sc.comparedBaseline, unattended: sc.comparedUnattended, covers: sc.compared.length, total: checklist.ids.length },
     },
     feed: feed.slice(0, FEED_MAX),
     // Every remark, also of a row the checklist no longer has: known says whether the row can be opened.
@@ -404,10 +414,11 @@ export function runSummary({ dir, id = basename(dir), alive = (o) => ownerAlive(
   const read = reader(dir, problems);
   const checklist = parseChecklist(read('checklist.md'));
   const ids = checklist.ids;
-  const { scored, unattended } = computeScores({ ids, rows: checklist.rows, scores: readScores(read('results.md')), marks: marksOf(dir, problems) });
+  const part = scopeOf(record);
+  const { scored, unattended, total } = computeScores({ ids, rows: checklist.rows, scores: readScores(read('results.md')), marks: marksOf(dir, problems), counted: part ? part.chosen : null });
   const { state } = folderState(record, Boolean(record.owner) && alive(record.owner));
   return {
-    id, title: settings.name, agent: agentOf(record), state, scored, total: ids.length, unattended,
+    id, title: settings.name, agent: agentOf(record), state, scored, total, unattended,
     startedAt: bounded(typeof record.startedAt === 'string' ? record.startedAt : '', LABEL_MAX),
   };
 }
@@ -454,6 +465,7 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
     startedAt: typeof record.startedAt === 'string' ? record.startedAt : '',
     marks: control.marks,
     reviews: reviewsOf(operatorDir, problems),
+    scope: record.scope ?? null,
   });
   // What the page's controls aim at: the paused attempt while paused, else the open row of the open attempt.
   // A row counts only when the open attempt holds it and the operator has not skipped it, so a START left

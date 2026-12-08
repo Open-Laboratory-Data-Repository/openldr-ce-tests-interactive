@@ -10,6 +10,7 @@ const SPOKEN = {
   open: 'open',
   ended: 'ended, score not written yet',
   interrupted: 'interrupted',
+  out: 'not in this run',
 };
 
 // What a screen reader says for a row: its state, then the operator's verdict or the chain it is under.
@@ -163,4 +164,28 @@ export function visibleFeed(feed, limit) {
 export function rowShown(row, mark) {
   if (mark?.kind !== 'skip') return { state: row.state, late: '' };
   return { state: 'skipped', late: row.score || '' };
+}
+
+const rowsWord = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+// The line under a partial run's title; empty for a whole run.
+export function scopeLine(view) {
+  const sc = view?.scope;
+  if (!sc) return '';
+  return ['Partial run', rowsWord(sc.chosen, 'row'), rowsWord(sc.setup, 'setup row'), sc.install].join(' · ');
+}
+
+// The groups the run page lists rows in. A whole run: its sections. A partial run: its sections with only the
+// chosen rows, then a Setup group, then a "Not in this run" fold; empty groups are left out.
+export function rowGroups(view) {
+  if (!view.scope) return view.sections.map((s) => ({ ...s, kind: 'section' }));
+  const scopeOf = new Map(view.rows.map((r) => [r.id, r.scope]));
+  const of = (kind) => view.sections.flatMap((s) => s.ids).filter((id) => scopeOf.get(id) === kind);
+  const setup = of('setup');
+  const out = of('out');
+  return [
+    ...view.sections.map((s) => ({ ...s, ids: s.ids.filter((id) => scopeOf.get(id) === 'chosen'), kind: 'section' })).filter((s) => s.ids.length),
+    ...(setup.length ? [{ letter: 'setup', title: 'Setup', ids: setup, kind: 'setup' }] : []),
+    ...(out.length ? [{ letter: 'out', title: `Not in this run (${out.length})`, ids: out, kind: 'out' }] : []),
+  ];
 }

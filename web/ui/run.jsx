@@ -38,6 +38,8 @@ import {
   rowShown,
   reviewSpoken,
   reviewedLine,
+  scopeLine,
+  rowGroups,
 } from "../view.mjs";
 import { VerdictForm, YourVerdict, ForLater } from "./verdict";
 
@@ -216,8 +218,10 @@ function Workspace({ snapshot, api }) {
       cur?.id ??
       v.rows.find((r) => ["fail", "bug"].includes(r.state))?.id ??
       v.rows[0]?.id;
+  // A partial run lists its chosen rows by section, then Setup, then the rows not in this run.
+  const groups = rowGroups(v);
   const [sections, setSections] = useState(() =>
-      v.sections.filter((s) => s.ids.includes(initial)).map((s) => s.letter),
+      groups.filter((s) => s.ids.includes(initial)).map((s) => s.letter),
     ),
     [rows, setRows] = useState(initial ? [initial] : []),
     [follow, setFollow] = useState(true),
@@ -296,7 +300,7 @@ function Workspace({ snapshot, api }) {
   }, [!!cur]);
   const current = liveCurrent(cur, Math.max(0, now - at));
   function reveal(id, scroll = false) {
-    const sec = byId.get(id)?.section;
+    const sec = groups.find((g) => g.ids.includes(id))?.letter;
     if (!sec) return;
     setSections((prev) => (prev.includes(sec) ? prev : [...prev, sec]));
     setRows([id]);
@@ -330,7 +334,7 @@ function Workspace({ snapshot, api }) {
       ["fail", "bug", "blocked", "interrupted"].includes(r.state)) ||
     (filter === "bug" && r.state === "bug") ||
     (filter === "reviewed" && (r.review || r.blockedByReview));
-  const selected = v.sections
+  const selected = groups
     .map((section) => ({
       ...section,
       items: section.ids
@@ -349,6 +353,7 @@ function Workspace({ snapshot, api }) {
             {[v.agent, v.model, whenStarted(v.startedAt)]
               .filter(Boolean)
               .join(" · ")}
+            {v.scope && <div className="scope-line">{scopeLine(v)}</div>}
           </>
         }
       />
@@ -363,6 +368,11 @@ function Workspace({ snapshot, api }) {
               </State>
             ))}
           <State value="todo">{s.total - s.scored} unscored</State>
+          {v.scope && (
+            <small>
+              {s.scored} of {s.total} {s.total === 1 ? "row" : "rows"} scored
+            </small>
+          )}
         </div>
         {(v.state === "running" || v.state === "paused") && (
         <div
@@ -572,7 +582,7 @@ function Workspace({ snapshot, api }) {
               onChange={(f) => {
                 setFilter(f);
                 setFollow(false);
-                if (f !== "all") setSections(v.sections.map((s) => s.letter));
+                if (f !== "all") setSections(groups.map((s) => s.letter));
               }}
               options={[
                 ["all", "All rows"],
@@ -595,8 +605,12 @@ function Workspace({ snapshot, api }) {
           {selected.map((sec) => (
             <AccordionItem key={sec.letter} value={sec.letter}>
               <AccordionTrigger>
-                {sec.letter}. {sec.title}
+                {sec.kind === "section" ? sec.letter + ". " + sec.title : sec.title}
                 <small className="ml-auto">
+                  {sec.kind === "out" ? (
+                    sec.ids.length + (sec.ids.length === 1 ? " row" : " rows")
+                  ) : (
+                  <>
                   {
                     sec.ids.filter((id) =>
                       ["pass", "fail", "bug", "given", "blocked"].includes(
@@ -605,6 +619,8 @@ function Workspace({ snapshot, api }) {
                     ).length
                   }{" "}
                   / {sec.ids.length} scored
+                  </>
+                  )}
                 </small>
               </AccordionTrigger>
               <AccordionContent>
@@ -617,7 +633,12 @@ function Workspace({ snapshot, api }) {
                   }}
                 >
                   {sec.items.map((r) => (
-                    <AccordionItem key={r.id} value={r.id} id={"item-" + r.id}>
+                    <AccordionItem
+                      key={r.id}
+                      value={r.id}
+                      id={"item-" + r.id}
+                      className={r.scope === "setup" || r.scope === "out" ? r.scope : undefined}
+                    >
                       <div className="rowhead">
                         <AccordionTrigger>
                           <span className="row-title">
