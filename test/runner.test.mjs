@@ -1042,3 +1042,22 @@ test('a carried Codex note is not refused by the next attempt before its row sta
   const history = readFileSync(join(dir, 'control', 'applied.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.id === nid).map((e) => e.outcome);
   assert.deepEqual(history, ['waiting', 'taking', 'delivered']);
 });
+
+test('a Stop while a skip is being applied keeps the skip applied, as its mark says', async () => {
+  const dir = makeRun();
+  let sid;
+  let tid;
+  const a = fakeAgent([async (c) => {
+    c.log('START A1');
+    sid = c.request('skip', 'A1');
+    await c.until(() => outcome(dir, sid) === 'taking');
+    await c.stopped;
+    // The agent is still stopping when the operator presses Stop.
+    tid = c.request('stop', 'A1');
+    await c.until(() => outcome(dir, tid) === 'taking');
+  }]);
+  assert.equal((await go(dir, a)).code, 4);
+  assert.deepEqual(readControl(dir).marks.map((m) => [m.row, m.kind, m.requestId]), [['A1', 'skip', sid]]);
+  assert.equal(outcome(dir, sid), 'applied');
+  assert.equal(outcome(dir, tid), 'applied');
+});

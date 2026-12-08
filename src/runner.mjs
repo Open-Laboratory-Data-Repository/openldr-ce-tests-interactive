@@ -127,9 +127,18 @@ export async function runChecklist({
       .map((r) => ({ ...r, outcome: c.applied.get(r.id)?.outcome }));
   };
   const skippedRows = () => readControl(dir).marks.filter((m) => m.kind === 'skip').map((m) => m.row);
+  // A request whose mark is already written took effect, even if a Stop or the run's end came before its
+  // final status: it is applied (a skip) or delivered (a note), so the list agrees with the scores.
+  const markedIds = () => new Set(readControl(dir).marks.map((m) => m.requestId));
+  const closeMarked = (r, marked) => {
+    if (!marked.has(r.id)) return false;
+    status(r.id, r.kind === 'note' ? 'delivered' : 'applied');
+    return true;
+  };
   function settle(reason, keep) {
+    const marked = markedIds();
     for (const r of openRequests()) {
-      if (r.id === keep) continue;
+      if (r.id === keep || closeMarked(r, marked)) continue;
       if (r.kind === 'note' && r.outcome === 'waiting') status(r.id, 'not delivered');
       else if (r.kind === 'note' && r.outcome === 'taking') status(r.id, 'uncertain');
       else status(r.id, 'refused', { reason });
@@ -142,7 +151,8 @@ export async function runChecklist({
   // survivor the stop is kept in run.json and ti resume writes it once nothing is alive.
   const finalStop = (id, row, log = runLog, survivors = []) => {
     const fs = { row, at: at(), requestId: id };
-    for (const r of openRequests()) if (r.id !== id) status(r.id, 'refused', { reason: 'the run was stopped' });
+    const marked = markedIds();
+    for (const r of openRequests()) if (r.id !== id && !closeMarked(r, marked)) status(r.id, 'refused', { reason: 'the run was stopped' });
     if (survivors.length) return finish(6, 'a process outlived the agent', log, { survivors, finalStop: { ...fs, written: false }, resumable: false, control: null, paused: null });
     writeStoppedAt(resultsPath, `${row}, stopped by the operator`);
     status(id, 'applied');
