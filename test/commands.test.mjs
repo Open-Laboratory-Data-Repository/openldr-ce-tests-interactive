@@ -435,3 +435,38 @@ test('status counts a partial run over its chosen and setup rows', async () => {
   const text = await cmdStatus({ roots: w.roots, deps: w.deps });
   assert.match(text, /0 of 1 rows scored/);
 });
+
+test('run refuses reuse without rows, both switches, an unknown row and a bad --by', async () => {
+  const cases = [
+    [{ install: 'reuse' }, 'Reuse needs some rows; the whole checklist runs clean.'],
+    [{ rows: 'A1,A2', install: 'reuse' }, 'Reuse needs some rows; the whole checklist runs clean.'],
+    [{ rows: 'A2', install: 'both' }, 'Choose --reuse or --clean, not both.'],
+    [{ rows: 'Z' }, 'Not started: Z is not a section or row of this checklist.'],
+    [{ rows: 'A2', by: 'someone' }, 'Not started: --by must be local or tailscale:<name>.'],
+  ];
+  for (const [o, text] of cases) {
+    const w = world();
+    assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', ...o, roots: w.roots, deps: w.deps }), 1);
+    assert.equal(w.text(), text);
+    assert.deepEqual(runDirs(w), []);
+  }
+});
+
+test('run --rows A2 --reuse records the scope and passes reuse to the environment check', async () => {
+  const w = world();
+  const seen = [];
+  w.deps.inTheWay = async (e, o) => { seen.push(o); return []; };
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', rows: 'A2', install: 'reuse', by: 'tailscale:x', roots: w.roots, deps: w.deps });
+  assert.equal(code, 0);
+  assert.deepEqual(seen, [{ install: 'reuse' }]);
+  const run = readRun(runDirs(w)[0]);
+  assert.deepEqual(run.scope, { chosen: ['A2'], setup: ['A1'], install: 'reuse' });
+  assert.equal(run.startedBy, 'tailscale:x');
+  assert.equal(run.preflight.environment, 'reused');
+});
+
+test('run --rows naming every row is a whole run', async () => {
+  const w = world();
+  assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', rows: 'A', roots: w.roots, deps: w.deps }), 0);
+  assert.equal(readRun(runDirs(w)[0]).scope, 'all');
+});

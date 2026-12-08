@@ -75,8 +75,9 @@ function portOn(host, port, timeoutMs) {
   });
 }
 
-export async function portTaken(port, { timeoutMs = 1000 } = {}) {
-  return (await portOn('127.0.0.1', port, timeoutMs)) || (await portOn('::1', port, timeoutMs));
+export async function portTaken(port, { timeoutMs = 1000, hosts = ['127.0.0.1', '::1'] } = {}) {
+  for (const h of hosts) if (await portOn(h, port, timeoutMs)) return true;
+  return false;
 }
 
 // Names of the containers, running or not, that docker compose made from a folder inside dir.
@@ -95,10 +96,45 @@ export function containersUnder(dir) {
   });
 }
 
+// The published mappings in a docker ps Ports column, one per host port:
+// "0.0.0.0:8082->80/tcp, [::]:8082->80/tcp, 127.0.0.1:3100-3101->3100-3101/udp". Unpublished ports are left out.
+export function parsePorts(text) {
+  const out = [];
+  for (const m of String(text ?? '').matchAll(/([^\s,]*):(\d+)(?:-(\d+))?->[^/\s,]+\/(\w+)/g)) {
+    const host = m[1].replace(/^\[|\]$/g, '') || '::';
+    const from = Number(m[2]);
+    const to = m[3] ? Number(m[3]) : from;
+    for (let n = from; n <= to && n - from < 1000; n += 1) out.push({ host, port: n, proto: m[4] });
+  }
+  return out;
+}
+
+// The loopback hosts portTaken probes, each with the published hosts that reach it.
+const LOOPBACK = { '127.0.0.1': ['0.0.0.0', '127.0.0.1'], '::1': ['::', '::1'] };
+
+// The mappings that running containers docker compose made from a folder inside dir publish.
+export function publishedPortsUnder(dir) {
+  const format = '{{.Ports}}\t{{.Label "com.docker.compose.project.working_dir"}}';
+  return new Promise((done, fail) => {
+    execFile('docker', ['ps', '--format', format], { timeout: 15000 }, (err, stdout, stderr) => {
+      if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
+      const maps = [];
+      for (const l of stdout.split('\n')) {
+        const [p = '', wd = ''] = l.split('\t');
+        if (wd && isInside(wd, dir)) maps.push(...parsePorts(p));
+      }
+      done(maps);
+    });
+  });
+}
+
 // One line for each thing of an earlier install that is still here. Locked folders may exist: only the
 // paths the environment names as absent must be gone. A listing that fails is an obstacle, not a pass.
-export async function environmentInTheWay(env, { exists = existsSync, portTaken: taken = portTaken, containersUnder: under = containersUnder } = {}) {
+// Under reuse the install is wanted: its paths and containers are not obstacles, and a lock port that answers
+// is the install's own when one of its containers publishes it. A missing install folder is the obstacle.
+export async function environmentInTheWay(env, { install = 'clean', exists = existsSync, portTaken: taken = portTaken, containersUnder: under = containersUnder, publishedPortsUnder: published = publishedPortsUnder } = {}) {
   if (!env) return [];
+  if (install === 'reuse') return reuseInTheWay(env, { exists, taken, published });
   const out = [];
   for (const p of env.absent?.paths ?? []) if (exists(expandHome(p))) out.push(`${p} exists`);
   for (const port of env.lock?.ports ?? []) if (await taken(port)) out.push(`port ${port} is taken`);
@@ -109,6 +145,22 @@ export async function environmentInTheWay(env, { exists = existsSync, portTaken:
       continue;
     }
     for (const n of names) out.push(`container ${n} belongs to an install under ${folder}`);
+  }
+  return out;
+}
+
+async function reuseInTheWay(env, { exists, taken, published }) {
+  const out = [];
+  const maps = [];
+  for (const folder of env.absent?.containersFrom ?? []) {
+    if (!exists(expandHome(folder))) { out.push(`nothing to reuse: ${folder} does not exist`); continue; }
+    try { maps.push(...await published(expandHome(folder))); } catch (e) { out.push(`containers could not be listed: ${e.message}`); }
+  }
+  // A loopback host is the install's own only where a running container publishes that TCP port to it.
+  for (const port of env.lock?.ports ?? []) {
+    const ownTo = (via) => maps.some((m) => m.proto === 'tcp' && m.port === port && via.includes(m.host));
+    const hosts = Object.keys(LOOPBACK).filter((h) => !ownTo(LOOPBACK[h]));
+    if (hosts.length && await taken(port, { hosts })) out.push(`port ${port} is taken`);
   }
   return out;
 }

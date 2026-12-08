@@ -2,7 +2,7 @@
 // ti serve [--port 7090] [--kit ~/cli-run] [--checklist checklists/openldr-ce] [--state ~/tests-interactive/state]
 //          [--evidence open|held|strict]
 //          [--runs ~/tests-interactive/runs] [--operator ~/tests-interactive/operator]
-// ti run <checklist folder> --agent claude|codex [--model <id>] [--keep-raw]
+// ti run <checklist folder> --agent claude|codex [--model <id>] [--rows <scope>] [--reuse|--clean] [--keep-raw]
 // ti resume <run folder> [--keep-raw]
 // ti stop <run folder>
 // ti status
@@ -17,7 +17,7 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const home = (p) => (p === '~' ? homedir() : p.startsWith('~/') ? resolve(homedir(), p.slice(2)) : resolve(p));
 const USAGE = `usage:
   ti serve [--port 7090] [--kit ~/cli-run] [--checklist checklists/openldr-ce] [--state ~/tests-interactive/state] [--evidence open|held|strict] [--runs ~/tests-interactive/runs] [--operator ~/tests-interactive/operator]
-  ti run <checklist folder> --agent claude|codex [--model <id>] [--keep-raw]
+  ti run <checklist folder> --agent claude|codex [--model <id>] [--rows <scope>] [--reuse|--clean] [--keep-raw]
   ti resume <run folder> [--keep-raw]
   ti stop <run folder>
   ti status
@@ -68,9 +68,10 @@ if (command === 'serve') {
   let code;
   try {
     if (command === 'run') {
-      const { words, opts } = parse(rest, { options: ['agent', 'model'], flags: ['keep-raw'] });
+      const { words, opts } = parse(rest, { options: ['agent', 'model', 'rows', 'by'], flags: ['keep-raw', 'reuse', 'clean'] });
       if (words.length !== 1 || !['claude', 'codex'].includes(opts.agent)) fail();
-      code = await c.cmdRun({ checklistDir: home(words[0]), agent: opts.agent, model: opts.model, keepRaw: Boolean(opts['keep-raw']), roots, deps });
+      const install = opts.reuse && opts.clean ? 'both' : opts.reuse ? 'reuse' : 'clean';
+      code = await c.cmdRun({ checklistDir: home(words[0]), agent: opts.agent, model: opts.model, rows: opts.rows ?? null, install, by: opts.by ?? 'local', keepRaw: Boolean(opts['keep-raw']), roots, deps });
     } else if (command === 'resume') {
       const { words, opts } = parse(rest, { flags: ['keep-raw'] });
       if (words.length !== 1) fail();

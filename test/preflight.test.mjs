@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
-import { kitBusy, environmentInTheWay, localStamp, portTaken } from '../src/preflight.mjs';
+import { kitBusy, environmentInTheWay, localStamp, portTaken, parsePorts } from '../src/preflight.mjs';
 import { tmp, fakeProc } from './helpers.mjs';
 
 const now = new Date(2026, 11, 8, 14, 0, 0);
@@ -114,4 +114,55 @@ test('truncated or malformed results with no Stopped at make the kit busy', () =
   assert.match(kitBusy({ kitDir: cut, procRoot: idleProc(), now }), /results are not whole: A2: no line/);
   const odd = kitWith({ results: '| A1 | | PASS | CLI | x |\n| A2 | | MAYBE | CLI | x |\n' });
   assert.match(kitBusy({ kitDir: odd, procRoot: idleProc(), now }), /A2: unknown score/);
+});
+
+const tcp = (host, port) => ({ host, port, proto: 'tcp' });
+const reuse = (over = {}) => deps({ exists: () => true, publishedPortsUnder: async () => [tcp('0.0.0.0', 8081), tcp('::', 8081)], ...over });
+// A fake port probe that records which loopback hosts it was asked about.
+const probe = (busy, asked = []) => async (p, o = {}) => { asked.push([p, o.hosts ?? ['127.0.0.1', '::1']]); return busy.includes(p); };
+
+test('reuse: the install and its own published ports are not obstacles', async () => {
+  const asked = [];
+  const lines = await environmentInTheWay(env, { install: 'reuse', ...reuse({ portTaken: probe([8081], asked), containersUnder: async () => ['site-db-1'] }) });
+  assert.deepEqual(lines, []);
+  assert.deepEqual(asked, [[3100, ['127.0.0.1', '::1']]]);
+});
+
+test('reuse: a lock port that answers and no container of the install publishes is taken', async () => {
+  const lines = await environmentInTheWay(env, { install: 'reuse', ...reuse({ portTaken: probe([3100]) }) });
+  assert.deepEqual(lines, ['port 3100 is taken']);
+});
+
+test('reuse: a UDP or non-loopback mapping does not cover the port', async () => {
+  for (const m of [{ host: '0.0.0.0', port: 8081, proto: 'udp' }, tcp('192.0.2.3', 8081)]) {
+    const lines = await environmentInTheWay(env, { install: 'reuse', ...reuse({ publishedPortsUnder: async () => [m], portTaken: probe([8081]) }) });
+    assert.deepEqual(lines, ['port 8081 is taken']);
+  }
+});
+
+test('reuse: a mapping on IPv4 only still probes IPv6, and the reverse', async () => {
+  const asked = [];
+  await environmentInTheWay(env, { install: 'reuse', ...reuse({ publishedPortsUnder: async () => [tcp('127.0.0.1', 8081)], portTaken: probe([], asked) }) });
+  assert.deepEqual(asked[0], [8081, ['::1']]);
+  const asked6 = [];
+  await environmentInTheWay(env, { install: 'reuse', ...reuse({ publishedPortsUnder: async () => [tcp('::1', 8081)], portTaken: probe([], asked6) }) });
+  assert.deepEqual(asked6[0], [8081, ['127.0.0.1']]);
+});
+
+test('reuse: with no install there is nothing to reuse', async () => {
+  const lines = await environmentInTheWay(env, { install: 'reuse', ...reuse({ exists: () => false }) });
+  assert.deepEqual(lines, ['nothing to reuse: ~/cu-test does not exist']);
+});
+
+test('reuse: ports that cannot be listed are an obstacle', async () => {
+  const lines = await environmentInTheWay(env, { install: 'reuse', ...reuse({ portTaken: probe([8081]), publishedPortsUnder: async () => { throw new Error('docker: not found'); } }) });
+  assert.deepEqual(lines, ['containers could not be listed: docker: not found', 'port 8081 is taken']);
+});
+
+test('parsePorts reads the published mappings of a docker ps Ports column', () => {
+  assert.deepEqual(parsePorts('0.0.0.0:8082->80/tcp, [::]:8082->80/tcp, :::8083->80/tcp, 5432/tcp, 127.0.0.1:3100-3101->3100-3101/udp'), [
+    tcp('0.0.0.0', 8082), tcp('::', 8082), tcp('::', 8083),
+    { host: '127.0.0.1', port: 3100, proto: 'udp' }, { host: '127.0.0.1', port: 3101, proto: 'udp' },
+  ]);
+  assert.deepEqual(parsePorts(''), []);
 });

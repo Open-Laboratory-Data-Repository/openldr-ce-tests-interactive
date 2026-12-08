@@ -18,7 +18,7 @@ import { admit } from './admit.mjs';
 import { unscoredIds, stoppedAt, writeStoppedAt } from './results.mjs';
 import { writeApplied } from './control.mjs';
 import { expandHome } from './paths.mjs';
-import { scopeOf } from './scope.mjs';
+import { scopeOf, parseRows, resolveScope } from './scope.mjs';
 
 export const DEFAULT_ROOTS = {
   runs: '~/tests-interactive/runs',
@@ -64,7 +64,7 @@ export function realDeps({ kitDir = '~/cli-run' } = {}) {
     prepareHome: (agent, root) => prepareHome(agent, { root }).dir,
     probeOk: probeStatus,
     kitBusy: () => kitBusy({ kitDir: kd }),
-    inTheWay: (env) => environmentInTheWay(env),
+    inTheWay: (env, o = {}) => environmentInTheWay(env, o),
     createRunFolder,
     runChecklist,
     owner: () => ownerNow(),
@@ -143,12 +143,24 @@ function refuse(deps, text) {
   return 1;
 }
 
-export async function cmdRun({ checklistDir, agent, model, keepRaw = false, roots, deps }) {
+// rows: "B, C2" or null for the whole checklist. install: clean, reuse, or both (both switches given, refused).
+// by: who started it, "local" or "tailscale:<name>".
+export async function cmdRun({ checklistDir, agent, model, rows = null, install = 'clean', by = 'local', keepRaw = false, roots, deps }) {
+  if (install === 'both') return refuse(deps, 'Choose --reuse or --clean, not both.');
+  if (by !== 'local' && !/^tailscale:\S+$/.test(by)) return refuse(deps, 'Not started: --by must be local or tailscale:<name>.');
   let folder;
   try { folder = deps.loadFolder(checklistDir); } catch (e) { return refuse(deps, `ti run: ${e.message}`); }
   const run = folder.settings.run;
   if (!run) return refuse(deps, 'This checklist has no run block, so it cannot be run.');
   if (!Object.hasOwn(run.agents ?? {}, agent)) return refuse(deps, `${agent} is not an agent of this checklist.`);
+  let scope = null;
+  if (rows !== null && rows !== undefined) {
+    const picked = parseRows(rows, folder.checklist);
+    if (!picked.ok) return refuse(deps, `Not started: ${picked.error}`);
+    // Naming every row is the whole checklist.
+    if (picked.chosen.length < folder.checklist.ids.length) scope = { ...resolveScope(folder.checklist, picked.chosen), install };
+  }
+  if (install === 'reuse' && !scope) return refuse(deps, 'Reuse needs some rows; the whole checklist runs clean.');
   const effective = model ?? run.agents[agent].model;
   const home = deps.prepareHome(agent, roots.homes);
   const probe = deps.probeOk(agent, withModel(run, agent, effective), home);
@@ -157,14 +169,14 @@ export async function cmdRun({ checklistDir, agent, model, keepRaw = false, root
     const busy = deps.kitBusy();
     if (busy) return refuse(deps, `Not started: the kit run is going: ${busy}`);
   }
-  const obstacles = await deps.inTheWay(run.environment);
-  if (obstacles.length) return refuse(deps, ['Not started: an earlier install is in the way.', ...obstacles.map((o) => `  ${o}`)].join('\n'));
+  const obstacles = await deps.inTheWay(run.environment, { install });
+  if (obstacles.length) return refuse(deps, [install === 'reuse' ? 'Not started: the install cannot be reused.' : 'Not started: an earlier install is in the way.', ...obstacles.map((o) => `  ${o}`)].join('\n'));
   let keys;
   try { keys = lockKeys(run); } catch (e) { return refuse(deps, `Not started: ${e.message}`); }
 
   let made;
   try {
-    made = deps.createRunFolder({ folder, agent, model: effective, runsRoot: roots.runs, operatorRoot: roots.operator });
+    made = deps.createRunFolder({ folder, agent, model: effective, runsRoot: roots.runs, operatorRoot: roots.operator, scope, by });
   } catch (e) { return refuse(deps, `Not started: ${String(e.message ?? e).split('\n')[0]}`); }
   deps.out(made.dir);
   const owner = deps.owner();
@@ -175,7 +187,7 @@ export async function cmdRun({ checklistDir, agent, model, keepRaw = false, root
     writeRun(made.dir, { state: 'failed', failure: `the locks could not be taken: ${taken.reason}`, resumable: false });
     return refuse(deps, [`Not started: the locks are ${taken.reason}.`, ...held].join('\n'));
   }
-  writeRun(made.dir, { owner, preflight: { probe: 'pass', kit: run.environment ? 'idle' : 'not checked', environment: 'clean', locks: keys } });
+  writeRun(made.dir, { owner, preflight: { probe: 'pass', kit: run.environment ? 'idle' : 'not checked', environment: install === 'reuse' ? 'reused' : 'clean', locks: keys } });
   return drive({ dir: made.dir, id: made.id, agent, home, owner, keepRaw, roots, deps });
 }
 
