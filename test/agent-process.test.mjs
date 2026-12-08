@@ -200,3 +200,32 @@ test('an unwritable raw path stops the agent and is reported, not thrown', async
   assert.equal(done.stopped, 'raw output could not be written');
   assert.deepEqual(got.json, [{ type: 'a' }]);
 });
+
+test('a handler that throws stops the agent and is reported, not thrown', async () => {
+  const fail = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
+  const { a } = run({ lines: [{ text: '{"type":"a"}\n' }], hang: true }, { onJson: fail });
+  const done = await a.done;
+  assert.equal(done.sinkError, 'ENOSPC');
+  assert.equal(done.stopped, 'the events could not be written');
+  const e = run({ lines: [], stderr: ['oops\n'], hang: true }, { onStderr: fail });
+  assert.equal((await e.a.done).sinkError, 'ENOSPC');
+});
+
+test('raw copies never keep a line the secret check flags, even a last line with no newline', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ti-raw-'));
+  const rawStdout = join(dir, 'A-1.jsonl');
+  const rawStderr = join(dir, 'A-1.stderr');
+  const fake = 'sk-ant-oat01-SYNTHETICsignin0123456789';
+  const { a } = run({
+    lines: [{ text: '{"type":"a"}\n' }, { text: `{"accessToken":"${fake}"}\n` }, { text: `token: ${fake}` }],
+    stderr: ['warn\n', `password=${fake}\n`],
+  }, { rawStdout, rawStderr });
+  await a.done;
+  const out = readFileSync(rawStdout, 'utf8');
+  const err = readFileSync(rawStderr, 'utf8');
+  assert.doesNotMatch(out + err, /SYNTHETICsignin/);
+  assert.match(out, /^\{"type":"a"\}\n/);
+  assert.equal(out.split('\n').filter((l) => /^\[a line the secret check flagged, \d+ bytes, was not kept\]$/.test(l)).length, 2);
+  assert.match(err, /^warn\n\[a line the secret check flagged, \d+ bytes, was not kept\]\n$/);
+  assert.equal(statSync(rawStdout).mode & 0o777, 0o600);
+});

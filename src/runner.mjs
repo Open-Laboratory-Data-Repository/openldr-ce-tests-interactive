@@ -237,22 +237,35 @@ export async function runChecklist({
       }
       proc = startAgent({
         bin: cmd.bin, args: cmd.args, env, cwd: dir, input: cmd.input, limitMs: minutes * 60000, ...raw,
-        onJson: (o) => {
-          const id = sessionIdOf(agent, o);
-          if (id && !sessions.includes(id)) sessions.push(id);
-          for (const ev of map(o)) log.add(ev);
+        onJson: (o, size) => {
+          // A line the mapping cannot handle (too deep, an odd shape) is one unreadable line, not a crash.
+          let evs;
+          try {
+            const id = sessionIdOf(agent, o);
+            if (id && !sessions.includes(id)) sessions.push(id);
+            evs = [...map(o)];
+          } catch { log.unreadable(size ?? 0); return; }
+          for (const ev of evs) log.add(ev);
         },
         onUnreadable: (size) => log.unreadable(size),
         onStderr: (line, size) => log.stderr(line, size),
       });
       // The leader's identity, for a later runner to check while this attempt is open.
+      // A check that throws stops the agent; the run is then left failed, not running.
+      let pollError = null;
+      let failure = 'the runner could not check the run';
       if (Number.isInteger(proc.pid)) {
         let boot0 = null;
         try { boot0 = bootId(); } catch { /* none */ }
-        save({ open: { attempt, section: L, rows: todo, process: { pid: proc.pid, bootId: boot0, start: startTime(proc.pid) } } });
+        // A record that cannot be saved stops the agent first, through the normal stop and wait below.
+        try {
+          save({ open: { attempt, section: L, rows: todo, process: { pid: proc.pid, bootId: boot0, start: startTime(proc.pid) } } });
+        } catch (e) {
+          failure = 'the run record could not be written';
+          pollError = Object.assign(new Error(failure), { code: e?.code });
+          stopWith('error', failure);
+        }
       }
-      // A check that throws stops the agent; the run is then left failed, not running.
-      let pollError = null;
       const safePoll = () => {
         try { poll(); } catch (e) {
           if (!pollError) { pollError = e; stopWith('error', 'the runner could not check the run'); }
@@ -277,11 +290,15 @@ export async function runChecklist({
         signal?.removeEventListener('abort', onAbort);
       }
       safePoll();
-      // A raw copy that failed stopped the agent; it ends the run like a failed check, with its own reason.
-      let failure = 'the runner could not check the run';
+      // A raw copy or an event log that failed stopped the agent; it ends the run like a failed check,
+      // with its own reason.
       if (!pollError && done.rawError) {
         failure = 'the raw output could not be written';
         pollError = Object.assign(new Error(failure), { code: done.rawError });
+      }
+      if (!pollError && done.sinkError) {
+        failure = 'the events could not be written';
+        pollError = Object.assign(new Error(failure), { code: done.sinkError });
       }
 
       // A process left in the agent's group, still the same process (PID and start time from the agent's

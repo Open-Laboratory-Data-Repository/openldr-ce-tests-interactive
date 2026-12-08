@@ -489,3 +489,43 @@ test('a raw output failure with a live survivor stops with code 6 and keeps the 
   assert.equal(run.survivors[0].pid, process.pid);
   assert.equal(run.sections.A.interrupted, 1);
 });
+
+test('a stream line the mapping cannot handle becomes one unreadable event, and the try goes on', async () => {
+  const dir = makeRun();
+  let deep = [];
+  for (let i = 0; i < 200000; i += 1) deep = [deep];
+  const a = fakeAgent([
+    async (c) => { c.opts.onJson({ type: 'assistant', message: { content: [] }, newField: deep }, 1234); await passAll(['A1', 'A2'])(c); },
+    passAll(['B1', 'B2']),
+  ]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.ok(events(dir).some((e) => e.kind === 'system' && /1234 bytes/.test(e.text)));
+});
+
+test('an event log that cannot be written stops the try and leaves the run failed and resumable', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async () => ({ code: null, signal: 'SIGTERM', stopped: 'the events could not be written', sinkError: 'ENOSPC' })]);
+  await assert.rejects(go(dir, a), /events could not be written/);
+  const run = readRun(dir);
+  assert.equal(run.state, 'failed');
+  assert.equal(run.failure, 'the events could not be written (ENOSPC)');
+  assert.equal(run.resumable, true);
+  assert.equal(run.open, null);
+  assert.equal(run.sections.A.interrupted, 1);
+});
+
+test('a run record that cannot be saved after the spawn stops the agent before the runner gives up', async () => {
+  const { chmodSync } = await import('node:fs');
+  const dir = makeRun();
+  let sawStop = false;
+  const a = fakeAgent([async (c) => { await c.stopped; sawStop = true; chmodSync(dir, 0o700); }]);
+  const start = (opts) => { const p = a.start(opts); chmodSync(dir, 0o500); return p; };
+  try {
+    await assert.rejects(go(dir, { start }), /run record could not be written/);
+  } finally { chmodSync(dir, 0o700); }
+  assert.equal(sawStop, true);
+  const run = readRun(dir);
+  assert.equal(run.state, 'failed');
+  assert.match(run.failure, /^the run record could not be written \(E[A-Z]+\)$/);
+  assert.equal(run.resumable, true);
+});

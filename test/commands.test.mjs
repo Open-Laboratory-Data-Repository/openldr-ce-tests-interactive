@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
 import { listLocks, takeLocks, resourceKey } from '../src/locks.mjs';
-import { cmdRun, cmdResume, cmdStop, cmdStatus, cmdUnlock, cmdProbe, cmdAdmit } from '../src/commands.mjs';
+import { cmdRun, cmdResume, cmdStop, cmdStatus, cmdUnlock, cmdProbe, cmdAdmit, realDeps } from '../src/commands.mjs';
 import { tmp } from './helpers.mjs';
 
 const CHECKLIST = `# Mini
@@ -192,11 +192,11 @@ test('an operator stop leaves results.md as it was and marks the run resumable',
 test('stop refuses when the recorded owner is not alive or has another start time', async () => {
   const w = world({ live: ['111:2'] });
   const { dir } = madeRun(w);
-  assert.equal(await cmdStop({ runDir: dir, deps: w.deps }), 1);
+  assert.equal(await cmdStop({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
   assert.match(w.text(), /not running/);
   assert.deepEqual(w.calls.kills, []);
   w.alive.add('111:1');
-  assert.equal(await cmdStop({ runDir: dir, deps: w.deps }), 0);
+  assert.equal(await cmdStop({ runDir: dir, deps: w.deps, roots: w.roots }), 0);
   assert.deepEqual(w.calls.kills, [[111, 'SIGTERM']]);
 });
 
@@ -361,4 +361,34 @@ test('unlock frees nothing when a worker of the run shows up after the question'
   assert.equal(await cmdUnlock({ stale: true, deps: w.deps, roots: w.roots }), 1);
   assert.deepEqual(heldKeys(w), before);
   assert.match(w.text(), /not freed .*PID 6000/);
+});
+
+test('resume and stop use the one real run folder, whatever path names it', async () => {
+  const { symlinkSync, cpSync } = await import('node:fs');
+  let lockRuns = null;
+  const w = world({ runner: () => { lockRuns = listLocks(w.roots.locks).map((l) => l.lock.run); return { code: 0, reason: 'finished' }; } });
+  const { dir, id } = madeRun(w);
+  const alias = join(tmp(), 'another-name');
+  symlinkSync(dir, alias);
+  assert.equal(await cmdResume({ runDir: alias, deps: w.deps, roots: w.roots }), 0);
+  assert.equal(w.calls.runner[0].dir, join(w.roots.runs, id));
+  assert.ok(lockRuns.length >= 2 && lockRuns.every((r) => r === id));
+
+  const copy = join(tmp(), id);
+  cpSync(dir, copy, { recursive: true });
+  writeRun(copy, { state: 'paused', resumable: true });
+  const w2 = world();
+  assert.equal(await cmdResume({ runDir: copy, deps: w2.deps, roots: w.roots }), 1);
+  assert.match(w2.text(), /not a run folder under/);
+  assert.equal(w2.calls.runner.length, 0);
+  assert.equal(await cmdStop({ runDir: copy, deps: w2.deps, roots: w.roots }), 1);
+  assert.match(w2.text(), /not a run folder under/);
+});
+
+test('a closed terminal (SIGHUP) stops the run the way Ctrl-C does', () => {
+  const before = Object.fromEntries(['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => [s, process.listenerCount(s)]));
+  const off = realDeps().onStopSignal(() => {});
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) assert.equal(process.listenerCount(s), before[s] + 1, s);
+  off();
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) assert.equal(process.listenerCount(s), before[s], s);
 });

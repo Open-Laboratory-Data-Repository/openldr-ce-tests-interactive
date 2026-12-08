@@ -78,7 +78,7 @@ if (command === 'serve') {
     } else if (command === 'stop') {
       const { words } = parse(rest);
       if (words.length !== 1) fail();
-      code = await c.cmdStop({ runDir: home(words[0]), deps });
+      code = await c.cmdStop({ runDir: home(words[0]), roots, deps });
     } else if (command === 'status') {
       if (rest.length) fail();
       await c.cmdStatus({ roots, deps });

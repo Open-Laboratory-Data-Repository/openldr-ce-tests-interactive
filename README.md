@@ -72,7 +72,7 @@ It holds everything the run reads and writes:
 | `results.md`, `progress.log`, `evidence/` | What the agent writes, as in the kit. |
 | `events.jsonl` | The agent's activity, cleaned before it is written. The page reads this. |
 | `runner.txt` | The runner's own notes. |
-| `raw/` | Only with `--keep-raw`: the agent's output as it came. Private to you. Never served. |
+| `raw/` | Only with `--keep-raw`: the agent's output, line by line. A line the secret check flags, or one too long to check, is replaced with a marker. The check looks for token-shaped values, so it can miss one it does not recognise. Claude's IDs look like tokens to the check, so most Claude lines become markers. Private to you. Never served. |
 
 The full checklist, with the earlier verdicts, goes to `~/tests-interactive/operator/<run>`, which the
 agent is never pointed at.
@@ -112,7 +112,10 @@ is killed while it holds it, the others wait and then refuse. Stop every `ti` co
 
 `ti stop <run folder>` sends the runner a stop. The runner stops the agent's whole process group:
 first a polite signal, then a hard one after a short wait. The run is saved as stopped and resumable.
-Ctrl-C on `ti run` does the same.
+Ctrl-C on `ti run` or `ti resume` does the same, and so does closing the terminal.
+
+`ti resume` and `ti stop` take a folder under the runs root. A link to it is fine: the run keeps
+one name, so it never holds two sets of locks.
 
 The check that a process group is still the run's and the signal sent to it are two separate Linux
 calls. A process could in principle end and its number be reused between them. The runner checks the

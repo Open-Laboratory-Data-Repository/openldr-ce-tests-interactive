@@ -1,8 +1,8 @@
 // The ti commands: run, resume, stop, status, unlock, probe and admit. Each takes its outside effects as
 // deps (realDeps() gives the real ones), so the tests drive every path without a real agent or kit.
 // bin/ti.mjs only parses arguments.
-import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { join, resolve, basename } from 'node:path';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { join, resolve, basename, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { loadChecklistFolder, parseChecklist } from './checklist.mjs';
@@ -28,6 +28,18 @@ export const DEFAULT_ROOTS = {
 export const expandRoots = (roots = {}) => Object.fromEntries(Object.entries({ ...DEFAULT_ROOTS, ...roots }).map(([k, v]) => [k, expandHome(v)]));
 
 const readRunOrNull = (dir) => { try { return readRun(dir); } catch { return null; } };
+
+// The run folder a path names, as one spelling: <runs root>/<id>. A link or another path to the same
+// folder gives the same ID and path, so one run never holds two sets of locks or two TI_RUN values.
+function runFolderOf(runDir, roots) {
+  let real;
+  let root;
+  try { real = realpathSync(resolve(runDir)); } catch { return { error: `There is no run at ${resolve(runDir)}.` }; }
+  try { root = realpathSync(roots.runs); } catch { root = null; }
+  if (!root || dirname(real) !== root) return { error: `${resolve(runDir)} is not a run folder under ${roots.runs}.` };
+  const id = basename(real);
+  return { id, dir: join(roots.runs, id) };
+}
 
 // Has the probe passed for exactly this setup? The fingerprint is built the way runProbe builds it.
 function probeStatus(agent, run, home) {
@@ -56,10 +68,11 @@ export function realDeps({ kitDir = '~/cli-run' } = {}) {
     owner: () => ownerNow(),
     alive: (o) => ownerAlive(o),
     workers: (dir) => runWorkers(dir, { open: readRunOrNull(dir)?.open }),
+    // A closed terminal (SIGHUP) stops the run like Ctrl-C, so the agent is not left running alone.
     onStopSignal: (fn) => {
-      process.on('SIGINT', fn);
-      process.on('SIGTERM', fn);
-      return () => { process.off('SIGINT', fn); process.off('SIGTERM', fn); };
+      const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+      for (const s of sigs) process.on(s, fn);
+      return () => { for (const s of sigs) process.off(s, fn); };
     },
     kill: (pid, sig) => process.kill(pid, sig),
     confirm: async (question) => {
@@ -165,7 +178,9 @@ export async function cmdRun({ checklistDir, agent, model, keepRaw = false, root
 }
 
 export async function cmdResume({ runDir, keepRaw = false, roots, deps }) {
-  const dir = resolve(runDir);
+  const where = runFolderOf(runDir, roots);
+  if (where.error) return refuse(deps, where.error);
+  const { dir, id } = where;
   const record = readRunOrNull(dir);
   if (!record) return refuse(deps, `There is no run at ${dir}.`);
   if (record.resumable !== true) {
@@ -184,7 +199,6 @@ export async function cmdResume({ runDir, keepRaw = false, roots, deps }) {
     const busy = deps.kitBusy();
     if (busy) return refuse(deps, `Not resumed: the kit run is going: ${busy}`);
   }
-  const id = basename(dir);
   const owner = deps.owner();
   let r;
   try { r = reclaimLocks(roots.locks, id, { keys: lockKeys(run), owner, alive: deps.alive }); } catch (e) { r = { ok: false, reason: e.message }; }
@@ -194,9 +208,11 @@ export async function cmdResume({ runDir, keepRaw = false, roots, deps }) {
   return drive({ dir, id, agent, home, owner, keepRaw, roots, deps });
 }
 
-export async function cmdStop({ runDir, deps }) {
-  const record = readRunOrNull(resolve(runDir));
-  if (!record) return refuse(deps, `There is no run at ${resolve(runDir)}.`);
+export async function cmdStop({ runDir, roots, deps }) {
+  const where = runFolderOf(runDir, roots);
+  if (where.error) return refuse(deps, where.error);
+  const record = readRunOrNull(where.dir);
+  if (!record) return refuse(deps, `There is no run at ${where.dir}.`);
   if (!deps.alive(record.owner)) return refuse(deps, 'Its runner is not running, so there is nothing to stop.');
   deps.kill(record.owner.pid, 'SIGTERM');
   deps.out(`Asked the runner (PID ${record.owner.pid}) to stop. It stops the agent and writes the run as stopped.`);

@@ -3,9 +3,11 @@
 // group is ever signalled.
 import { spawn } from 'node:child_process';
 import { readdirSync, readFileSync, appendFileSync } from 'node:fs';
+import { secretLines } from './results.mjs';
 
 const STDOUT_LINE_MAX = 1024 * 1024;
 const STDERR_LINE_MAX = 64 * 1024;
+const NL = Buffer.from('\n');
 const PIPE_WAIT_MS = 2000;
 
 // Splits a byte stream on "\n" without holding more than max bytes of one line. A longer line is
@@ -154,24 +156,43 @@ export function startAgent({
     killTimer = setTimeout(() => { signal('SIGKILL'); killed(); }, graceMs);
   };
   // A raw copy that cannot be written stops the agent through the normal stop; done reports its code.
+  // The copy is kept line by line: a line the secret check (secretLines) flags and a line too long to
+  // check are replaced with a marker. It is a pattern check, so a value it does not recognise can pass.
   let rawError = null;
-  const keepRaw = (path, c) => {
-    if (!path || rawError) return;
-    try { appendFileSync(path, c, { mode: 0o600 }); } catch (e) {
+  const write = (path, data) => {
+    if (rawError) return;
+    try { appendFileSync(path, data, { mode: 0o600 }); } catch (e) {
       rawError = /^[A-Z0-9_]+$/.test(e?.code ?? '') ? e.code : 'error';
       stop('raw output could not be written');
     }
   };
+  const rawCopy = (path, max) => (path ? lineSplitter(max, (buf) => {
+    write(path, secretLines(buf.toString('utf8')).length ? `[a line the secret check flagged, ${buf.length} bytes, was not kept]\n` : Buffer.concat([buf, NL]));
+  }, (size) => write(path, `[a line over ${size} bytes was not kept]\n`)) : { push() {}, end() {} });
+  const rawOut = rawCopy(rawStdout, STDOUT_LINE_MAX);
+  const rawErr = rawCopy(rawStderr, STDERR_LINE_MAX);
   const limitTimer = limitMs ? setTimeout(() => { timedOut = true; stop('time limit'); }, limitMs) : null;
+  // A handler that throws (the event log cannot be written) stops the agent the same way; later lines are dropped.
+  let sinkError = null;
+  const guard = (fn) => (...args) => {
+    if (sinkError) return;
+    try { fn(...args); } catch (e) {
+      sinkError = /^[A-Z0-9_]+$/.test(e?.code ?? '') ? e.code : 'error';
+      stop('the events could not be written');
+    }
+  };
+  const json = guard(onJson);
+  const unreadable = guard(onUnreadable);
+  const stderr = guard(onStderr);
 
   const out = lineSplitter(STDOUT_LINE_MAX, (buf) => {
     const s = buf.toString('utf8');
     if (s.trim() === '') return;
     let obj;
-    try { obj = JSON.parse(s); } catch { onUnreadable(buf.length); return; }
-    onJson(obj);
-  }, onUnreadable);
-  const err = lineSplitter(STDERR_LINE_MAX, (buf) => onStderr(buf.toString('utf8'), buf.length), (size) => onStderr(null, size));
+    try { obj = JSON.parse(s); } catch { unreadable(buf.length); return; }
+    json(obj, buf.length);
+  }, unreadable);
+  const err = lineSplitter(STDERR_LINE_MAX, (buf) => stderr(buf.toString('utf8'), buf.length), (size) => stderr(null, size));
 
   const done = new Promise((resolve, reject) => {
     child.on('error', (e) => {
@@ -185,11 +206,11 @@ export function startAgent({
     let outClosed = false;
     let errClosed = false;
     child.stdout.on('data', (c) => {
-      keepRaw(rawStdout, c);
+      rawOut.push(c);
       out.push(c);
     });
     child.stderr.on('data', (c) => {
-      keepRaw(rawStderr, c);
+      rawErr.push(c);
       err.push(c);
     });
     child.stdout.on('close', () => { outClosed = true; });
@@ -198,7 +219,7 @@ export function startAgent({
       clearTimeout(limitTimer);
       // A survivor may still hold the pipes: wait a little for them, then read what came.
       const started = Date.now();
-      const report = () => resolve({ code, signal: sig, timedOut, stopped, rawError, survivors: readGroup(pgid, procRoot).map((m) => ({ pid: m.pid, start: Number(m.start) })) });
+      const report = () => resolve({ code, signal: sig, timedOut, stopped, rawError, sinkError, survivors: readGroup(pgid, procRoot).map((m) => ({ pid: m.pid, start: Number(m.start) })) });
       const finish = async () => {
         if (!(outClosed && errClosed) && Date.now() - started < PIPE_WAIT_MS) { setTimeout(finish, 20); return; }
         finished = true;
@@ -206,6 +227,8 @@ export function startAgent({
         child.stderr.destroy();
         out.end();
         err.end();
+        rawOut.end();
+        rawErr.end();
         if (stopped && sameGroup(pgid, known, procRoot)) {
           // The stop is not over until the group's SIGKILL; then give the kernel a moment to reap.
           await killedNow;
