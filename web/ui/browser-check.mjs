@@ -180,7 +180,11 @@ try {
     await p.getByRole("button", { name: "Add row", exact: true }).click();
     await p.getByRole("button", { name: "Actions for row A2" }).click();
     await p.getByRole("menuitem", { name: "Remove row" }).click();
-    await p.getByRole("button", { name: "Save draft" }).click();
+    const editorAction = async (name) => {
+      await p.getByRole("button", { name: "Editor actions" }).click();
+      await p.getByRole("menuitem", { name, exact: true }).click();
+    };
+    await editorAction("Save");
     await p.getByRole("heading", { name: "Local test" }).waitFor();
     const action = async (name) => {
       await p.getByRole("button", { name: "Checklist actions" }).click();
@@ -189,13 +193,30 @@ try {
     const draftUrl = p.url();
     await action("Edit checklist");
     await p.getByLabel("Step", { exact: true }).fill("Updated step");
-    await p.getByRole("button", { name: "Save draft" }).click();
+    await editorAction("Save");
     await p.getByText("Updated step", { exact: true }).waitFor();
     assert.equal(p.url(), draftUrl);
+    await action("Edit checklist");
+    await p.getByLabel("Step", { exact: true }).fill("Separate step");
+    await editorAction("Duplicate");
+    const dialog = p.getByRole("dialog");
+    const nameField = dialog.getByLabel("New checklist name");
+    assert.equal(await nameField.inputValue(), "Local test copy");
+    await nameField.fill(" LOCAL  test ");
+    await dialog.getByRole("button", { name: "Duplicate", exact: true }).click();
+    await dialog.getByRole("alert").waitFor();
+    await nameField.fill("Separate draft");
+    await dialog.getByRole("button", { name: "Duplicate", exact: true }).click();
+    await p.getByText("Separate step", { exact: true }).waitFor();
+    assert.notEqual(p.url(), draftUrl);
+    await p.goto(draftUrl);
+    await p.getByText("Updated step", { exact: true }).waitFor();
     await p.goto(base + "/?checklists&open=openldr-ce");
     await action("Edit checklist");
+    await editorAction("Save");
+    await p.getByRole("alert").filter({ hasText: "already uses that name" }).waitFor();
     await p.getByLabel("Checklist name", { exact: true }).fill("My reference edits");
-    await p.getByRole("button", { name: "Save local copy" }).click();
+    await editorAction("Save");
     await p.getByRole("heading", { name: "My reference edits" }).waitFor();
     assert(!p.url().endsWith("open=openldr-ce"));
     await action("Run checklist");

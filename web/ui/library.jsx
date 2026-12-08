@@ -192,10 +192,22 @@ function Setup({ choices, initial }) {
     </>
   );
 }
+const normalizedName = (name) => name.trim().replace(/\s+/g, " ").toLowerCase();
+function checklistNames() {
+  return [...catalog.map(c => [c.key, c]), ...Object.entries(read(store, {}))];
+}
+function copyName(name) {
+  const used = new Set(checklistNames().map(([, c]) => normalizedName(c.name)));
+  const base = (name.trim() || "Checklist") + " copy";
+  let candidate = base;
+  for (let i = 2; used.has(normalizedName(candidate)); i++) candidate = base + " " + i;
+  return candidate;
+}
 function Editor({ original, draftKey, editingReference, save }) {
   const [c, set] = useState(() => structuredClone(original)),
     [idx, select] = useState(0),
     [error, err] = useState(""),
+    [duplicate, setDuplicate] = useState(null),
     [pending, confirm] = useState(null);
   const sec = c.sections[idx];
   function section(change) {
@@ -244,23 +256,26 @@ function Editor({ original, draftKey, editingReference, save }) {
       });
     else apply();
   }
-  function submit() {
-    const msg = validate(c);
-    if (msg) {
-      err(msg);
-      return;
-    }
-    const k = draftKey || crypto.randomUUID();
-    if (save(k, c)) location.href = url("open", k);
-    else err("This browser could not save the draft.");
+  function submit(asCopy = false) {
+    const next = { ...c, name: (asCopy ? duplicate.name : c.name).trim() };
+    const k = (!asCopy && draftKey) || crypto.randomUUID();
+    const problem = validate(next) || save(k, next);
+    if (!problem) location.href = url("open", k);
+    else if (asCopy) setDuplicate({ ...duplicate, error: problem });
+    else err(problem);
   }
   return (
     <>
       <HeaderBlock
         title={draftKey || editingReference ? "Edit checklist" : "Create checklist"}
-        action={<Button onClick={submit}>{editingReference ? "Save local copy" : "Save draft"}</Button>}
+        action={
+          <Menu label="Editor actions" items={[
+            ["Save", () => submit()],
+            ["Duplicate", () => setDuplicate({ name: copyName(c.name), error: "" })],
+          ]} />
+        }
       />
-      {editingReference && <p className="meta mb-4">Your edits will be saved to Your drafts in this browser. The reference checklist stays unchanged.</p>}
+      {editingReference && <p className="meta mb-4">Choose a new name to save your edits as a local draft.</p>}
       {error && (
         <p className="warn" role="alert">
           {error}
@@ -380,6 +395,20 @@ function Editor({ original, draftKey, editingReference, save }) {
           )}
         </div>
       </div>
+      {duplicate && (
+        <Modal title="Duplicate checklist" description="Save the current edits as a separate local draft." close={() => setDuplicate(null)}>
+          <form className="stack" onSubmit={e => { e.preventDefault(); submit(true); }}>
+            <Field name="New checklist name">
+              <Input autoFocus value={duplicate.name} onChange={e => setDuplicate({ name: e.target.value, error: "" })} />
+            </Field>
+            {duplicate.error && <p className="warn" role="alert">{duplicate.error}</p>}
+            <div className="controls">
+              <Button type="button" variant="outline" onClick={() => setDuplicate(null)}>Cancel</Button>
+              <Button type="submit">Duplicate</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
       {pending && (
         <Modal
           title={pending.title}
@@ -406,7 +435,9 @@ export function Library() {
       ...drafts,
     };
   function save(k, c) {
-    return write(store, { ...read(store, {}), [k]: c });
+    if (checklistNames().some(([id, other]) => id !== k && normalizedName(other.name) === normalizedName(c.name)))
+      return "A checklist already uses that name. Choose another name.";
+    return write(store, { ...read(store, {}), [k]: c }) ? "" : "This browser could not save the draft.";
   }
   const id = query.get("open") || query.get("edit") || query.get("copy"),
     c = choices[id],
@@ -433,7 +464,7 @@ export function Library() {
           !c
             ? blankChecklist()
             : query.has("copy")
-              ? { ...c, name: c.name + " copy" }
+              ? { ...c, name: copyName(c.name) }
               : c
         }
         draftKey={query.has("edit") && !ref ? id : null}
