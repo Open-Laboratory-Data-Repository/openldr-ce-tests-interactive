@@ -8,10 +8,11 @@ export function Inspector({ api, choice, close }) {
     [note, setNote] = useState(""),
     [busy, setBusy] = useState(false);
   const tool = choice.type === "tool",
+    // The operator's own pictures are never held: they open on the tap that asked for them.
     url =
       api +
       "/" +
-      (tool ? "tools/" : "evidence/") +
+      (tool ? "tools/" : choice.type === "picture" ? "review/pictures/" : "evidence/") +
       encodeURIComponent(choice.id);
   useEffect(() => {
     let active = true,
@@ -83,7 +84,7 @@ export function Inspector({ api, choice, close }) {
       title={tool ? "Tool call" : choice.label}
       description={[
         choice.row && "Row " + choice.row,
-        tool ? choice.label : "Evidence",
+        tool ? choice.label : choice.type === "picture" ? "Your picture" : "Evidence",
       ]
         .filter(Boolean)
         .join(" · ")}

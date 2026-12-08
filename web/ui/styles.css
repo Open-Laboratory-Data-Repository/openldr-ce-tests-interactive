@@ -652,3 +652,28 @@ body[data-ui-scroll-lock] {
 .compare-table td:first-child {
   width: 34%;
 }
+/* Stage 3: your verdicts */
+.rowhead .mark.reviewed {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.your-verdict {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.verdict-form {
+  min-width: 0;
+}
+.verdict-form .picture-name {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.picture-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.picture-add input {
+  max-width: 100%;
+}

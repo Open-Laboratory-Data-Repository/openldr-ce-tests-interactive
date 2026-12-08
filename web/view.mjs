@@ -12,9 +12,23 @@ const SPOKEN = {
   interrupted: 'interrupted',
 };
 
-// What a screen reader says for a row square.
-export function rowLabel(id, state) {
-  return `${id}, ${SPOKEN[state] ?? 'unknown score'}`;
+// What a screen reader says for a row: its state, then the operator's verdict or the chain it is under.
+// What the operator's own verdict adds to a row, as spoken text. Empty when it adds nothing.
+export function reviewSpoken(review = null, blocked = false) {
+  return review?.verdict ? `reviewed, now ${review.verdict}` : blocked ? 'blocked by your verdict' : '';
+}
+
+export function rowLabel(id, state, review = null, blocked = false) {
+  const own = reviewSpoken(review, blocked);
+  return `${id}, ${SPOKEN[state] ?? 'unknown score'}${own ? `, ${own}` : ''}`;
+}
+
+// The line under the Reviewed score.
+export function reviewedLine(scores) {
+  const n = scores?.reviewedRows ?? 0;
+  const m = scores?.blockedReviewed?.length ?? 0;
+  if (!n) return 'No verdicts from you yet';
+  return `${n} row${n === 1 ? '' : 's'} reviewed${m ? ` · ${m} blocked by your verdicts` : ''}`;
 }
 
 export function clock(ms) {

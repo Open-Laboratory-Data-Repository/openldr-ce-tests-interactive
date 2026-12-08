@@ -168,7 +168,7 @@ test('the coverage line puts the unattended number beside the baseline', () => {
   assert.equal(coverageLine({ label: 'Dec 4 Claude', score: 2, unattended: 0, covers: 2, total: 4 }), 'Dec 4 Claude: 2, this run unattended 0, compares 2 of 4 rows');
 });
 
-import { rowShown } from '../web/view.mjs';
+import { rowShown, reviewedLine, reviewSpoken } from '../web/view.mjs';
 
 test('a skipped row shows as skipped, and a verdict written after the skip shows as history', () => {
   assert.deepEqual(rowShown({ state: 'pass', score: 'PASS' }, { kind: 'skip' }), { state: 'skipped', late: 'PASS' });
@@ -179,4 +179,24 @@ test('a skipped row shows as skipped, and a verdict written after the skip shows
 
 test('a request the ended run never took reads as not taken', () => {
   assert.equal(requestLabel({ kind: 'pause', row: 'A1', status: 'not taken' }), 'Pause after A1: not taken, the run had ended');
+});
+
+test('rowLabel speaks the operator verdict and the chain', () => {
+  assert.equal(rowLabel('C2', 'pass', { verdict: 'FAIL' }), 'C2, passed, reviewed, now FAIL');
+  assert.equal(rowLabel('C3', 'pass', null, true), 'C3, passed, blocked by your verdict');
+  assert.equal(rowLabel('C4', 'pass'), 'C4, passed');
+});
+
+test('reviewedLine counts reviewed and blocked rows', () => {
+  assert.equal(reviewedLine({ reviewedRows: 0, blockedReviewed: [] }), 'No verdicts from you yet');
+  assert.equal(reviewedLine({ reviewedRows: 1, blockedReviewed: [] }), '1 row reviewed');
+  assert.equal(reviewedLine({ reviewedRows: 2, blockedReviewed: ['A3'] }), '2 rows reviewed · 1 blocked by your verdicts');
+  assert.equal(reviewedLine({}), 'No verdicts from you yet');
+});
+
+test('the review status a row trigger speaks', () => {
+  assert.equal(reviewSpoken({ verdict: 'BUG' }, false), 'reviewed, now BUG');
+  assert.equal(reviewSpoken(null, true), 'blocked by your verdict');
+  assert.equal(reviewSpoken({ verdict: 'FAIL' }, true), 'reviewed, now FAIL');
+  assert.equal(reviewSpoken(null, false), '');
 });

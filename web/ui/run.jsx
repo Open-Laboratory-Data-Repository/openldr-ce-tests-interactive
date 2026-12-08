@@ -8,8 +8,6 @@ import {
   Rich,
   HeaderBlock,
   Modal,
-  read,
-  write,
 } from "./shared";
 import {
   Accordion,
@@ -38,7 +36,10 @@ import {
   requestLabel,
   markLabel,
   rowShown,
+  reviewSpoken,
+  reviewedLine,
 } from "../view.mjs";
+import { VerdictForm, YourVerdict, ForLater } from "./verdict";
 
 function Events({ events, inspect }) {
   if (!events.length)
@@ -222,11 +223,8 @@ function Workspace({ snapshot, api }) {
     [follow, setFollow] = useState(true),
     [filter, setFilter] = useState("all"),
     [choice, inspect] = useState(null);
-  const notesKey = "ti.notes." + v.id + "." + v.startedAt,
-    [notes, setNotes] = useState(() => read(notesKey, {})),
-    [note, setNote] = useState(null),
-    [draft, setDraft] = useState(""),
-    [problem, setProblem] = useState(""),
+  // The verdict form holds the row and the run identity it was opened for.
+  const [verdictFor, setVerdictFor] = useState(null),
     [asking, setAsking] = useState(null),
     [agentNote, setAgentNote] = useState(null),
     [agentDraft, setAgentDraft] = useState(""),
@@ -314,27 +312,12 @@ function Workspace({ snapshot, api }) {
   useEffect(() => {
     if (follow && cur) reveal(cur.id);
   }, [follow, cur?.id]);
-  function changeNote(r, remove = false) {
-    setDraft(notes[r] || "");
-    setNote({ id: r, remove });
-    setProblem("");
-  }
-  function saveNote() {
-    const n = { ...notes };
-    if (note.remove || !draft.trim()) delete n[note.id];
-    else n[note.id] = draft.trim();
-    if (!write(notesKey, n)) {
-      setProblem("This browser could not save the note.");
-      return;
-    }
-    setNotes(n);
-    setNote(null);
-  }
-  function noteActions(id) {
-    return [
-      [notes[id] ? "Edit note" : "Add note", () => changeNote(id)],
-      ...(notes[id] ? [["Remove note", () => changeNote(id, true)]] : []),
-    ];
+  function reviewActions(id) {
+    const open = (withdraw) => () => setVerdictFor({ id, withdraw, run: v.reviewRun });
+    if (!v.reviewRun) return [];
+    return byId.get(id)?.review
+      ? [["Change verdict", open(false)], ["Withdraw verdict", open(true)]]
+      : [["Your verdict", open(false)]];
   }
   const rowFeed = new Map();
   for (const e of feed) {
@@ -346,7 +329,7 @@ function Workspace({ snapshot, api }) {
     (filter === "issues" &&
       ["fail", "bug", "blocked", "interrupted"].includes(r.state)) ||
     (filter === "bug" && r.state === "bug") ||
-    (filter === "notes" && notes[r.id]);
+    (filter === "reviewed" && (r.review || r.blockedByReview));
   const selected = v.sections
     .map((section) => ({
       ...section,
@@ -526,7 +509,7 @@ function Workspace({ snapshot, api }) {
                   .filter(Boolean)
                   .join(" · ") || "No help from the operator",
               ],
-              ["Reviewed score", s.reviewed, "Your review verdicts come later"],
+              ["Reviewed score", s.reviewed, reviewedLine(s)],
               ["CLI only", s.cliOnly, "Of " + s.scored + " scored rows"],
               ["Baseline", s.baseline.score, coverageLine(s.baseline)],
             ].map(([k, n, sub]) => (
@@ -560,36 +543,14 @@ function Workspace({ snapshot, api }) {
             </Table>
           </Fold>
         )}
-        <Fold name={"Review notes (" + Object.keys(notes).length + ")"}>
-          {Object.keys(notes).length ? (
-            <Table className="note-table">
-              <TableBody>
-                {Object.entries(notes).map(([id, n]) => (
-                  <TableRow key={id}>
-                    <TableCell>{id}</TableCell>
-                    <TableCell>{n}</TableCell>
-                    <TableCell>
-                      <Menu
-                        label={"Note actions for " + id}
-                        items={[
-                          [
-                            "View row",
-                            () => {
-                              setFollow(false);
-                              reveal(id, true);
-                            },
-                          ],
-                          ...noteActions(id),
-                        ]}
-                      />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          ) : (
-            <small>Your saved notes appear here.</small>
-          )}
+        <Fold name={"For later (" + (v.forLater?.length ?? 0) + ")"}>
+          <ForLater
+            entries={v.forLater ?? []}
+            open={(id) => {
+              setFollow(false);
+              reveal(id, true);
+            }}
+          />
         </Fold>
         <div className="split">
           <h2>
@@ -617,7 +578,7 @@ function Workspace({ snapshot, api }) {
                 ["all", "All rows"],
                 ["issues", "Needs attention"],
                 ["bug", "Bugs for review"],
-                ["notes", "With notes"],
+                ["reviewed", "Reviewed"],
               ]}
             />
           </div>
@@ -664,16 +625,32 @@ function Workspace({ snapshot, api }) {
                             <span>
                               <Rich text={r.step} />
                             </span>
+                            {reviewSpoken(r.review, r.blockedByReview) && (
+                              <span className="sr-only">
+                                , {reviewSpoken(r.review, r.blockedByReview)}
+                              </span>
+                            )}
                           </span>
                         </AccordionTrigger>
                         {marks.get(r.id)?.kind === "helped" && (
                           <small className="mark">Helped</small>
                         )}
+                        {/* The row's button speaks these; the marks are for the eye. */}
+                        {r.review && (
+                          <small className="mark reviewed" aria-hidden="true">
+                            Yours · {r.review.verdict}
+                          </small>
+                        )}
+                        {!r.review && r.blockedByReview && (
+                          <small className="mark" aria-hidden="true">
+                            Blocked by your verdict
+                          </small>
+                        )}
                         <State value={rowShown(r, marks.get(r.id)).state} />
                         <Menu
                           label={"Actions for " + r.id}
-                          noted={!!notes[r.id]}
-                          items={[...noteActions(r.id), ...controlActions(r.id)]}
+                          noted={!!r.review}
+                          items={[...reviewActions(r.id), ...controlActions(r.id)]}
                         />
                       </div>
                       <AccordionContent>
@@ -726,6 +703,7 @@ function Workspace({ snapshot, api }) {
                               <small>None</small>
                             )}
                           </div>
+                          <YourVerdict row={r} inspect={inspect} />
                         </div>
                       </AccordionContent>
                     </AccordionItem>
@@ -777,30 +755,14 @@ function Workspace({ snapshot, api }) {
           </div>
         </Modal>
       )}
-      {note && (
-        <Modal
-          title={
-            (note.remove ? "Remove note" : "Review note") + " · " + note.id
-          }
-          description={
-            note.remove
-              ? "Remove this note from this run?"
-              : "Saved in this browser. The row verdict stays unchanged."
-          }
-          close={() => setNote(null)}
-        >
-          {!note.remove && (
-            <Textarea
-              aria-label="Review note"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-            />
-          )}{" "}
-          {problem && <p role="alert">{problem}</p>}
-          <Button onClick={saveNote}>
-            {note.remove ? "Remove note" : "Save note"}
-          </Button>
-        </Modal>
+      {verdictFor && (
+        <VerdictForm
+          api={api}
+          run={verdictFor.run}
+          row={byId.get(verdictFor.id) ?? { id: verdictFor.id }}
+          withdraw={verdictFor.withdraw}
+          close={() => setVerdictFor(null)}
+        />
       )}
     </>
   );

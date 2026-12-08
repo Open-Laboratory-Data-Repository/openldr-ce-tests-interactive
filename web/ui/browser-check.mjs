@@ -6,6 +6,8 @@ const base = process.env.TI_UI_ORIGIN || "http://127.0.0.1:7091";
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_BIN || undefined,
 });
+// A tiny real PNG for the picture route.
+const PNG = Buffer.from("89504e470d0a1a0a0000000d4948445200000001000000010806000000" + "1f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082", "hex");
 const row = {
   id: "A1",
   section: "A",
@@ -59,6 +61,8 @@ const v = {
     ],
   },
   marks: [],
+  reviewRun: "run:example",
+  forLater: [],
   feed: [
     {
       kind: "system",
@@ -75,7 +79,12 @@ const v = {
   ],
 };
 try {
+  const firstRow = { ...v.rows[0] };
   for (const width of [390, 1440]) {
+    // Each width starts with no verdicts from the operator.
+    v.rows[0] = { ...firstRow };
+    v.forLater = [];
+    v.scores = { ...v.scores, reviewedRows: 0, blockedReviewed: [] };
     const p = await browser.newPage({ viewport: { width, height: 900 } }),
       errors = [],
       requests = [];
@@ -83,6 +92,8 @@ try {
       version = "v1";
     const controls = [];
     const compares = [];
+    const verdicts = [];
+    const uploads = [];
     await p.exposeFunction("reportPolicyViolation", (v) =>
       errors.push("CSP: " + v),
     );
@@ -96,6 +107,21 @@ try {
       const req = route.request(),
         path = new URL(req.url()).pathname;
       requests.push([req.method(), path]);
+      if (path.endsWith("/review/pictures") && req.method() === "POST") {
+        uploads.push(Object.fromEntries(new URL(req.url()).searchParams));
+        return route.fulfill({ status: 201, json: { name: "A1-0123456789abcdef.png" } });
+      }
+      if (path.includes("/review/pictures/"))
+        return route.fulfill({ contentType: "image/png", body: PNG });
+      if (path.endsWith("/review") && req.method() === "POST") {
+        const b = req.postDataJSON();
+        verdicts.push(b);
+        const entry = { id: "r-1", row: b.row, verdict: b.verdict, remark: b.remark, pictures: b.pictures, who: "local", t: "2026-12-08T10:03:00.000Z" };
+        v.rows[0] = { ...v.rows[0], review: entry, reviewHistory: [], reviewed: "bug" };
+        v.forLater = [{ ...entry, known: true }, { id: "r-0", row: "Z9", verdict: "FAIL", remark: "A row since removed", pictures: [], who: "local", t: "2026-12-08T09:00:00.000Z", known: false }];
+        v.scores = { ...v.scores, reviewedRows: 1, blockedReviewed: [] };
+        return route.fulfill({ status: 201, json: entry });
+      }
       if (path.endsWith("/control")) {
         controls.push(req.postDataJSON());
         return route.fulfill({ status: 202, json: { id: "r" + controls.length } });
@@ -268,13 +294,45 @@ try {
       .getByRole("button", { name: "Actions for A1", exact: true })
       .click();
     await p.getByRole("menuitem", { name: "Skip row" }).waitFor();
-    await p.getByRole("menuitem", { name: "Add note" }).click();
-    await p.getByRole("textbox", { name: "Review note" }).fill("Review later");
-    await p.getByRole("button", { name: "Save note" }).click();
-    await p
-      .getByRole("button", { name: "Review notes (1)", exact: true })
-      .click();
-    await p.getByText("Review later").waitFor();
+    await p.getByRole("menuitem", { name: "Your verdict" }).click();
+    await p.getByRole("combobox", { name: "Verdict" }).click();
+    await p.getByRole("option", { name: "BUG" }).click();
+    await p.getByRole("textbox", { name: "Remark" }).fill("The page was blank");
+    await p.getByLabel("Picture file").setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: PNG });
+    await p.getByText("shot.png", { exact: true }).waitFor();
+    // On a phone the form fits the screen and Save stays in reach.
+    const form = await p.getByRole("dialog").boundingBox();
+    assert(form.x >= 0 && form.x + form.width <= width + 1, "the verdict form fits the width");
+    await p.getByRole("button", { name: "Save verdict" }).scrollIntoViewIfNeeded();
+    assert(await p.getByRole("button", { name: "Save verdict" }).isVisible());
+    await p.getByRole("button", { name: "Save verdict" }).click();
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    assert.deepEqual(uploads, [{ row: "A1", run: "run:example" }]);
+    assert.deepEqual(verdicts, [{ run: "run:example", row: "A1", verdict: "BUG", remark: "The page was blank", pictures: ["A1-0123456789abcdef.png"] }]);
+    // The row's own button says it carries your verdict, after its step text.
+    await p.getByRole("button", { name: /^A1\b.+, reviewed, now BUG$/ }).waitFor();
+    // Change verdict starts from the current remark and pictures, and keeps the pictures unless removed.
+    await p.getByRole("button", { name: "Actions for A1", exact: true }).click();
+    await p.getByRole("menuitem", { name: "Change verdict" }).click();
+    const remarkBox = p.getByRole("textbox", { name: "Remark" });
+    assert.equal(await remarkBox.inputValue(), "The page was blank");
+    assert.equal(await remarkBox.getAttribute("maxlength"), "2000");
+    await p.getByRole("button", { name: "Remove Your picture 1" }).waitFor();
+    await remarkBox.fill("Still blank after a reload");
+    await p.getByRole("button", { name: "Save verdict" }).click();
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    assert.deepEqual(verdicts[1], { run: "run:example", row: "A1", verdict: "BUG", remark: "Still blank after a reload", pictures: ["A1-0123456789abcdef.png"] });
+    // Withdrawing starts with an empty remark of its own.
+    await p.getByRole("button", { name: "Actions for A1", exact: true }).click();
+    await p.getByRole("menuitem", { name: "Withdraw verdict" }).click();
+    assert.equal(await p.getByRole("textbox", { name: "Remark" }).inputValue(), "");
+    await p.getByRole("button", { name: "Cancel" }).click();
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    await p.getByRole("button", { name: "For later (2)", exact: true }).click();
+    await p.getByText("Still blank after a reload").first().waitFor();
+    await p.getByText("Not in this checklist").waitFor();
+    assert.equal(await p.getByRole("button", { name: "Open Z9" }).count(), 0);
+    await p.getByRole("button", { name: "Open A1" }).waitFor();
     await p.getByRole("button", { name: "Switch to light mode" }).click();
     await p.getByRole("button", { name: "Switch to dark mode" }).waitFor();
     const runLayout = await headerLayout();
@@ -285,7 +343,7 @@ try {
     // A run that has ended shows no pause or stop buttons at all.
     v.state = "finished";
     await p.reload();
-    await p.getByText("Review notes", { exact: false }).first().waitFor();
+    await p.getByText("For later", { exact: false }).first().waitFor();
     assert.equal(await p.getByRole("button", { name: "Stop", exact: true }).count(), 0);
     assert.equal(await p.getByRole("button", { name: /^Pause after/ }).count(), 0);
     // The badges wrap inside the page instead of running off its edge.
@@ -298,6 +356,17 @@ try {
     await p.getByRole("button", { name: "Show more" }).click();
     await p.getByText("Replay second page").waitFor();
     assert.equal(await p.getByRole("button", { name: "Show more" }).count(), 0);
+    // Your picture opens only on a tap.
+    assert.equal(await p.locator('img[alt="Your picture 1 for A1"]').count(), 0);
+    await p.getByRole("button", { name: "Your picture 1" }).click();
+    await p.locator('img[alt="Your picture 1 for A1"]').waitFor();
+    await p.keyboard.press("Escape");
+    // A row held by a verdict's chain, with none of its own, says so on its own button.
+    const judged = v.rows[0];
+    v.rows[0] = { ...judged, review: null, blockedByReview: true };
+    await p.reload();
+    await p.getByRole("button", { name: /^A1\b.+, blocked by your verdict$/ }).waitFor();
+    v.rows[0] = judged;
     v.state = "running";
     // Compare: the first run against its baseline, then against another run, with the rows that differ.
     await p.goto(base + "/?compare&a=example");
