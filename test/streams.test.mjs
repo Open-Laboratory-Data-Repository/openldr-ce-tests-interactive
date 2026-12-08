@@ -1,0 +1,153 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as claude from '../src/streams/claude.mjs';
+import * as codex from '../src/streams/codex.mjs';
+import { mapClaude, mapCodex, sessionIdOf, toolLabel } from '../src/events.mjs';
+
+const lines = (name) => readFileSync(new URL(`./fixtures/streams/${name}`, import.meta.url), 'utf8')
+  .split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const SID = '00000000-0000-4000-8000-000000000001';
+
+test('the Claude sample maps to say, tool, result and system events, and keeps the session ID', () => {
+  const objs = lines('claude-sample.jsonl');
+  const events = objs.flatMap(mapClaude);
+  assert.deepEqual(events.map((e) => e.kind), ['system', 'tool', 'result', 'say', 'system']);
+  assert.equal(objs.map((o) => sessionIdOf('claude', o)).find(Boolean), SID);
+  assert.equal(events[0].session, SID);
+  const tool = events[1];
+  assert.equal(tool.tool, 'Bash');
+  assert.equal(tool.label, 'Ran a command');
+  assert.equal(tool.args.command, 'node --version');
+  assert.equal(events[2].id, tool.id);
+  assert.equal(events[2].text, 'v24.1.0');
+  assert.equal(events[2].error, false);
+  assert.equal(events[3].text, 'The installed Node.js version is v24.1.0.');
+  assert.match(events[4].text, /success/);
+});
+
+test('the Codex sample maps to say, tool, result and system events, and keeps the session ID', () => {
+  const objs = lines('codex-sample.jsonl');
+  const events = objs.flatMap(mapCodex);
+  assert.deepEqual(events.map((e) => e.kind), ['system', 'say', 'tool', 'result', 'say', 'system']);
+  assert.equal(objs.map((o) => sessionIdOf('codex', o)).find(Boolean), SID);
+  assert.equal(events[0].session, SID);
+  assert.equal(events[2].label, 'Ran a command');
+  assert.equal(events[2].args.command, "/bin/bash -lc 'node --version'");
+  assert.equal(events[3].id, events[2].id);
+  assert.equal(events[3].text, 'v24.1.0\n');
+  assert.equal(events[3].error, false);
+});
+
+test('an unknown event type keeps only its field names, sizes and kinds', () => {
+  const [ev] = mapClaude({ type: 'mystery', secret: 'abc', n: 3, list: [1, 2], nested: { a: 1 } });
+  assert.equal(ev.kind, 'unknown');
+  assert.equal(ev.type, 'mystery');
+  assert.deepEqual(ev.fields, [
+    { name: 'type', size: 9, kind: 'string' },
+    { name: 'secret', size: 5, kind: 'string' },
+    { name: 'n', size: 1, kind: 'number' },
+    { name: 'list', size: 5, kind: 'array' },
+    { name: 'nested', size: 7, kind: 'object' },
+  ]);
+  assert.ok(!JSON.stringify(ev).includes('abc'));
+  const [cx] = mapCodex({ type: 'item.completed', item: { id: 'i', type: 'reasoning', text: 'private thoughts' } });
+  assert.equal(cx.kind, 'unknown');
+  assert.equal(cx.type, 'item.reasoning');
+  assert.ok(!JSON.stringify(cx).includes('private'));
+});
+
+test('an odd type or field name is not copied into the metadata', () => {
+  const [ev] = mapClaude({ type: 'has spaces and a value=x9secret', 'odd name!': 1 });
+  assert.equal(ev.type, '[odd]');
+  assert.equal(ev.fields[1].name, '[odd]');
+});
+
+test('an unknown field inside a known event is dropped to metadata', () => {
+  const events = mapClaude({
+    type: 'assistant', session_id: SID, surprise: 'leak me',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'hi', extra: 'leak too' }] },
+  });
+  assert.deepEqual(events.map((e) => e.kind), ['say', 'unknown', 'unknown']);
+  assert.equal(events[0].text, 'hi');
+  assert.deepEqual(events[1].fields.map((f) => f.name), ['extra']);
+  assert.deepEqual(events[2].fields.map((f) => f.name), ['surprise']);
+  assert.ok(!JSON.stringify(events).includes('leak'));
+});
+
+test('a known tool with an extra field passes its known fields and only the extra field\'s metadata', () => {
+  const events = mapClaude({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/x' }, sidecar: 'hidden stuff' }] },
+  });
+  assert.equal(events[0].kind, 'tool');
+  assert.equal(events[0].label, 'Read a file');
+  assert.deepEqual(events[0].args, { file_path: '/x' });
+  assert.equal(events[1].kind, 'unknown');
+  assert.deepEqual(events[1].fields, [{ name: 'sidecar', size: 14, kind: 'string' }]);
+  const cx = mapCodex({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'ls', aggregated_output: '', exit_code: 0, status: 'completed', env: 'X' } });
+  assert.deepEqual(cx.map((e) => e.kind), ['tool', 'result', 'unknown']);
+  assert.deepEqual(cx[2].fields.map((f) => f.name), ['env']);
+});
+
+test('a Codex MCP tool call maps to a tool and its result', () => {
+  const cx = mapCodex({ type: 'item.completed', item: {
+    id: 'm1', type: 'mcp_tool_call', server: 'openldr-site', tool: 'run_command',
+    arguments: { command: 'status --json' }, result: { content: [{ type: 'text', text: 'ok' }] }, error: null, status: 'completed',
+  } });
+  assert.deepEqual(cx.map((e) => e.kind), ['tool', 'result']);
+  assert.equal(cx[0].label, 'Ran openldr status');
+  assert.equal(cx[1].text, 'ok');
+  assert.equal(cx[1].error, false);
+});
+
+test('each tool gets its label', () => {
+  assert.equal(toolLabel(null, 'Bash', { command: 'ls' }), 'Ran a command');
+  assert.equal(toolLabel('openldr-site', 'run_command', { command: 'user list --all' }), 'Ran openldr user');
+  assert.equal(toolLabel('openldr-central', 'run_command', { command: '; rm -rf x' }), 'Ran openldr');
+  assert.equal(toolLabel('cu-browser', 'screenshot', {}), 'Used the browser: screenshot');
+  assert.equal(toolLabel('cu-browser-2', 'click', {}), 'Used the browser: click');
+  assert.equal(toolLabel(null, 'Read', {}), 'Read a file');
+  assert.equal(toolLabel(null, 'Write', {}), 'Changed a file');
+  assert.equal(toolLabel(null, 'Edit', {}), 'Changed a file');
+  assert.equal(toolLabel(null, 'Glob', {}), 'Used Glob');
+  // A Claude MCP name is split into its server and tool.
+  const [ev] = mapClaude({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'mcp__cu-browser__screenshot', input: {} }] } });
+  assert.equal(ev.server, 'cu-browser');
+  assert.equal(ev.tool, 'screenshot');
+  assert.equal(ev.label, 'Used the browser: screenshot');
+});
+
+test('the command lines carry the kit\'s flags', () => {
+  const c = claude.command({
+    model: 'claude-sonnet-5-5', mcpConfig: '/run/mcp.json', addDirs: ['/run/checkout', '/home/u/cu-test'],
+    allowedTools: ['Bash', 'Read', 'mcp__cu-browser'], cwd: '/run/checkout',
+  });
+  assert.equal(c.bin, 'claude');
+  assert.equal(c.cwd, '/run/checkout');
+  assert.deepEqual(c.args, [
+    '-p', '--model', 'claude-sonnet-5-5', '--setting-sources', 'project',
+    '--mcp-config', '/run/mcp.json', '--strict-mcp-config',
+    '--add-dir', '/run/checkout', '--add-dir', '/home/u/cu-test',
+    '--allowedTools', 'Bash Read mcp__cu-browser',
+    '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+  ]);
+  const line = claude.input('do A1');
+  assert.ok(line.endsWith('\n'));
+  assert.deepEqual(JSON.parse(line), { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'do A1' }] } });
+
+  const x = codex.command({
+    bin: '/usr/lib/chatgpt/resources/codex', model: 'gpt-6.2-sol', cwd: '/run/checkout',
+    mcpServers: { 'cu-browser': { command: '/c/cu-browser', args: ['2'], env: { CU_BROWSER_OUT: '/run/browser' }, ifExists: true } },
+  });
+  assert.equal(x.bin, '/usr/lib/chatgpt/resources/codex');
+  const a = x.args;
+  assert.deepEqual(a.slice(0, 11), ['exec', '--json', '-m', 'gpt-6.2-sol', '-s', 'danger-full-access', '-c', 'approval_policy="never"', '-C', '/run/checkout', '--skip-git-repo-check']);
+  for (const f of codex.ISOLATION) assert.ok(a.join('\n').includes(f), f);
+  assert.ok(a.includes('mcp_servers.cu-browser.command="/c/cu-browser"'));
+  assert.ok(a.includes('mcp_servers.cu-browser.args=["2"]'));
+  assert.ok(a.includes('mcp_servers.cu-browser.env={CU_BROWSER_OUT="/run/browser"}'));
+  assert.ok(!a.join(' ').includes('ifExists'));
+  assert.equal(a.at(-1), '-');
+  assert.throws(() => codex.command({ model: 'm', cwd: '/', mcpServers: { 'bad name': { command: 'x' } } }), /server name/);
+});
