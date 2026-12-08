@@ -49,7 +49,8 @@ export function writeRun(dir, patch) {
 
 // Makes the run folder from the folder as loadChecklistFolder read it: its texts, never the files again.
 // run.json says starting only once everything is in place; a startup that fails leaves it failed, with why.
-export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, now = new Date(), clone = gitClone, admitCommand: admit = admitCommand() }) {
+// scope is null for a whole run, or { chosen, setup, install } from resolveScope; by is "local" or the Tailscale name.
+export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, now = new Date(), clone = gitClone, admitCommand: admit = admitCommand(), scope = null, by = 'local' }) {
   const run = folder.settings.run;
   if (!run) throw new Error('this checklist has no run block, so it cannot be run');
   if (!Object.hasOwn(run.agents, agent)) throw new Error(`${agent} is not an agent of this checklist`);
@@ -75,9 +76,10 @@ export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, 
     checklistSource: sourceCommit(folder.sourceText),
     agent,
     model,
-    scope: 'all',
+    scope: scope ?? 'all',
     state: 'starting',
     startedAt: now.toISOString(),
+    startedBy: by,
     checkoutCommit: null,
     preflight: null,
     sections: {},

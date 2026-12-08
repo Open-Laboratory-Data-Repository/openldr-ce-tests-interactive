@@ -32,7 +32,8 @@
     "notes": {
       "start": {},
       "resume": "An earlier session stopped inside this section. Before you score {{FIRST}}, check what {{FIRST}} may have changed before it stopped. Rows of this section that already have a score stay as they are: do not redo them.",
-      "resumeExtra": {}
+      "resumeExtra": {},
+      "reuse": "This run reuses what an earlier run left."
     },
     "secretCommands": []
   }

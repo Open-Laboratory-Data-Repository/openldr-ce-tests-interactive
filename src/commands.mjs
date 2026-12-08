@@ -18,6 +18,7 @@ import { admit } from './admit.mjs';
 import { unscoredIds, stoppedAt, writeStoppedAt } from './results.mjs';
 import { writeApplied } from './control.mjs';
 import { expandHome } from './paths.mjs';
+import { scopeOf } from './scope.mjs';
 
 export const DEFAULT_ROOTS = {
   runs: '~/tests-interactive/runs',
@@ -243,9 +244,12 @@ export async function cmdStop({ runDir, roots, deps }) {
   return 0;
 }
 
-function scoredCount(dir) {
+// A partial run counts only its chosen and setup rows.
+function scoredCount(dir, record) {
   try {
-    const ids = parseChecklist(readFileSync(join(dir, 'checklist.md'), 'utf8')).ids;
+    const sc = scopeOf(record);
+    const ids = parseChecklist(readFileSync(join(dir, 'checklist.md'), 'utf8')).ids
+      .filter((id) => !sc || sc.chosen.has(id) || sc.setup.has(id));
     const todo = unscoredIds(readFileSync(join(dir, 'results.md'), 'utf8'), ids);
     return `${ids.length - todo.length} of ${ids.length} rows scored`;
   } catch { return 'rows unknown'; }
@@ -259,7 +263,7 @@ export async function cmdStatus({ roots, deps }) {
     const record = readRunOrNull(dir);
     if (!record) { lines.push(`  ${id}  unreadable`); continue; }
     const runner = deps.alive(record.owner) ? 'runner alive' : 'runner gone';
-    lines.push(`  ${id}  ${record.state}  ${runner}  ${scoredCount(dir)}`);
+    lines.push(`  ${id}  ${record.state}  ${runner}  ${scoredCount(dir, record)}`);
   }
   if (!ids.length) lines.push('  none');
   lines.push('Locks');

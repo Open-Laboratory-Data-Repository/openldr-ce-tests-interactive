@@ -16,6 +16,7 @@ import { readControl, writeApplied, writeMark, TERMINAL } from './control.mjs';
 import { parseProgress } from './progress.mjs';
 import { readRun, writeRun, fill } from './run-folder.mjs';
 import { sectionPrompt, sectionMinutes, mcpConfig } from './section.mjs';
+import { scopeOf } from './scope.mjs';
 import { createEventLog, mapClaude, mapCodex, sessionIdOf } from './events.mjs';
 import { agentEnv } from './agent-home.mjs';
 import { startAgent as realStartAgent } from './agent-process.mjs';
@@ -232,6 +233,9 @@ export async function runChecklist({
     save({ paused: null });
   }
   for (const r of openRequests()) if (r.kind === 'note' && r.outcome === 'taking') status(r.id, 'uncertain');
+  // A partial run starts only its chosen and setup rows; the scope lives in run.json, so a resume keeps it.
+  const sc = scopeOf(record);
+  const inScope = (id) => !sc || sc.chosen.has(id) || sc.setup.has(id);
   for (const section of checklist.sections) {
     const L = section.letter;
     for (;;) {
@@ -240,7 +244,7 @@ export async function runChecklist({
       const c = check(md);
       if (c) return finish(c.code, c.reason);
       const skipped = skippedRows();
-      const todo = unscoredIds(md, section.ids).filter((id) => !skipped.includes(id));
+      const todo = unscoredIds(md, section.ids).filter((id) => !skipped.includes(id) && inScope(id));
       if (carry && (carry.section !== L || todo.length === 0)) {
         if (carry.note) { status(carry.note.id, 'not delivered'); clearControl(carry.note.id); }
         carry = null;
@@ -263,6 +267,7 @@ export async function runChecklist({
       const prompt = sectionPrompt({
         dir, template, checklistMd, notes: run.notes, letter: L, resultsMd: md, tried,
         skippedRows: skipped, skipped: carry?.skipped, note: carry?.note?.text,
+        scope: sc ? record.scope : null, reuseNote: run.notes.reuse ?? '',
       });
       const resume = carry?.resume ?? null;
       // A Codex note given in this prompt marks the first row this attempt starts.

@@ -26,18 +26,36 @@ export function sectionRows(md, letter) {
 // notes: the run settings' start, resume and resumeExtra notes. tried: an earlier try of this section began.
 // skippedRows: rows the operator skipped, left out of the rows to do. skipped: the row skipped just now, and
 // note: the operator's note for this try; each adds one line after the section note.
-export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, resultsMd, tried, skippedRows = [], skipped, note: operatorNote }) {
-  const section = parseChecklist(checklistMd).sections.find((s) => s.letter === letter);
+// scope: a partial run's { chosen, setup, install } as arrays (the run record's field), or null for a whole run.
+// Only its rows are to do; its setup rows are named, with the reuse rule when the install is reused. reuseNote
+// replaces the start note of the run's first section when the install is reused.
+export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, resultsMd, tried, skippedRows = [], skipped, note: operatorNote, scope = null, reuseNote = '' }) {
+  const checklist = parseChecklist(checklistMd);
+  const section = checklist.sections.find((s) => s.letter === letter);
   if (!section) throw new Error(`no section ${letter} in the checklist`);
-  const todo = unscoredIds(resultsMd, section.ids).filter((id) => !skippedRows.includes(id));
-  const resumed = todo.length > 0 && (todo.length < section.ids.length || tried);
+  const inScope = scope ? new Set([...scope.chosen, ...(scope.setup ?? [])]) : null;
+  const rowsHere = inScope ? section.ids.filter((id) => inScope.has(id)) : section.ids;
+  const todo = unscoredIds(resultsMd, rowsHere).filter((id) => !skippedRows.includes(id));
+  const resumed = todo.length > 0 && (todo.length < rowsHere.length || tried);
+  const reuse = scope?.install === 'reuse';
+  const firstSection = inScope ? checklist.ids.find((id) => inScope.has(id)) : null;
+  const runStartsHere = Boolean(firstSection) && checklist.rows.get(firstSection).section === letter;
+  const startNote = reuse ? (runStartsHere ? reuseNote : '') : (notes.start?.[letter] ?? '');
+  // Under reuse the section A extras (the preflight) do not apply; the reuse note stands in for them.
+  const resumeExtra = reuse ? (runStartsHere && reuseNote ? `\n\n${reuseNote}` : '') : (notes.resumeExtra?.[letter] ?? '');
+  const setupHere = todo.filter((id) => (scope?.setup ?? []).includes(id));
+  const setupLine = !setupHere.length ? ''
+    : reuse
+      ? `Setup rows: ${setupHere.join(', ')}. For each, first check its "Pass when" without doing the step. If it holds, write GIVEN with what you checked. If not, do the row as written and score it.`
+      : `Setup rows: ${setupHere.join(', ')}. They are not scored for this run's scope; do them as written.`;
   const extra = [
+    setupLine,
     ...(skipped ? [`The operator skipped ${skipped}. Leave it and go on with the next row.`] : []),
     ...(operatorNote ? [`A note from the operator: ${operatorNote}`] : []),
   ];
   const note = [resumed
-    ? fill(notes.resume ?? '', { FIRST: todo[0] }) + (notes.resumeExtra?.[letter] ?? '')
-    : (notes.start?.[letter] ?? ''), ...extra].filter(Boolean).join('\n\n');
+    ? fill(notes.resume ?? '', { FIRST: todo[0] }) + resumeExtra
+    : startNote, ...extra].filter(Boolean).join('\n\n');
   const values = {
     RUN: dir,
     RESULTS: join(dir, 'results.md'),

@@ -10,13 +10,13 @@ import { tmp, runFolderFixture } from './helpers.mjs';
 const now = new Date(2026, 11, 8, 14, 0, 0);
 const brief = 'Run {{RUN}} log {{LOG}} checkout {{CHECKOUT}} model {{MODEL}} admit {{ADMIT}} section {{SECTION}}\n';
 
-function make({ run = {}, clone = () => 'abc123', at = now, roots } = {}) {
+function make({ run = {}, clone = () => 'abc123', at = now, roots, extra = {} } = {}) {
   const src = runFolderFixture({ run, brief });
   writeFileSync(join(src, 'SOURCE.md'), 'A copy at\ncommit `cc5160760`, taken with git show.\n');
   const folder = loadChecklistFolder(src);
   const r = roots ?? { runsRoot: join(tmp(), 'runs'), operatorRoot: join(tmp(), 'operator') };
   const calls = [];
-  const made = createRunFolder({ folder, agent: 'claude', model: 'm', ...r, now: at, admitCommand: 'ti-admit', clone: (...a) => { calls.push(a); return clone(...a); } });
+  const made = createRunFolder({ folder, agent: 'claude', model: 'm', ...r, now: at, admitCommand: 'ti-admit', clone: (...a) => { calls.push(a); return clone(...a); }, ...extra });
   return { src, folder, made, calls, roots: r };
 }
 
@@ -44,8 +44,16 @@ test('run.json records the agent, model, checklist source and clone commit', () 
   const run = readRun(made.dir);
   assert.deepEqual(run, {
     checklist: 'Fixture', checklistSource: 'cc5160760', agent: 'claude', model: 'm', scope: 'all',
-    state: 'starting', startedAt: now.toISOString(), checkoutCommit: 'abc123', preflight: null, sections: {}, open: null,
+    state: 'starting', startedAt: now.toISOString(), startedBy: 'local', checkoutCommit: 'abc123', preflight: null, sections: {}, open: null,
   });
+});
+
+test('a partial run records its scope and who started it', () => {
+  const scope = { chosen: ['B2'], setup: ['A1', 'B1'], install: 'reuse' };
+  const { made } = make({ extra: { scope, by: 'tailscale:x' } });
+  const run = readRun(made.dir);
+  assert.deepEqual(run.scope, scope);
+  assert.equal(run.startedBy, 'tailscale:x');
 });
 
 test('a checklist with no checkout makes no clone', () => {

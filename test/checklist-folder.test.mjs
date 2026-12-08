@@ -225,3 +225,15 @@ for (const [what, environment, message] of badEnv) {
     assert.throws(() => loadChecklistFolder(runFolderFixture({ run: { environment } })), message);
   });
 }
+
+test('a reuse note that is not a text is refused', () => {
+  const notes = (reuse) => ({ notes: { start: {}, resume: 'r {{FIRST}}', resumeExtra: {}, reuse } });
+  assert.throws(() => loadChecklistFolder(runFolderFixture({ run: notes(5) })), /run notes reuse must be a text/);
+  assert.doesNotThrow(() => loadChecklistFolder(runFolderFixture({ run: notes('Reuse it.') })));
+});
+
+test('both shipped checklists carry a reuse note', () => {
+  assert.match(loadChecklistFolder(openldr).settings.run.notes.reuse, /^This run reuses the install in ~\/cu-test\. .*Do not do the preflight in "Before each run"\.$/);
+  const smoke = fileURLToPath(new URL('../checklists/smoke', import.meta.url));
+  assert.equal(loadChecklistFolder(smoke).settings.run.notes.reuse, 'This run reuses what an earlier run left.');
+});

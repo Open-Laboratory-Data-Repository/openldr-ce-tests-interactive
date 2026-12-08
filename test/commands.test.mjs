@@ -428,3 +428,10 @@ test('ti resume after a written page stop refuses and leaves the locks to the ru
   assert.deepEqual(listLocks(w.roots.locks).map((l) => [l.key, l.lock?.run]).sort(), before);
   assert.equal(w.calls.runner.length, 0);
 });
+
+test('status counts a partial run over its chosen and setup rows', async () => {
+  const w = world();
+  madeRun(w, { patch: { scope: { chosen: ['A1'], setup: [], install: 'clean' } } });
+  const text = await cmdStatus({ roots: w.roots, deps: w.deps });
+  assert.match(text, /0 of 1 rows scored/);
+});

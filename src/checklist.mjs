@@ -176,6 +176,7 @@ function checkRun(run, fail) {
     if (!text(server?.command)) fail(`run mcpServers ${name} needs a command`);
   }
   if (run.notes === undefined || typeof run.notes.resume !== 'string') fail('run notes needs a resume text');
+  if (run.notes.reuse !== undefined && typeof run.notes.reuse !== 'string') fail('run notes reuse must be a text');
   const bad = unknownPlaceholders(JSON.stringify(run));
   if (bad.length) fail(`run holds an unknown placeholder {{${bad[0]}}}`);
 }

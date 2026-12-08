@@ -97,3 +97,37 @@ test('section R gets an MCP server for the site and for central, and no standalo
   assert.ok(!('openldr-standalone' in cfg.mcpServers));
   assert.ok(!JSON.stringify(cfg).includes('ifExists'));
 });
+
+const scoped = (letter, scope, reuseNote = '') => sectionPrompt({ dir: RUN, template, checklistMd, notes, letter, resultsMd: fresh, tried: false, scope, reuseNote });
+
+test('a scoped prompt lists only scoped rows and names the setup rows', () => {
+  const p = scoped('B', { chosen: ['B2'], setup: ['A1', 'B1'], install: 'clean' });
+  assert.match(p, /these rows, in order: B1, B2\./);
+  assert.match(p, /Setup rows: B1\. They are not scored for this run's scope; do them as written\./);
+});
+
+test('reuse tells the agent to check Pass when first', () => {
+  const p = scoped('B', { chosen: ['B2'], setup: ['A1', 'B1'], install: 'reuse' });
+  assert.match(p, /Setup rows: B1\. For each, first check its "Pass when" without doing the step\. If it holds, write GIVEN with what you checked\. If not, do the row as written and score it\./);
+});
+
+test('reuse replaces the start note of the run\'s first section with the reuse note', () => {
+  const scope = { chosen: ['B2'], setup: ['A1', 'A2', 'A3', 'A4', 'A5'], install: 'reuse' };
+  const a = scoped('A', scope, 'REUSE-NOTE');
+  assert.match(a, /REUSE-NOTE/);
+  assert.equal(a.includes(notes.start.A), false);
+  assert.doesNotMatch(scoped('B', scope, 'REUSE-NOTE'), /REUSE-NOTE/);
+  // Clean keeps the start note.
+  assert.equal(scoped('A', { ...scope, install: 'clean' }, 'REUSE-NOTE').includes(notes.start.A), true);
+});
+
+test('a scoped section with no scoped rows has nothing to do', () => {
+  assert.match(scoped('C', { chosen: ['B2'], setup: ['A1'], install: 'clean' }), /these rows, in order: \./);
+});
+
+test('a resumed section under reuse gets no preflight extra', () => {
+  const scope = { chosen: ['B2'], setup: ['A1', 'A2', 'A3', 'A4', 'A5'], install: 'reuse' };
+  const p = sectionPrompt({ dir: RUN, template, checklistMd, notes, letter: 'A', resultsMd: fresh, tried: true, scope, reuseNote: 'REUSE-NOTE' });
+  assert.equal(p.includes(notes.resumeExtra.A.trim()), false);
+  assert.match(p, /REUSE-NOTE/);
+});

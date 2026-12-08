@@ -1061,3 +1061,57 @@ test('a Stop while a skip is being applied keeps the skip applied, as its mark s
   assert.equal(outcome(dir, sid), 'applied');
   assert.equal(outcome(dir, tid), 'applied');
 });
+
+// Scope on the mini checklist: B2 chosen needs B1 needs A1 (root). A2 is outside the scope.
+const SCOPE = { chosen: ['B2'], setup: ['A1', 'B1'], install: 'clean' };
+
+test('a scoped run never starts an out-of-scope row', async () => {
+  const dir = makeRun();
+  writeRun(dir, { scope: SCOPE });
+  const a = fakeAgent([passAll(['A1']), passAll(['B1', 'B2'])]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 2);
+  assert.match(runnerText(dir), /section A try 1 start: A1\n/);
+  assert.match(runnerText(dir), /section B try 1 start: B1, B2\n/);
+  assert.doesNotMatch(runnerText(dir), /start: .*A2/);
+  const run = readRun(dir);
+  assert.equal(run.state, 'finished');
+  assert.match(readFileSync(join(dir, 'results.md'), 'utf8'), /^\| A2 \| *\|/m);
+  const text = JSON.parse(a.calls[0].input).message.content[0].text;
+  assert.match(text, /Rows: A1\./);
+});
+
+test('a section with no scoped rows left is not started', async () => {
+  const dir = makeRun();
+  writeRun(dir, { scope: { chosen: ['A2'], setup: ['A1'], install: 'clean' } });
+  const a = fakeAgent([passAll(['A1', 'A2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.equal(a.calls.length, 1);
+  assert.ok(!existsSync(join(dir, 'attempts', 'B')));
+});
+
+test('a resumed scoped run keeps its scope and never starts an out-of-scope row', async () => {
+  const dir = makeRun();
+  writeRun(dir, { scope: SCOPE, state: 'stopped', sections: { A: { tries: 1, interrupted: 0, sessions: [], exits: [0], complete: ['A1'] } } });
+  helpers(dir).score('A1', 'PASS');
+  const a = fakeAgent([passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+  assert.equal(a.calls.length, 1);
+  assert.equal(a.calls[0].env.TI_ATTEMPT, 'B-1');
+  assert.deepEqual(readRun(dir).scope, SCOPE);
+  assert.doesNotMatch(runnerText(dir), /start: .*A2/);
+});
+
+test('a reuse run gives its first section the reuse note in place of the start note', async () => {
+  const dir = makeRun();
+  writeRun(dir, { scope: { ...SCOPE, install: 'reuse' } });
+  const s = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
+  s.run.notes.reuse = 'Reuse note.';
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify(s));
+  const a = fakeAgent([passAll(['A1']), passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a)).code, 0);
+  const text = JSON.parse(a.calls[0].input).message.content[0].text;
+  assert.match(text, /Reuse note\./);
+  assert.doesNotMatch(text, /Start note for A\./);
+});
