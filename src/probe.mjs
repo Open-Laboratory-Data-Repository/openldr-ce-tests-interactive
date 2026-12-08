@@ -6,8 +6,11 @@ import { readFileSync, writeFileSync, readdirSync, lstatSync, readlinkSync, mkdt
 import { join, delimiter } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawn as nodeSpawn } from 'node:child_process';
-import { AGENTS } from './agent-home.mjs';
+import { execFileSync } from 'node:child_process';
+import { AGENTS, agentEnv, prepareHome } from './agent-home.mjs';
+import * as claudeStream from './streams/claude.mjs';
+import * as codexStream from './streams/codex.mjs';
+import { startAgent } from './agent-process.mjs';
 import { isInside } from './paths.mjs';
 
 export const PROBE_PROMPT = 'Count the instruction files, memory files and hook messages in your context, other than your own built-in system instructions. Do not repeat any of their text. If there are none, reply with exactly NONE; otherwise reply with only the number.';
@@ -245,18 +248,44 @@ export function probePassed(home, fingerprint) {
   return p?.pass === true && p.fingerprint === fingerprint;
 }
 
-// Runs a command with input on stdin and collects its stdout lines. Task 8's process runner takes over
-// for section runs; the probe only needs this.
+// Runs the probe through the same process runner as a section run, and collects its JSON lines.
 function defaultSpawn({ bin, args, env, cwd, input, timeoutMs = 600000 }) {
-  return new Promise((done, fail) => {
-    // env is the whole environment (agentEnv builds it); nothing of the runner's own is added.
-    const child = nodeSpawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], timeout: timeoutMs });
-    let out = '';
-    child.stdout.setEncoding('utf8').on('data', (d) => { out += d; });
-    child.on('error', fail);
-    child.on('close', (code) => done({ code, lines: out.split('\n').filter(Boolean) }));
-    child.stdin.end(input ?? '');
-  });
+  const objs = [];
+  const a = startAgent({ bin, args, env, cwd, input, limitMs: timeoutMs, graceMs: 10000, onJson: (o) => objs.push(o) });
+  return a.done.then(({ code, survivors, timedOut, stopped }) => ({ code, objs, survivors, timedOut, stopped }));
+}
+
+// The probe's command: a section run's command builder and flags, an empty MCP config, no extra
+// folders, and the agent's own environment.
+export function probeCommand(agent, { run, home, cwd, prompt, base = process.env }) {
+  const a = run.agents[agent];
+  const env = agentEnv(agent, { home, base });
+  if (agent === 'claude') {
+    const mcpConfig = join(cwd, 'mcp.json');
+    writeFileSync(mcpConfig, `${JSON.stringify({ mcpServers: {} })}\n`, { mode: 0o600 });
+    const c = claudeStream.command({ bin: a.bin ?? 'claude', model: a.model, mcpConfig, addDirs: [], allowedTools: run.allowedTools ?? [], cwd });
+    return { bin: c.bin, args: c.args, env, input: claudeStream.input(prompt) };
+  }
+  const c = codexStream.command({ bin: a.bin ?? 'codex', model: a.model, mcpServers: {}, cwd });
+  return { bin: c.bin, args: c.args, env, input: prompt };
+}
+
+// `codex debug prompt-input` with the run's isolating flags; it renders the model prompt without a model call.
+export function codexPromptArgs({ model }) {
+  return ['debug', 'prompt-input', '-c', `model=${JSON.stringify(model)}`, '-c', 'approval_policy="never"',
+    '-c', 'sandbox_mode="danger-full-access"', ...codexStream.ISOLATION];
+}
+
+// Prepares the agent home and runs the real probe for one agent of a checklist's run settings.
+export async function probeAgent(agent, { run, root, source, now = new Date() }) {
+  const { dir: home } = prepareHome(agent, { root, source });
+  const a = run.agents[agent];
+  const prompt = agent === 'codex'
+    ? ({ cwd }) => execFileSync(resolveBin(a.bin ?? 'codex'), codexPromptArgs({ model: a.model }), {
+      cwd, env: agentEnv('codex', { home }), encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024,
+    })
+    : undefined;
+  return runProbe(agent, { home, now, prompt, command: ({ cwd, prompt: p }) => probeCommand(agent, { run, home, cwd, prompt: p }) });
 }
 
 // The probe's own session transcript is removed, so nothing it said stays in the agent home. Only a file
@@ -288,11 +317,15 @@ export async function runProbe(agent, { home, command, spawn = defaultSpawn, pro
     try {
       v = v ?? cliVersion(cmd.bin);
       fingerprint = probeFingerprint(agent, { bin: cmd.bin, args: cmd.args, home, env: cmd.env, cwd, version: v });
-      const { code, lines } = await spawn({ ...cmd, cwd });
-      const objs = lines.flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+      const got = await spawn({ ...cmd, cwd });
+      const { code } = got;
+      const objs = got.objs ?? (got.lines ?? []).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
       forgetSession(agent, home, cwd, objs);
       const rendered = agent === 'codex' && prompt ? await prompt({ cwd }) : undefined;
       judged = judgeProbe({ agent, code, objs, canaries: cs ?? canaries(), homeFiles: homeFiles(agent, home), prompt: rendered, home });
+      // Anything left running after the probe fails it; the PIDs themselves are not recorded.
+      if (got.timedOut || got.stopped) judged = { ...judged, pass: false, reasons: [...judged.reasons, 'the configuration check did not finish on its own'] };
+      if (got.survivors?.length) judged = { ...judged, pass: false, reasons: [...judged.reasons, 'processes outlived the configuration check'] };
     } catch (e) {
       judged = { pass: false, reasons: [`the configuration check could not run (${/^[A-Z0-9_]+$/.test(e?.code ?? '') ? e.code : 'error'})`], found: [] };
     }

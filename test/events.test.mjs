@@ -218,3 +218,12 @@ test('a tool whose output is arbitrary file text, logs or headers keeps its resu
     assert.equal(cleanEvent(result('Authorization: Opaque9Header', name), o).text, '[hidden]', name);
   }
 });
+
+test('a stderr line reported by size only keeps its size', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ti-events-'));
+  const file = join(dir, 'events.jsonl');
+  const log = createEventLog(file, { section: 'A' });
+  log.stderr(null, 99999);
+  const [rec] = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.match(rec.text, /99999 bytes was too long/);
+});

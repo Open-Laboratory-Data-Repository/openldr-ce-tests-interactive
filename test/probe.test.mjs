@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodS
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { canaries, judgeProbe, runProbe, probeFingerprint, probePassed, PROBE_PROMPT } from '../src/probe.mjs';
+import { canaries, judgeProbe, runProbe, probeFingerprint, probePassed, PROBE_PROMPT, probeCommand, codexPromptArgs } from '../src/probe.mjs';
+import { ISOLATION } from '../src/streams/codex.mjs';
 import { secretLines } from '../src/results.mjs';
 import { tmp } from './helpers.mjs';
 
@@ -302,4 +303,60 @@ test('the stream cleaner keeps the last good fixture when a sign-in value remain
   assert.equal(ok.status, 0);
   assert.equal(readFileSync(out, 'utf8'), '{"text":"clean"}\n');
   assert.deepEqual(readdirSync(dir).sort(), ['fixture.jsonl', 'raw.jsonl']);
+});
+
+const RUN = { agents: { claude: { model: 'claude-sonnet-5-5' }, codex: { model: 'gpt-6.2-sol', bin: '/opt/codex' } }, allowedTools: ['Bash', 'Read', 'mcp__cu-browser'] };
+
+test('the probe is built with a section run\'s flags, an empty MCP config and the agent environment', () => {
+  const h = home('claude');
+  const cwd = tmp();
+  const c = probeCommand('claude', { run: RUN, home: h, cwd, prompt: PROBE_PROMPT, base: { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'x', HOME: '/home/u' } });
+  assert.equal(c.bin, 'claude');
+  assert.deepEqual(c.args.slice(0, 7), ['-p', '--model', 'claude-sonnet-5-5', '--setting-sources', 'project', '--mcp-config', join(cwd, 'mcp.json')]);
+  assert.ok(c.args.includes('--strict-mcp-config'));
+  assert.ok(!c.args.includes('--add-dir'));
+  assert.equal(c.args[c.args.indexOf('--allowedTools') + 1], 'Bash Read mcp__cu-browser');
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'mcp.json'), 'utf8')), { mcpServers: {} });
+  assert.deepEqual(c.env, { PATH: '/usr/bin', HOME: '/home/u', CLAUDE_CONFIG_DIR: h, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  assert.equal(JSON.parse(c.input).message.content[0].text, PROBE_PROMPT);
+
+  const x = probeCommand('codex', { run: RUN, home: h, cwd, prompt: PROBE_PROMPT, base: { PATH: '/usr/bin' } });
+  assert.equal(x.bin, '/opt/codex');
+  for (const f of ISOLATION) assert.ok(x.args.includes(f), f);
+  assert.ok(!x.args.some((a) => a.startsWith('mcp_servers.')));
+  assert.equal(x.input, PROBE_PROMPT);
+  assert.deepEqual(x.env, { PATH: '/usr/bin', CODEX_HOME: h });
+});
+
+test('the Codex prompt is rendered with the same isolating flags and the run model', () => {
+  const args = codexPromptArgs({ model: 'gpt-6.2-sol' });
+  assert.deepEqual(args.slice(0, 2), ['debug', 'prompt-input']);
+  assert.ok(args.includes('model="gpt-6.2-sol"'));
+  assert.ok(args.includes('approval_policy="never"'));
+  assert.ok(args.includes('sandbox_mode="danger-full-access"'));
+  for (const f of ISOLATION) assert.ok(args.includes(f), f);
+  assert.ok(!args.includes('-m'));
+});
+
+test('a probe that leaves processes behind fails with a fixed reason', async () => {
+  const h = home('claude');
+  const r = await runProbe('claude', {
+    home: h, version: '2.1.337', canaries: [],
+    command: ({ cwd }) => ({ bin: process.execPath, args: [cwd], env: {}, input: 'q' }),
+    spawn: async () => ({ code: 0, objs: claudeObjs(), survivors: [4242, 4343] }),
+  });
+  assert.equal(r.pass, false);
+  assert.ok(r.reasons.includes('processes outlived the configuration check'));
+  assert.ok(!JSON.stringify(r).includes('4242'));
+});
+
+test('a probe that ran out of time fails even with exit code 0 and a passing stream', async () => {
+  const h = home('claude');
+  const r = await runProbe('claude', {
+    home: h, version: '2.1.337', canaries: [],
+    command: ({ cwd }) => ({ bin: process.execPath, args: [cwd], env: {}, input: 'q' }),
+    spawn: async () => ({ code: 0, objs: claudeObjs(), survivors: [], timedOut: true, stopped: 'time limit' }),
+  });
+  assert.equal(r.pass, false);
+  assert.ok(r.reasons.includes('the configuration check did not finish on its own'));
 });

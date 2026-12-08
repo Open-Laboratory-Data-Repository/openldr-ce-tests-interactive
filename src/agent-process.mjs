@@ -1,0 +1,173 @@
+// Runs one agent in its own process group: input on stdin, JSON lines from stdout, cleaned stderr
+// lines, a wall clock, and a list of anything left in the group when the agent exits. Only this
+// group is ever signalled.
+import { spawn } from 'node:child_process';
+import { readdirSync, readFileSync, appendFileSync } from 'node:fs';
+
+const STDOUT_LINE_MAX = 1024 * 1024;
+const STDERR_LINE_MAX = 64 * 1024;
+const PIPE_WAIT_MS = 2000;
+
+// Splits a byte stream on "\n" without holding more than max bytes of one line. A longer line is
+// reported once, by its full size, when it ends.
+export function lineSplitter(max, onLine, onOver) {
+  let parts = [];
+  let held = 0;
+  let skipping = false;
+  let skipped = 0;
+  return {
+    push(chunk) {
+      let rest = chunk;
+      for (;;) {
+        const i = rest.indexOf(10);
+        if (i < 0) {
+          if (skipping) skipped += rest.length;
+          else if (rest.length) {
+            parts.push(rest);
+            held += rest.length;
+            if (held > max) { skipping = true; skipped = held; parts = []; held = 0; }
+          }
+          return;
+        }
+        const part = rest.subarray(0, i);
+        if (skipping) {
+          onOver(skipped + part.length);
+          skipping = false;
+          skipped = 0;
+        } else {
+          const line = parts.length ? Buffer.concat([...parts, part]) : part;
+          parts = [];
+          held = 0;
+          if (line.length > max) onOver(line.length); else onLine(line);
+        }
+        rest = rest.subarray(i + 1);
+      }
+    },
+    end() {
+      if (skipping) onOver(skipped);
+      else if (held) onLine(Buffer.concat(parts));
+      parts = [];
+      held = 0;
+      skipping = false;
+    },
+  };
+}
+
+// Live members of a process group from /proc/<pid>/stat: field 5 is the group, field 22 the start time
+// (zombies left out).
+function readGroup(pgid, procRoot) {
+  const out = [];
+  let names = [];
+  try { names = readdirSync(procRoot); } catch { return out; }
+  for (const n of names) {
+    if (!/^[0-9]+$/.test(n)) continue;
+    let stat;
+    try { stat = readFileSync(`${procRoot}/${n}/stat`, 'utf8'); } catch { continue; }
+    const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (Number(f[2]) === pgid && f[0] !== 'Z') out.push({ pid: Number(n), start: f[19] });
+  }
+  return out.sort((a, b) => a.pid - b.pid);
+}
+
+export function groupMembers(pgid, procRoot = '/proc') {
+  return readGroup(pgid, procRoot).map((m) => m.pid);
+}
+
+// "pid:start" for each member: a process is the same one only if both match.
+export function groupIdentities(pgid, procRoot = '/proc') {
+  return new Set(readGroup(pgid, procRoot).map((m) => `${m.pid}:${m.start}`));
+}
+
+// The group is still the agent's own only while a member seen before is alive. A group ID cannot be
+// reused while any member of the old group lives, so one known member proves continuity.
+export function sameGroup(pgid, known, procRoot = '/proc') {
+  return readGroup(pgid, procRoot).some((m) => known.has(`${m.pid}:${m.start}`));
+}
+
+export function startAgent({
+  bin, args = [], env, cwd, input = '', limitMs, graceMs = 120000, rawStderr, procRoot = '/proc',
+  onJson = () => {}, onUnreadable = () => {}, onStderr = () => {},
+}) {
+  const child = spawn(bin, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const pgid = child.pid;
+  let timedOut = false;
+  let stopped = null;
+  let finished = false;
+  let killTimer = null;
+
+  // Signals only the agent's own group, and only while a member known to be of it still lives.
+  const known = new Set();
+  const learn = () => { if (pgid) for (const id of groupIdentities(pgid, procRoot)) known.add(id); };
+  learn();
+  const signal = (sig) => {
+    if (!pgid || pgid <= 1 || !sameGroup(pgid, known, procRoot)) return;
+    try { process.kill(-pgid, sig); } catch { /* the group is gone */ }
+  };
+  // After an explicit stop or the wall clock, SIGKILL follows the grace even when the leader has
+  // already exited, so a worker that ignores SIGTERM does not outlive the stop.
+  let killed = null;
+  const killedNow = new Promise((r) => { killed = r; });
+  const stop = (reason = 'stopped') => {
+    if (finished || stopped) return;
+    stopped = reason;
+    // Workers the agent started are learned only while a member known since the spawn still lives.
+    if (sameGroup(pgid, known, procRoot)) learn();
+    signal('SIGTERM');
+    killTimer = setTimeout(() => { signal('SIGKILL'); killed(); }, graceMs);
+  };
+  const limitTimer = limitMs ? setTimeout(() => { timedOut = true; stop('time limit'); }, limitMs) : null;
+
+  const out = lineSplitter(STDOUT_LINE_MAX, (buf) => {
+    const s = buf.toString('utf8');
+    if (s.trim() === '') return;
+    let obj;
+    try { obj = JSON.parse(s); } catch { onUnreadable(buf.length); return; }
+    onJson(obj);
+  }, onUnreadable);
+  const err = lineSplitter(STDERR_LINE_MAX, (buf) => onStderr(buf.toString('utf8'), buf.length), (size) => onStderr(null, size));
+
+  const done = new Promise((resolve, reject) => {
+    child.on('error', (e) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(limitTimer);
+      clearTimeout(killTimer);
+      reject(e);
+    });
+    if (!pgid) return;
+    let outClosed = false;
+    let errClosed = false;
+    child.stdout.on('data', (c) => out.push(c));
+    child.stderr.on('data', (c) => {
+      if (rawStderr) appendFileSync(rawStderr, c, { mode: 0o600 });
+      err.push(c);
+    });
+    child.stdout.on('close', () => { outClosed = true; });
+    child.stderr.on('close', () => { errClosed = true; });
+    child.on('exit', (code, sig) => {
+      clearTimeout(limitTimer);
+      // A survivor may still hold the pipes: wait a little for them, then read what came.
+      const started = Date.now();
+      const report = () => resolve({ code, signal: sig, timedOut, stopped, survivors: groupMembers(pgid, procRoot) });
+      const finish = async () => {
+        if (!(outClosed && errClosed) && Date.now() - started < PIPE_WAIT_MS) { setTimeout(finish, 20); return; }
+        finished = true;
+        child.stdout.destroy();
+        child.stderr.destroy();
+        out.end();
+        err.end();
+        if (stopped && sameGroup(pgid, known, procRoot)) {
+          // The stop is not over until the group's SIGKILL; then give the kernel a moment to reap.
+          await killedNow;
+          for (let i = 0; i < 50 && groupMembers(pgid, procRoot).length; i += 1) await new Promise((r) => setTimeout(r, 20));
+        } else clearTimeout(killTimer);
+        report();
+      };
+      finish();
+    });
+  });
+  child.stdin.on('error', () => { /* the agent closed its input */ });
+  if (pgid) child.stdin.end(input);
+
+  return { pid: child.pid, pgid, done, stop };
+}

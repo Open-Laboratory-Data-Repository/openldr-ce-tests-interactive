@@ -367,9 +367,10 @@ export function createEventLog(file, { section, rowOf = () => null, attemptOf = 
     },
     unreadable: (size) => write(unreadable(size, 'could not be read')),
     // The whole line is cleaned before the safe text is cut, so a value across the cut is still found.
-    stderr: (line) => {
+    // size: the line's byte size; startAgent passes a line over its own cap as (null, size).
+    stderr: (line, size = line === null ? 0 : Buffer.byteLength(String(line))) => {
+      if (line === null) return write({ kind: 'system', text: `A stderr line of ${Number(size) || 0} bytes was too long to show.` });
       const s = String(line);
-      const size = Buffer.byteLength(s);
       if (size > STDERR_LINE_MAX) return write({ kind: 'system', text: `A stderr line of ${size} bytes was too long to show.` });
       return write({ kind: 'system', text: cleanBlock(s).slice(0, STDERR_MAX) });
     },
