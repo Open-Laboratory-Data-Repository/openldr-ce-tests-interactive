@@ -105,6 +105,14 @@ test('problems list broken rows, rows left without END, and rows the checklist l
   assert.ok(v.problems.includes('Z1: in the run\'s checklist but not in this one'));
 });
 
+test('kitAlive counts only a runner working in the watched kit folder', () => {
+  const kit = tmp();
+  const other = tmp();
+  assert.equal(kitAlive({ dir: kit, procRoot: fakeProc([{ cmd: 'bash\0run-all.sh\0', cwd: kit }]) }), true);
+  assert.equal(kitAlive({ dir: kit, procRoot: fakeProc([{ cmd: 'bash\0run-all.sh\0', cwd: other }]) }), false);
+  assert.equal(kitAlive({ dir: kit, procRoot: fakeProc(['bash\0run-all.sh\0']) }), false);
+});
+
 test('kitAlive finds run-all.sh in a fake /proc', () => {
   assert.equal(kitAlive({ procRoot: fakeProc(['bash\0run-all.sh\0']) }), true);
   assert.equal(kitAlive({ procRoot: fakeProc(['bash\0/x/run-section.sh\0B\0']) }), true);

@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,11 +26,14 @@ export function fixtureFolder(overrides = {}) {
 }
 
 // A fake /proc with one numbered folder per command line.
+// An entry is a command line, or { cmd, cwd } to give the process a working folder.
 export function fakeProc(cmdlines) {
   const dir = tmp();
-  cmdlines.forEach((line, i) => {
+  cmdlines.forEach((entry, i) => {
+    const { cmd, cwd } = typeof entry === 'string' ? { cmd: entry } : entry;
     mkdirSync(join(dir, String(100 + i)));
-    writeFileSync(join(dir, String(100 + i), 'cmdline'), line);
+    writeFileSync(join(dir, String(100 + i), 'cmdline'), cmd);
+    if (cwd) symlinkSync(cwd, join(dir, String(100 + i), 'cwd'));
   });
   return dir;
 }

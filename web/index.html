@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Checklist run</title>
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header class="eyeline">
+  <div class="shell brand">
+    <span class="mark" aria-hidden="true">▤</span><span>Tests interactive</span><span class="divider">/</span><span class="muted">Checklist runs</span>
+    <span class="example" id="link" role="status">Connecting</span>
+  </div>
+</header>
+<main class="shell" data-tab="now">
+  <div class="title-row">
+    <div>
+      <h1 id="title">Checklist run</h1>
+      <p class="title-meta"><span id="run-state" class="state" data-mode="idle">Waiting</span><span aria-hidden="true">·</span><span id="model"></span><span class="tag-ro">Read only</span></p>
+    </div>
+  </div>
+  <div id="banners" class="banners" role="status"></div>
+  <div class="metrics" aria-label="Run summary">
+    <div class="metric"><div class="metric-name">Scored rows</div><div class="metric-value" id="m-scored">0 / 0</div><small id="m-counts"></small></div>
+    <div class="metric"><div class="metric-name">Unattended score</div><div class="metric-value" id="m-unattended">0</div><small id="m-agent"></small></div>
+    <div class="metric"><div class="metric-name">CLI only</div><div class="metric-value" id="m-cli">0</div><small id="m-cli-of"></small></div>
+    <div class="metric"><div class="metric-name">Baseline</div><div class="metric-value" id="m-base">0</div><small id="m-coverage"></small></div>
+  </div>
+  <nav class="tabs" aria-label="Run sections" role="tablist">
+    <button id="tab-now" role="tab" aria-controls="view-now" aria-selected="true" data-tab="now">Now</button>
+    <button id="tab-rows" role="tab" aria-controls="view-rows" aria-selected="false" tabindex="-1" data-tab="rows">Rows</button>
+    <button id="tab-results" role="tab" aria-controls="view-results" aria-selected="false" tabindex="-1" data-tab="results">Results</button>
+  </nav>
+  <div class="grid">
+    <div class="stack">
+      <div class="pane stack" id="view-now" data-pane="now" role="tabpanel" aria-labelledby="tab-now">
+        <section class="card card-pad active" aria-labelledby="current-step">
+          <div class="head"><span class="current">Current row</span><small id="current-section"></small></div>
+          <h2 id="current-step" class="step"><span class="row-id" id="current-id"></span><span id="current-text">No row is open.</span></h2>
+          <dl class="criteria" id="current-criteria" hidden>
+            <div><dt>Pass when</dt><dd id="current-pass"></dd></div>
+            <div><dt>Needs</dt><dd id="current-needs"></dd></div>
+          </dl>
+          <div id="current-time" hidden>
+            <div class="progress-line"><small id="current-clock"></small><small id="current-started"></small></div>
+            <progress id="current-progress" value="0" max="1"></progress>
+          </div>
+        </section>
+        <section class="card card-pad" aria-labelledby="activity-title">
+          <div class="head"><h2 id="activity-title">Agent activity</h2><small>Latest first</small></div>
+          <div class="activity" id="activity"></div>
+        </section>
+      </div>
+    </div>
+    <aside class="stack" aria-label="Checklist overview">
+      <section class="card card-pad pane" id="view-rows" data-pane="rows" role="tabpanel" aria-labelledby="tab-rows">
+        <div class="head"><h2 id="rows-title">Checklist rows</h2><small id="rows-count"></small></div>
+        <div class="rows" id="rows"></div>
+      </section>
+      <section class="card card-pad pane" id="view-results" data-pane="results" role="tabpanel" aria-labelledby="tab-results">
+        <div class="head"><h2 id="results-title">Results</h2><small id="verdict-count"></small></div>
+        <p class="mobile-score muted" id="mobile-score"></p>
+        <div id="problems" class="problems"></div>
+        <div class="verdicts" id="verdicts"></div>
+      </section>
+    </aside>
+  </div>
+</main>
+<dialog id="row-dialog" aria-labelledby="row-title">
+  <h2 id="row-title"></h2>
+  <p id="row-step"></p>
+  <dl class="facts">
+    <dt>Pass when</dt><dd id="row-pass"></dd>
+    <dt>State</dt><dd id="row-state"></dd>
+    <dt>Score</dt><dd id="row-score"></dd>
+    <dt>Via</dt><dd id="row-via"></dd>
+  </dl>
+  <h3 class="ev-title">Evidence</h3>
+  <div id="row-evidence" class="ev-list"></div>
+  <div id="evidence-view" class="ev-view" aria-live="polite"></div>
+  <div class="dialog-actions"><button type="button" data-close>Close</button></div>
+</dialog>
+</body>
+</html>

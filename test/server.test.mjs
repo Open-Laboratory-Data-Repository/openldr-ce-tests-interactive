@@ -75,6 +75,8 @@ test('the run view is served with its evidence mode and safe headers', async () 
   assert.equal(v.evidenceMode, 'held');
   assert.equal(v.dir, undefined);
   assert.match(res.headers['content-security-policy'], /default-src 'self'/);
+  // Evidence images are shown from the bytes already checked, through a short-lived blob URL.
+  assert.match(res.headers['content-security-policy'], /img-src 'self' blob:/);
   assert.equal(res.headers['x-content-type-options'], 'nosniff');
 });
 

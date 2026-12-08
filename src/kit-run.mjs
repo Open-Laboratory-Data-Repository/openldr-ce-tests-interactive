@@ -1,5 +1,5 @@
 // Builds a RunView from the folder of a run made by the openldr_ce kit (~/cli-run). Read only.
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { parseChecklist } from './checklist.mjs';
@@ -68,15 +68,19 @@ export function kitRunIdentity(dir) {
   return 'kit:' + createHash('sha256').update(JSON.stringify([model, started])).digest('hex').slice(0, 16);
 }
 
-// True when a kit runner process is alive. Reads /proc only; never signals anything.
-export function kitAlive({ procRoot = '/proc' } = {}) {
+// True when a kit runner process is alive. With dir, only a runner whose working folder is that kit folder
+// counts, so watching another folder never borrows a live run. Reads /proc only; never signals anything.
+export function kitAlive({ procRoot = '/proc', dir } = {}) {
+  let want = null;
+  if (dir !== undefined) { try { want = realpathSync(dir); } catch { return false; } }
   let pids;
   try { pids = readdirSync(procRoot).filter((p) => /^\d+$/.test(p)); } catch { return false; }
   for (const pid of pids) {
     try {
       const cmd = readFileSync(join(procRoot, pid, 'cmdline'), 'utf8');
-      if (/(^|[\0/])run-(all|section)\.sh(\0|$)/.test(cmd)) return true;
-    } catch { /* the process ended while we looked */ }
+      if (!/(^|[\0/])run-(all|section)\.sh(\0|$)/.test(cmd)) continue;
+      if (want === null || realpathSync(join(procRoot, pid, 'cwd')) === want) return true;
+    } catch { /* the process ended while we looked, or its folder cannot be read */ }
   }
   return false;
 }
@@ -125,7 +129,7 @@ function baselineScore(ids, rows, column) {
   return { score, covers };
 }
 
-export function loadKitRun({ dir, folder, now = new Date(), alive = kitAlive() }) {
+export function loadKitRun({ dir, folder, now = new Date(), alive = kitAlive({ dir }) }) {
   const { checklist, settings } = folder;
   const problems = [];
   const present = existsSync(join(dir, 'results.md'));

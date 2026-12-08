@@ -20,7 +20,7 @@ const MODES = ['open', 'held', 'strict'];
 const BODY_MAX = 4096;
 const PING_MS = 15000;
 const SECURITY = {
-  'content-security-policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'content-security-policy': "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
 };
@@ -51,7 +51,7 @@ export function createServer({ kitDir, folder, stateDir, evidenceMode, identify,
   const origins = () => (typeof allowedOrigins === 'function' ? allowedOrigins() : allowedOrigins);
   const ids = folder.checklist.ids;
   const evidenceDir = join(kitDir, 'evidence');
-  const view = () => loadKitRun({ dir: kitDir, folder, alive: alive ?? kitAlive() });
+  const view = () => loadKitRun({ dir: kitDir, folder, alive: alive ?? kitAlive({ dir: kitDir }) });
   // The page gets the view without the folder path on this computer.
   const full = () => {
     const { dir: _dir, ...rest } = view();
