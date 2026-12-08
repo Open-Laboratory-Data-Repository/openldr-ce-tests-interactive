@@ -636,3 +636,19 @@ body[data-ui-scroll-lock] {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* Compare: cells wrap, so both sides fit a phone without scrolling sideways. */
+.compare-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.compare-table th,
+.compare-table td {
+  white-space: normal;
+  overflow-wrap: break-word;
+  vertical-align: top;
+}
+.compare-table th:first-child,
+.compare-table td:first-child {
+  width: 34%;
+}

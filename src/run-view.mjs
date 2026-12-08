@@ -170,6 +170,8 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     return progress.rows.get(rid)?.endedAt ? 'ended' : 'todo';
   };
 
+  // The baseline verdict of a row, or none when the run's wording of it cannot be vouched for.
+  const baselineOf = (rid) => (unverified.has(rid) ? '' : checklist.rows.get(rid)?.baseline?.[settings.baseline.column] ?? '');
   const rows = checklist.ids.map((rid) => {
     const row = wording(rid);
     const s = scores.get(rid) ?? { score: '', via: '', note: '' };
@@ -188,13 +190,21 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       endedAt: p?.endedAt ?? null,
       noEnd: progress.noEnd.includes(rid),
       evidence: labelled(rid, evidence.get(rid)),
+      baseline: bounded(baselineOf(rid), LABEL_MAX),
     };
   });
 
   const sc = computeScores({
     ids: checklist.ids, rows: checklist.rows, scores, marks,
-    baseline: (rid) => (unverified.has(rid) ? '' : checklist.rows.get(rid)?.baseline?.[settings.baseline.column] ?? ''),
+    baseline: baselineOf,
   });
+  // Each row's verdict as the unattended score counts it: '' when it adds nothing (unscored, or past the cutoff).
+  // compared: the row is in the baseline comparison set, the rows both baseline numbers count.
+  const inBaseline = new Set(sc.compared);
+  for (const r of rows) {
+    r.unattended = sc.unattendedOf[r.id] ?? '';
+    r.compared = inBaseline.has(r.id);
+  }
   const skipped = new Set(sc.skipped);
   let cliOnly = 0;
   for (const rid of checklist.ids) {

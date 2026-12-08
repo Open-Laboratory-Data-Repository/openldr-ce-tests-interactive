@@ -26,6 +26,7 @@ import {
 import { whenStarted } from "../view.mjs";
 import { Run } from "./run";
 import { Library } from "./library";
+import { Compare } from "./compare";
 function Runs({ status }) {
   const [list, setList] = useState(null),
     [error, setError] = useState(false),
@@ -67,9 +68,14 @@ function Runs({ status }) {
       <HeaderBlock
         title="Checklist runs"
         action={
-          <Link variant="default" href="/?checklists&start">
-            Run checklist
-          </Link>
+          <div className="controls">
+            <Link variant="outline" href="/?compare">
+              Compare runs
+            </Link>
+            <Link variant="default" href="/?checklists&start">
+              Run checklist
+            </Link>
+          </div>
         }
       />
       {error ? (
@@ -269,6 +275,8 @@ function App() {
             <Library />
           ) : id ? (
             <Run id={id} status={setStatus} />
+          ) : query.has("compare") ? (
+            <Compare status={setStatus} />
           ) : (
             <Runs status={setStatus} />
           )}

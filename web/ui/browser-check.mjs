@@ -82,6 +82,7 @@ try {
     let releases = 0,
       version = "v1";
     const controls = [];
+    const compares = [];
     await p.exposeFunction("reportPolicyViolation", (v) =>
       errors.push("CSP: " + v),
     );
@@ -144,6 +145,30 @@ try {
         });
       }
       if (path === "/api/runs/example") return route.fulfill({ json: v });
+      if (path === "/api/runs")
+        return route.fulfill({ json: [
+          { id: "example", title: "Smoke", agent: "claude", state: "finished", startedAt: current.startedAt },
+          { id: "other", title: "Smoke", agent: "codex", state: "finished", startedAt: current.startedAt },
+        ] });
+      if (path === "/api/compare") {
+        const q = new URL(req.url()).searchParams;
+        compares.push([q.get("a"), q.get("b")]);
+        const side = (id) => ({ id, title: "Smoke", label: id === "baseline" ? "Reference" : "", agent: id === "baseline" ? "" : id === "other" ? "codex" : "claude", model: "", startedAt: "", scores: id === "baseline" ? null : { agent: 2, unattended: 1, reviewed: 2, scored: 3, total: 3, cutoff: id === "example" ? "A1" : null } });
+        const plain = (score, via) => ({ score, via, skipped: false, helped: false, counts: null });
+        if (q.get("b") === "baseline")
+          return route.fulfill({ json: {
+            a: side(q.get("a")), b: side("baseline"), covers: 2, total: 3,
+            pair: { unattended: -7, baseline: 9, covers: 2, total: 3, cutoff: "A1" },
+            rows: [{ id: "A2", step: "Start the service", a: { score: "PASS", via: "CLI", skipped: true, helped: false, counts: "fail" }, b: plain("PASS", "") }],
+          } });
+        return route.fulfill({ json: {
+          a: side(q.get("a")), b: side(q.get("b")), covers: 1, total: 3, pair: null,
+          rows: [
+            { id: "A2", step: "Start the service", a: plain("PASS", "CLI"), b: plain("FAIL", "UI") },
+            { id: "A3", step: "Stop it", a: { score: "", via: "", skipped: true, helped: false, counts: null }, b: plain("PASS", "MCP") },
+          ],
+        } });
+      }
       throw Error("Unexpected request " + path);
     });
     const headerLayout = () => p.locator("header").evaluate((header) => {
@@ -274,6 +299,25 @@ try {
     await p.getByText("Replay second page").waitFor();
     assert.equal(await p.getByRole("button", { name: "Show more" }).count(), 0);
     v.state = "running";
+    // Compare: the first run against its baseline, then against another run, with the rows that differ.
+    await p.goto(base + "/?compare&a=example");
+    // Against the baseline the pair counts the matched rows only, and a skipped row keeps its penalty.
+    await p.getByText("Skipped · PASS written after the skip, not counted · Counts as FAIL").waitFor();
+    await p.getByRole("cell", { name: "-7 (stops at A1)", exact: true }).waitFor();
+    await p.getByRole("cell", { name: "9", exact: true }).waitFor();
+    await p.getByText("Both numbers count the same 2 of 3 rows", { exact: false }).waitFor();
+    await p.getByText("Counting stops at A1", { exact: false }).first().waitFor();
+    await p.getByText("Whole run:", { exact: false }).waitFor();
+    assert.deepEqual(compares.at(-1), ["example", "baseline"]);
+    await p.getByRole("combobox", { name: "Second run" }).click();
+    await p.getByRole("option", { name: /^codex/ }).click();
+    await p.getByText("PASS · CLI").waitFor();
+    await p.getByText("FAIL · UI").waitFor();
+    await p.getByRole("cell", { name: "Skipped", exact: true }).waitFor();
+    await p.getByRole("cell", { name: "1 (stops at A1)", exact: true }).waitFor();
+    assert.deepEqual(compares.at(-1), ["example", "other"]);
+    assert.match(p.url(), /[?&]b=other/);
+    assert.equal(await p.getByText("These runs use different checklists", { exact: false }).count(), 0);
     await p.goto(base + "/?checklists&new");
     await p.locator("header").getByText("Local", { exact: true }).waitFor();
     assert.deepEqual(await headerLayout(), runLayout);

@@ -532,3 +532,72 @@ test('the row events route refuses a bad row id with 400', async () => {
   assert.ok(Array.isArray(ok.json().events));
   assert.equal((await request(w.srv, 'GET', '/api/runs/kit/rows/A1/events')).status, 404);
 });
+
+test('compare refuses an unknown run id with 404', async () => {
+  const w = await controlWorld();
+  assert.equal((await request(w.srv, 'GET', '/api/compare?a=2026-12-08-0000-none&b=baseline')).status, 404);
+  assert.equal((await request(w.srv, 'GET', `/api/compare?a=${w.made.id}&b=2026-12-08-0000-none`)).status, 404);
+  assert.equal((await request(w.srv, 'GET', `/api/compare?a=${w.made.id}`)).status, 400);
+  const ok = await request(w.srv, 'GET', `/api/compare?a=${w.made.id}&b=baseline`);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json().b.id, 'baseline');
+  assert.equal(ok.json().total, 2);
+  const self = await request(w.srv, 'GET', `/api/compare?a=${w.made.id}&b=${w.made.id}`);
+  assert.deepEqual(self.json().rows, []);
+});
+
+// A run folder for compare: results for A1 and A2, optional marks, and optionally A2 worded differently in
+// the run's own checklist copy, which takes A2 out of the baseline comparison.
+async function compareWorld({ marks = [], reword = false, second = false } = {}) {
+  const root = tmp();
+  const runsRoot = join(root, 'runs');
+  const operatorRoot = join(root, 'operator');
+  const made = async (agent) => {
+    const m = await fixtureRunFolder({ runsRoot, operatorRoot, agent, record: { state: 'finished', resumable: false, owner: null } });
+    const results = join(m.dir, 'results.md');
+    writeFileSync(results, readFileSync(results, 'utf8')
+      .replace(/^\| A1 \|.*$/m, '| A1 | | PASS | CLI | ok |')
+      .replace(/^\| A2 \|.*$/m, '| A2 | | PASS | CLI | ok |'));
+    return m;
+  };
+  const a = await made('claude');
+  if (reword) {
+    const md = join(a.dir, 'checklist.md');
+    writeFileSync(md, readFileSync(md, 'utf8').replace('| A2 | Do b. |', '| A2 | Do b twice. |'));
+  }
+  if (marks.length) {
+    mkdirSync(join(a.dir, 'control'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(a.dir, 'control', 'marks.jsonl'), marks.map((m, i) => JSON.stringify({ attempt: 'A-1', requestId: `r${i}`, at: 't', ...m })).join('\n') + '\n');
+  }
+  const b = second ? await made('codex') : null;
+  const srv = await start({ kitDir: fixture, runsRoot, operatorRoot, runAlive: () => false });
+  const compare = async (other) => (await request(srv, 'GET', `/api/compare?a=${a.id}&b=${other}`)).json();
+  return { a, b, compare };
+}
+
+test('the baseline pair counts only the rows with matching wording, on both sides', async () => {
+  const w = await compareWorld({ reword: true });
+  const c = await w.compare('baseline');
+  assert.deepEqual(c.pair, { unattended: 1, baseline: 1, covers: 1, total: 2, cutoff: null });
+  assert.equal(c.covers, 1);
+  assert.equal(c.total, 2);
+  assert.equal(c.a.scores.unattended, 2, 'the whole-run score stays apart');
+});
+
+test('against the baseline a skipped row with a late PASS keeps its penalty and is listed', async () => {
+  const w = await compareWorld({ marks: [{ row: 'A2', kind: 'skip' }] });
+  const c = await w.compare('baseline');
+  assert.deepEqual(c.pair, { unattended: 0, baseline: 2, covers: 2, total: 2, cutoff: null });
+  assert.deepEqual(c.rows.map((r) => r.id), ['A2']);
+  assert.deepEqual(c.rows[0].a, { score: 'PASS', via: 'CLI', skipped: true, helped: false, counts: 'fail' });
+});
+
+test('between two runs a skipped row is a difference and outside the scored coverage', async () => {
+  const w = await compareWorld({ marks: [{ row: 'A2', kind: 'skip' }], second: true });
+  const c = await w.compare(w.b.id);
+  assert.equal(c.pair, null);
+  assert.equal(c.covers, 1);
+  assert.deepEqual(c.rows.map((r) => r.id), ['A2']);
+  assert.deepEqual(c.rows[0].a, { score: 'PASS', via: 'CLI', skipped: true, helped: false, counts: null });
+  assert.deepEqual(c.rows[0].b, { score: 'PASS', via: 'CLI', skipped: false, helped: false, counts: null });
+});

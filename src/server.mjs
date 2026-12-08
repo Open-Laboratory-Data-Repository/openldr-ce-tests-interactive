@@ -11,6 +11,7 @@ import { createReleases, stateOverlapsKit } from './releases.mjs';
 import { cleanText } from './clean.mjs';
 import { originAllowed, tailnetIdentity, serveTailnet } from './access.mjs';
 import { checkRequest, appendRequest } from './control.mjs';
+import { compareRuns, compareWithBaseline } from './compare.mjs';
 
 const WEB = new URL('../web/', import.meta.url);
 const STATIC = {
@@ -254,6 +255,23 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
         return send(res, 200, body, type, path === '/' ? PAGE_HEADERS : {});
       }
       if (path === '/api/runs') return send(res, 200, list());
+      // Two runs side by side, or a run and its own baseline column.
+      if (path === '/api/compare') {
+        const aId = url.searchParams.get('a') ?? '';
+        const bId = url.searchParams.get('b') ?? '';
+        if (!aId || !bId) return send(res, 400, { error: 'name two runs' });
+        const viewOf = (rid) => {
+          const h = handleOf(rid);
+          if (!h) return null;
+          try { return h.view(); } catch (e) { if (e.status === 404) return null; throw e; }
+        };
+        const a = viewOf(aId);
+        if (!a) return send(res, 404, { error: 'not found' });
+        if (bId === 'baseline') return send(res, 200, compareWithBaseline(a));
+        const b = viewOf(bId);
+        if (!b) return send(res, 404, { error: 'not found' });
+        return send(res, 200, compareRuns(a, b));
+      }
       // Replay: one row's events, a page at a time. The kit run keeps no event log.
       const re = /^\/api\/runs\/([^/]+)\/rows\/([^/]+)\/events$/.exec(path);
       if (re) {

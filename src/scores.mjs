@@ -74,6 +74,7 @@ export function computeScores({ ids, rows, scores, marks = [], baseline = () => 
     skipped: ids.filter((id) => skip.has(id)),
     helped: ids.filter((id) => help.has(id) && !skip.has(id)),
     blockedUnattended,
+    unattendedOf: Object.fromEntries(unattendedKind),
     cutoff,
     compared,
     comparedUnattended,
