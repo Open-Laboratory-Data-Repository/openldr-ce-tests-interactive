@@ -1,7 +1,7 @@
 // Reads a checklist file: "## <letter>. <title>" sections holding "| ID | Step | Pass when | Needs | ... |" tables.
 import { readFileSync, existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { expandHome, isInside } from './paths.mjs';
 import { cells, unescapeCell } from './table.mjs';
 
 const ROW = /^\|\s*([A-Z][0-9]+)\s*\|/;
@@ -135,12 +135,6 @@ function checkNeeds(checklist, fail) {
   }
 }
 
-// A path as written in settings, with ~ for the home folder, made absolute without following links.
-export function expandHome(p) {
-  return resolve(p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
-}
-
-const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
 function checkRun(run, fail) {
   const text = (v) => typeof v === 'string' && v.trim() !== '';
@@ -161,7 +155,7 @@ function checkRun(run, fail) {
     }
     const full = folders.map(expandHome);
     full.forEach((a, i) => full.forEach((b, j) => {
-      if (i !== j && inside(a, b)) fail(`run environment lock folder ${folders[i]} is inside ${folders[j]}; lock one of them`);
+      if (i !== j && isInside(a, b)) fail(`run environment lock folder ${folders[i]} is inside ${folders[j]}; lock one of them`);
     }));
     if (env.absent !== undefined && !isObject(env.absent)) fail('run environment absent must be an object');
     const absent = env.absent ?? {};

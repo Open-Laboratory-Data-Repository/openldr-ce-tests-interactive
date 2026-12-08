@@ -1,29 +1,15 @@
 // Releases of held evidence, one JSON line each, kept in the private state folder.
-import { mkdirSync, chmodSync, appendFileSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve, dirname, basename, relative, isAbsolute, sep } from 'node:path';
+import { mkdirSync, chmodSync, appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { realPath, isInside } from './paths.mjs';
 
 const FIELDS = ['runId', 'name', 'version', 'who', 't'];
 const complete = (r) => r !== null && typeof r === 'object' && FIELDS.every((k) => typeof r[k] === 'string');
 
-// The real path of a folder that may not exist yet: the nearest existing parent, links followed,
-// with the missing part added back.
-function realPath(p) {
-  let head = resolve(p);
-  const rest = [];
-  for (;;) {
-    try { return join(realpathSync(head), ...rest); } catch (e) {
-      if (e.code !== 'ENOENT' || dirname(head) === head) throw e;
-      rest.unshift(basename(head));
-      head = dirname(head);
-    }
-  }
-}
-
 // True when the state folder is the kit folder or inside it, by any name. The kit folder is read only,
 // so such a state folder is refused before it is made.
 export function stateOverlapsKit(stateDir, kitDir) {
-  const rel = relative(realPath(kitDir), realPath(stateDir));
-  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+  return isInside(realPath(stateDir), realPath(kitDir));
 }
 
 export function createReleases(stateDir) {
