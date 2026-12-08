@@ -1,11 +1,14 @@
 # openldr-ce-tests-interactive
 
-A page that shows a checklist run live. Today it watches the OpenLDR CE computer-use run that the
-openldr_ce kit writes into `~/cli-run`. You see the current row and its time limit, the scores, every
-row by state, the latest verdicts, and the evidence for each row.
+A page that shows a checklist run live, and a runner that starts Claude or Codex on a checklist.
 
-This is stage 1 of 7. The run itself is read only: the page has no buttons that start, stop or change
-it. The one thing the tool writes is a record of each evidence release, in its own state folder.
+The page watches two kinds of run: the OpenLDR CE computer-use run that the openldr_ce kit writes into
+`~/cli-run`, and the runs that `ti run` makes. You see the current row and its time limit, the scores,
+every row by state, the latest verdicts, the evidence for each row and, for a `ti run`, the agent's
+own activity.
+
+This is stage 2a of 7. The page is still read only: it has no buttons that start, stop or change a
+run. You start and stop runs from the command line. Buttons on the page come in stage 2b.
 
 ## Needs
 
@@ -17,7 +20,109 @@ Node 24 or later. No packages to install.
 npm test
 ```
 
-## Run
+## Commands
+
+| Command | What it does |
+|---------|--------------|
+| `ti serve` | Serves the page. See "The page" below. |
+| `ti run <checklist folder> --agent claude\|codex [--model <id>] [--keep-raw]` | Makes a run folder and runs the checklist, one section at a time. |
+| `ti resume <run folder> [--keep-raw]` | Goes on with a stopped, paused or failed run that can be resumed. |
+| `ti stop <run folder>` | Asks the run's runner to stop. It stops the agent and keeps the run resumable. |
+| `ti status` | Lists the runs, whether their runner is alive, how many rows are scored, and the locks. |
+| `ti unlock <key>` or `ti unlock --stale` | Frees locks by hand, after you type `yes`. |
+| `ti probe claude\|codex [--model <id>] [--checklist <folder>]` | Checks that the agent starts with only the setup it is given. |
+| `ti admit <row>` | Used by the agent itself, from inside a run, before it starts a row. |
+
+`ti` here means `node bin/ti.mjs`.
+
+Exit codes of `ti run` and `ti resume`: 0 finished, 1 failed (a section unfinished after two tries,
+or broken results), 2 stopped by you, 3 a root row failed, 4 the tester filled "Stopped at", 5 paused
+because the kit run is going, 6 a process outlived the agent (the locks stay held; see below).
+
+## Running a checklist
+
+```bash
+node bin/ti.mjs probe claude --checklist checklists/smoke
+node bin/ti.mjs run checklists/smoke --agent claude
+```
+
+The probe uses the run settings of the checklist it is given, and `ti probe` uses
+`checklists/openldr-ce` by default. So probe with the checklist you are about to run.
+
+`checklists/smoke` is a three-row checklist that stays inside its run folder. Use it to check the
+runner. `checklists/openldr-ce` is the full OpenLDR CE checklist.
+
+Before it starts anything, `ti run` refuses when the agent's probe has not passed for that model, when
+the kit run is going (for a checklist that uses the shared environment), or when the environment is
+not ready. These refusals make no run folder and take no lock.
+
+Each section runs as one agent session. A section that stops before its rows are scored is tried once
+more, with a note to check what the first try changed. A try that you stopped, or that the kit run
+interrupted, does not count as one of the two.
+
+### The run folder
+
+Each run gets its own folder in `~/tests-interactive/runs`, named by date, time, checklist and agent.
+It holds everything the run reads and writes:
+
+| File | What it is |
+|------|------------|
+| `run.json` | The run's state, its model, the runner's process, and each section's tries. |
+| `checklist.md`, `settings.json`, `brief.md`, `section-prompt.md` | The checklist as it was when the run started. The agent's copy has no earlier verdicts. |
+| `results.md`, `progress.log`, `evidence/` | What the agent writes, as in the kit. |
+| `events.jsonl` | The agent's activity, cleaned before it is written. The page reads this. |
+| `runner.txt` | The runner's own notes. |
+| `raw/` | Only with `--keep-raw`: the agent's output as it came. Private to you. Never served. |
+
+The full checklist, with the earlier verdicts, goes to `~/tests-interactive/operator/<run>`, which the
+agent is never pointed at.
+
+### Agent homes and the probe
+
+Each agent runs with its own config folder in `~/tests-interactive/agent-home/<agent>`. It starts out
+with only a copy of your sign-in, so none of your own instructions, memory, hooks, plugins or MCP
+servers load into a run. The agent then writes its own state there as it runs. The folder is private
+to you, and the sign-in copy is never written into a run folder or shown on the page.
+
+The agent may refresh its copy of the sign-in by itself. Before each run, your own sign-in file
+replaces the copy only when yours is newer. If the agent says it is signed out, sign in again with
+that agent as usual; the next run copies the fresh sign-in.
+
+`ti probe` starts the agent once in that home and checks that it sees only the setup the checklist
+gives it. A run refuses until the probe passes for the agent and the model it will use. Each agent
+home keeps one probe result: probing a different model with `--model` replaces the earlier pass, so
+probe the default again afterwards.
+
+### Locks
+
+A run that uses a shared environment (folders and ports named in `settings.json`) takes a lock on each
+before it starts, all at once. Every run also holds a lock on itself. Locks live in
+`~/tests-interactive/locks`. A finished, failed or stopped run frees its locks. A run paused for the
+kit run keeps them, so `ti resume` can go on with the same environment.
+
+A lock never ends by itself. If a runner dies, its locks stay held and `ti status` shows them as stale.
+`ti resume` on that run takes them back. `ti unlock --stale` frees them by hand. Both refuse while any
+process of the run is still alive: the runner, the agent, or anything the agent started.
+
+The lock files are changed under a small mutex file, `.mutex`, in the locks folder. If a `ti` command
+is killed while it holds it, the others wait and then refuse. Stop every `ti` command, then delete
+`~/tests-interactive/locks/.mutex` by hand.
+
+### Stopping a run
+
+`ti stop <run folder>` sends the runner a stop. The runner stops the agent's whole process group:
+first a polite signal, then a hard one after a short wait. The run is saved as stopped and resumable.
+Ctrl-C on `ti run` does the same.
+
+The check that a process group is still the run's and the signal sent to it are two separate Linux
+calls. A process could in principle end and its number be reused between them. The runner checks the
+process's start time to keep this small, but it cannot rule it out.
+
+If a process outlives the agent, the run stops with code 6 and keeps its locks. `ti status` shows the
+run's state and its locks. The processes themselves, each with its PID and start time, are listed under
+`survivors` in the run's `run.json`. End them yourself, then use `ti resume`.
+
+## The page
 
 ```bash
 node bin/ti.mjs serve
@@ -34,6 +139,13 @@ Options, with their defaults:
 | `--checklist` | `checklists/openldr-ce` | The checklist folder: `checklist.md` and `settings.json`. |
 | `--state` | `~/tests-interactive/state` | Where this tool keeps its own records (evidence releases). Made at start, private to you. Must be outside `--kit`. |
 | `--evidence` | from `settings.json` | `open`, `held` or `strict`. See below. |
+| `--runs` | `~/tests-interactive/runs` | The run folders of `ti run`. |
+| `--operator` | `~/tests-interactive/operator` | The full checklists of those runs. |
+
+The page opens on the kit run. "All runs" lists the kit run first, then each run folder, newest first.
+A run folder's page adds the agent's activity: what it said, each tool it called, and how each call
+ended. Tap a tool line to see its cleaned arguments and result. Fields the runner would not show, and
+results of calls it could not show whole, stay hidden.
 
 ## Who can open it
 
@@ -72,6 +184,7 @@ working in that folder.
 
 ## Later stages
 
-Stages 2 to 7 come later: a runner that starts Claude or Codex itself, operator verdicts and remarks,
-partial runs, a quick single row, the same rows done two ways, and making checklists. See the design:
+Stage 2b adds buttons on the page to start, stop and resume runs. Stages 3 to 7 come later: operator
+verdicts and remarks, partial runs, a quick single row, the same rows done two ways, and making
+checklists. See the design:
 [docs/superpowers/specs/2026-12-08-tests-interactive-design.md](docs/superpowers/specs/2026-12-08-tests-interactive-design.md).

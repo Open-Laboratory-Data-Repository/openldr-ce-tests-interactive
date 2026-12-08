@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mapLine, cleanEvent, createEventLog } from '../src/events.mjs';
+import { secretLines } from '../src/results.mjs';
 
 const SECRET_COMMANDS = ['auth setup-code', 'user reset-password'];
 const opts = () => ({ secretCommands: SECRET_COMMANDS, shown: new Set() });
@@ -226,4 +227,21 @@ test('a stderr line reported by size only keeps its size', () => {
   log.stderr(null, 99999);
   const [rec] = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.match(rec.text, /99999 bytes was too long/);
+});
+
+test('the log keeps a short call number, not the agent\'s own call ID, and pairs results with it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ti-events-'));
+  const file = join(dir, 'events.jsonl');
+  const log = createEventLog(file, { section: 'A', rowOf: () => 'A1', attemptOf: () => 'A-1', now: () => new Date('2026-12-08T10:00:00Z') });
+  const ids = ['toolu_01AbCdEfGhIjKlMnOpQrStUv', 'toolu_02ZyXwVuTsRqPoNmLkJiHgFe'];
+  log.add({ kind: 'tool', server: null, tool: 'Bash', id: ids[0], args: { command: 'pwd' } });
+  log.add({ kind: 'tool', server: null, tool: 'Bash', id: ids[1], args: { command: 'ls' } });
+  log.add({ kind: 'result', id: ids[1], text: 'a', error: false });
+  log.add({ kind: 'result', id: ids[0], text: '/home', error: false });
+  const text = readFileSync(file, 'utf8');
+  assert.deepEqual(secretLines(text), []);
+  for (const id of ids) assert.equal(text.includes(id.slice(6)), false);
+  const [t1, t2, r2, r1] = text.trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual([t1.id, t2.id, r2.id, r1.id], ['call-1', 'call-2', 'call-2', 'call-1']);
+  assert.equal(r1.text, '/home');
 });

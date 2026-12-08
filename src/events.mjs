@@ -345,6 +345,13 @@ const STDERR_LINE_MAX = 64 * 1024;
 // written; the stamps are the log's own and cannot be overridden.
 export function createEventLog(file, { section, rowOf = () => null, attemptOf = () => null, now = () => new Date(), secretCommands = [] } = {}) {
   const shown = new Set();
+  // The agent's own call IDs are long random strings that look like a secret to the kit's check, so the
+  // log keeps a short number per call instead. A result gets its call's number; an unseen ID gets a new one.
+  const calls = new Map();
+  const callNumber = (id) => {
+    if (!calls.has(id)) calls.set(id, `call-${calls.size + 1}`);
+    return calls.get(id);
+  };
   const write = (safe) => {
     const { row: verdictRow, ...rest } = safe;
     const row = safe.kind === 'verdict' ? verdictRow : (rowOf() ?? null);
@@ -363,6 +370,7 @@ export function createEventLog(file, { section, rowOf = () => null, attemptOf = 
         if (ev?.kind === 'tool') shown.delete(safeName(ev.id));
         safe = { kind: 'system', text: `A ${safeName(ev?.kind)} event could not be cleaned.` };
       }
+      if ((safe.kind === 'tool' || safe.kind === 'result') && typeof safe.id === 'string') safe = { ...safe, id: callNumber(safe.id) };
       return write(safe);
     },
     unreadable: (size) => write(unreadable(size, 'could not be read')),
