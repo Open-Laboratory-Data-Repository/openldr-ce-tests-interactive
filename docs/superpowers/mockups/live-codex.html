@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>OpenLDR CE · Checklist run</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #11141a;
+  --panel: #191e27;
+  --raised: #202733;
+  --border: #303948;
+  --fg: #f1f3f7;
+  --muted: #a6b2c3;
+  --dim: #8796aa;
+  --accent: #a0bdff;
+  --accent-bg: #263651;
+  --green: #79d9aa;
+  --green-bg: #1c352e;
+  --amber: #f3ca82;
+  --red: #ffaaa8;
+  font-family: system-ui, sans-serif;
+  font-size: 14px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); }
+button, input, textarea, select { font: inherit; }
+button {
+  cursor: pointer; padding: 9px 12px; min-height: 40px; border-radius: 8px;
+  border: 1px solid var(--border); color: var(--fg); background: var(--raised);
+}
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 3px;
+}
+button:disabled { opacity: .6; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #101929; font-weight: 650; }
+button.danger { color: var(--red); }
+h1,h2,h3,p { margin: 0; }
+h1 { font-size: clamp(23px, 3vw, 34px); letter-spacing: -.035em; line-height: 1.15; }
+h2 { font-size: 16px; letter-spacing: -.01em; }
+h3 { font-size: 15px; }
+small, .muted { color: var(--muted); }
+.eyeline { background: #171b24; border-bottom: 1px solid var(--border); }
+.shell { max-width: 1376px; margin: auto; padding-inline: clamp(16px, 4vw, 48px); }
+.brand { display: flex; align-items: center; gap: 10px; min-height: 57px; font-weight: 650; }
+.mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--accent); background: var(--accent-bg); }
+.divider { color: var(--dim); }
+.example { margin-inline-start: auto; color: var(--dim); font-size: 12px; font-weight: 500; }
+main.shell { padding-block: 26px 36px; }
+.title-row { display: flex; justify-content: space-between; gap: 14px; align-items: flex-start; }
+.title-meta { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; margin: 9px 0 0; color: var(--muted); }
+.state { font-weight: 650; color: var(--green); }
+.state::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 6px; vertical-align: 1px; }
+.state[data-mode="pending"] { color: var(--amber); }
+.state[data-mode="paused"], .state[data-mode="stopped"] { color: var(--muted); }
+.actions { position: relative; display: flex; gap: 7px; align-items: center; }
+.menu { position: absolute; z-index: 2; right: 0; top: 45px; padding: 5px; border: 1px solid var(--border); background: var(--panel); border-radius: 9px; min-width: 155px; box-shadow: 0 12px 24px #080a0e99; }
+.menu button { width: 100%; text-align: left; background: transparent; border: 0; }
+.notice { color: var(--amber); font-size: 13px; min-height: 0; }
+.notice:not(:empty) { margin-top: 8px; }
+.metrics { display: grid; grid-template-columns: 1.25fr 1.25fr 1fr 1.5fr; margin-top: 21px; border: 1px solid var(--border); background: var(--panel); border-radius: 12px; }
+.metric { padding: 13px 16px; min-width: 0; }
+.metric + .metric { border-left: 1px solid var(--border); }
+.metric-name { color: var(--muted); font-size: 12px; }
+.metric-value { margin-top: 3px; font-size: 23px; font-weight: 670; font-variant-numeric: tabular-nums; line-height: 1.16; }
+.metric small { display: block; margin-top: 3px; }
+.grid { display: grid; grid-template-columns: minmax(0, 1.52fr) minmax(0, 1fr); gap: 17px; align-items: start; margin-top: 17px; }
+.stack { display: grid; gap: 17px; min-width: 0; }
+.card { border: 1px solid var(--border); background: var(--panel); border-radius: 12px; min-width: 0; }
+.card-pad { padding: 17px; }
+.head { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+.head small { text-align: end; }
+.active { border-top: 2px solid var(--accent); }
+.active .head { margin-bottom: 11px; }
+.current { font-size: 12px; color: var(--accent); font-weight: 700; }
+.step { display: flex; gap: 10px; align-items: baseline; font-size: clamp(18px, 2.2vw, 23px); }
+.row-id { color: var(--accent); font: 650 .8em ui-monospace, monospace; }
+.criteria { display: grid; grid-template-columns: 1.6fr 1fr; gap: 16px; margin: 13px 0; }
+.criteria dt { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.criteria dd { margin: 0; line-height: 1.42; }
+.progress-line { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+progress { display: block; width: 100%; height: 6px; border: 0; border-radius: 8px; appearance: none; background: var(--raised); }
+progress::-webkit-progress-bar { background: var(--raised); border-radius: 8px; }
+progress::-webkit-progress-value { background: var(--accent); border-radius: 8px; }
+.note { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 14px; align-items: end; }
+.note label { grid-column: 1 / -1; grid-row: 1; font-size: 12px; font-weight: 650; }
+.note input { grid-column: 1; grid-row: 2; min-width: 0; }
+.note small { grid-column: 1 / -1; grid-row: 3; }
+.note button { grid-column: 2; grid-row: 2; }
+input, textarea, select { width: 100%; padding: 9px 10px; min-height: 40px; color: var(--fg); background: var(--bg); border-radius: 8px; border: 1px solid var(--border); }
+input::placeholder { color: var(--dim); }
+.tabs { display: none; }
+.activity { display: grid; }
+.event { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 9px; padding: 9px 0; border-top: 1px solid var(--border); line-height: 1.45; }
+.event time { color: var(--dim); padding-top: 2px; font: 11px ui-monospace, monospace; }
+.event p { overflow-wrap: anywhere; }
+.event small { display: block; margin-top: 3px; }
+.tag { color: var(--accent); font: 600 11px ui-monospace, monospace; margin-right: 6px; }
+.rows { display: grid; gap: 12px; }
+.row-group h3 { margin-bottom: 6px; font-size: 12px; font-weight: 650; color: var(--muted); }
+.chips { display: flex; gap: 5px; flex-wrap: wrap; }
+.chip { min-width: 36px; min-height: 31px; padding: 4px 5px; font: 650 11px ui-monospace, monospace; }
+.chip.pass { color: var(--green); background: var(--green-bg); border-color: #36564e; }
+.chip.now { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
+.row-foot { margin-top: 11px; }
+.verdicts { display: grid; }
+.mobile-score { display: none; }
+.verdict { display: grid; gap: 4px; padding: 9px 0; border-top: 1px solid var(--border); }
+.verdict .label { color: var(--green); font-size: 11px; font-weight: 750; margin-inline: 7px; }
+.verdict .label.bug { color: var(--amber); }
+.verdict button.text { justify-self: start; }
+button.text { padding: 0; min-height: 28px; background: transparent; border: 1px solid transparent; color: var(--accent); }
+dialog { width: min(100% - 32px, 520px); max-height: 85dvh; overflow: auto; padding: 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--fg); }
+dialog::backdrop { background: #080b12b3; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+dialog p + p, dialog h2 + p, dialog form { margin-top: 12px; }
+dialog label { display: grid; gap: 4px; margin-top: 10px; }
+textarea { resize: vertical; }
+[hidden] { display: none !important; }
+@media (max-width: 760px) {
+  main.shell { padding-block: 17px 24px; }
+  .brand { min-height: 46px; }
+  .title-row { align-items: center; }
+  .wide-action { display: none; }
+  .example { font-size: 11px; }
+  .title-meta { font-size: 12px; }
+  .metrics { grid-template-columns: 1fr 1fr; margin-top: 16px; }
+  .metric { padding: 10px 11px; }
+  .metric:nth-child(n+3) { display: none; }
+  .metric-value { font-size: 20px; }
+  .tabs { display: flex; gap: 4px; margin-top: 10px; border-bottom: 1px solid var(--border); }
+  .tabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; min-height: 44px; color: var(--muted); }
+  .tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+  .grid { display: block; margin-top: 12px; }
+  .stack { display: contents; }
+  .pane.stack { display: grid; gap: 12px; }
+  .pane + .pane { margin-top: 12px; }
+  main[data-tab="now"] .pane:not([data-pane="now"]),
+  main[data-tab="rows"] .pane:not([data-pane="rows"]),
+  main[data-tab="results"] .pane:not([data-pane="results"]) { display: none; }
+  .card-pad { padding: 13px; }
+  .criteria { gap: 12px; }
+  .chip { min-width: 44px; min-height: 44px; }
+  #menu-trigger { min-width: 44px; min-height: 44px; }
+  .mobile-score { display: block; margin-bottom: 9px; }
+}
+</style>
+</head>
+<body>
+<header class="eyeline">
+  <div class="shell brand">
+    <span class="mark" aria-hidden="true">▤</span><span>OpenLDR CE</span><span class="divider">/</span><span class="muted">Checklist runs</span>
+    <span class="example">Mockup</span>
+  </div>
+</header>
+<main class="shell" data-tab="now">
+  <div class="title-row">
+    <div>
+      <h1>Computer-use checklist</h1>
+      <p class="title-meta"><span id="run-state" class="state" data-mode="running">Running</span><span aria-hidden="true">·</span> Claude Sonnet 5.5 <span aria-hidden="true">·</span> CLI first</p>
+    </div>
+    <div class="actions">
+      <button class="wide-action" id="pause">Pause after row</button>
+      <button id="menu-trigger" aria-expanded="false" aria-controls="run-menu" aria-label="Run actions">⋯</button>
+      <div id="run-menu" class="menu" hidden>
+        <button id="menu-pause">Pause after row</button>
+        <button id="scope-open">Preview a partial run</button>
+        <button data-confirm="skip">Skip C3</button>
+        <button data-confirm="stop" class="danger">Stop run</button>
+      </div>
+    </div>
+  </div>
+  <p id="notice" class="notice" role="status"></p>
+  <div class="metrics" aria-label="Run summary">
+    <div class="metric"><div class="metric-name">Scored rows</div><div class="metric-value">17 / 197</div><small>Full checklist</small></div>
+    <div class="metric"><div class="metric-name">Unattended score</div><div class="metric-value">17</div><small id="compact-score">Agent 17 · Reviewed 17</small></div>
+    <div class="metric"><div class="metric-name">CLI only</div><div class="metric-value">9</div><small>Of 17 scored rows</small></div>
+    <div class="metric"><div class="metric-name">Dec 4 baseline</div><div class="metric-value">17</div><small>Same 17 row IDs</small></div>
+  </div>
+  <nav class="tabs" aria-label="Run sections" role="tablist">
+    <button id="tab-now" role="tab" aria-controls="view-now" aria-selected="true" data-tab="now">Now</button>
+    <button id="tab-rows" role="tab" aria-controls="view-rows" aria-selected="false" tabindex="-1" data-tab="rows">Rows</button>
+    <button id="tab-results" role="tab" aria-controls="view-results" aria-selected="false" tabindex="-1" data-tab="results">Results</button>
+  </nav>
+  <div class="grid">
+    <div class="stack">
+      <div class="pane stack" id="view-now" data-pane="now" aria-labelledby="tab-now">
+        <section class="card card-pad active" aria-labelledby="current-step">
+          <div class="head"><span class="current">Current row</span><small>Users, roles and layouts</small></div>
+          <h2 id="current-step" class="step"><span class="row-id">C3</span> Set the new password as tech1</h2>
+          <dl class="criteria"><div><dt>Pass when</dt><dd>Sign-in succeeds and only lab-technician pages are visible.</dd></div><div><dt>Needs</dt><dd>C2 <span class="state">Passed</span></dd></div></dl>
+          <div class="progress-line"><small>6:12 of 15:00</small><small>MCP + browser</small></div>
+          <progress value="372" max="900" aria-label="Time used in C3">6:12 of 15:00</progress>
+          <form class="note" id="note-form">
+            <label for="operator-note">Note for C3</label>
+            <input id="operator-note" placeholder="Add guidance for the agent" aria-describedby="note-help" required maxlength="500">
+            <button class="primary">Send note</button>
+            <small id="note-help">Sending guidance marks C3 as helped once delivered.</small>
+          </form>
+        </section>
+        <section class="card card-pad" aria-labelledby="activity-title">
+          <div class="head"><h2 id="activity-title">Agent activity</h2><small>Latest first</small></div>
+          <div class="activity" id="activity">
+            <div class="event"><time>12:41:30</time><p>Only lab-technician pages are visible. Checking the verdict against the row.</p></div>
+            <div class="event"><time>12:41:18</time><p><span class="tag">Browser</span> Read navigation <small>Samples, Results and Worklist</small></p></div>
+            <div class="event"><time>12:39:52</time><p><span class="tag">Browser</span> Captured sign-in evidence</p></div>
+            <div class="event"><time>12:39:40</time><p><span class="tag">Browser</span> Filled sign-in form <small>Password hidden</small></p></div>
+            <div class="event"><time>12:39:24</time><p><span class="tag">MCP</span> Searched for a password change command <small>Continued in the sign-in screen</small></p></div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <aside class="stack" aria-label="Checklist overview">
+      <section class="card card-pad pane" id="view-rows" data-pane="rows" aria-labelledby="rows-title">
+        <div class="head"><h2 id="rows-title">Checklist rows</h2><small>Section C of 25</small></div>
+        <div class="rows" id="rows"></div>
+        <p class="row-foot muted"><small>Later sections · 166 rows</small></p>
+      </section>
+      <section class="card card-pad pane" id="view-results" data-pane="results" aria-labelledby="results-title">
+        <div class="head"><h2 id="results-title">Results</h2><small id="verdict-count">17 pass · 0 fail · 0 bug · 0 blocked</small></div>
+        <p class="mobile-score muted">CLI only 9 · Dec 4 baseline 17 for the same 17 rows</p>
+        <div class="verdicts">
+          <div class="verdict"><div><b>C2</b><span class="label">PASS</span><small>MCP + browser · 0:16</small></div><p>Studio asked for a new password at first sign-in.</p><small id="reviewed-c2" hidden></small><button class="text" data-review="C2">View C2 verdict</button></div>
+          <div class="verdict"><div><b>C1</b><span class="label">PASS</span><small>MCP · 0:16</small></div><p>The user list showed tech1 as a lab technician.</p></div>
+          <div class="verdict"><div><b>B6</b><span class="label">PASS</span><small>Browser · 2:40</small></div><p>The menu stayed reachable on the phone view.</p></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+</main>
+<dialog id="row-dialog" aria-labelledby="row-title">
+  <h2 id="row-title"></h2>
+  <p id="row-description"></p>
+  <form id="review-form">
+    <p><strong>Agent verdict</strong> · PASS</p>
+    <label>Operator verdict<select id="review-value"><option>PASS</option><option>FAIL</option><option>BUG</option></select></label>
+    <label>Remark<textarea id="review-reason" required rows="3"></textarea></label>
+    <p class="muted">This changes the reviewed score. The agent verdict and run history stay recorded.</p>
+    <div class="dialog-actions"><button type="button" data-close>Close</button><button class="primary">Save verdict</button></div>
+  </form>
+  <div class="dialog-actions" id="row-close"><button type="button" data-close>Close</button></div>
+</dialog>
+<dialog id="scope-dialog" aria-labelledby="scope-title">
+  <h2 id="scope-title">Preview a partial run</h2>
+  <p><strong>Selected · 2 Query rows</strong><br>K1 Browse a source table · K2 Run a warehouse count</p>
+  <p><strong>Prerequisites · 6 setup rows</strong><br>A1–A5 Host and site setup · A7 Load sample data</p>
+  <p class="muted">Setup rows run in checklist order. Their outcomes can block selected rows. Setup rows stay outside the partial score.</p>
+  <label>Test environment<select><option>Reuse existing installation</option><option>Start clean</option></select></label>
+  <div class="dialog-actions"><button type="button" data-close>Close</button></div>
+</dialog>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2><p id="confirm-detail"></p>
+  <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="danger" id="apply-action"></button></div>
+</dialog>
+<script>
+const main = document.querySelector('main');
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function selectTab(tab, focus = false) {
+  main.dataset.tab = tab.dataset.tab;
+  for (const item of tabs) {
+    item.setAttribute('aria-selected', String(item === tab));
+    item.tabIndex = item === tab ? 0 : -1;
+  }
+  if (focus) tab.focus();
+}
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener('click', () => selectTab(tab));
+  tab.addEventListener('keydown', event => {
+    const key = event.key;
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+    event.preventDefault();
+    const next = key === 'Home' ? 0 : key === 'End' ? tabs.length - 1 :
+      (index + (key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    selectTab(tabs[next], true);
+  });
+}
+const rowGroups = [
+  ['A · Install and first start', ['A1','A2','A3','A4','A5','A6','A7','A9','A8'], 9],
+  ['B · Sign-in and language', ['B1','B2','B3','B4','B5','B6'], 6],
+  ['C · Users, roles and layouts', ['C1','C2','C3','C4','C5','C6','C7','C8','C9','C11','C12','C13','C16','C17','C18','C19'], 2],
+];
+const rows = document.querySelector('#rows');
+for (const [section, ids, passed] of rowGroups) {
+  const group = document.createElement('div');
+  group.className = 'row-group';
+  const heading = document.createElement('h3');
+  heading.textContent = section;
+  const chips = document.createElement('div');
+  chips.className = 'chips';
+  for (const [index, id] of ids.entries()) {
+    const button = document.createElement('button');
+    const status = id === 'C3' ? 'now' : index < passed ? 'pass' : 'pending';
+    button.className = 'chip ' + status;
+    button.textContent = id;
+    button.setAttribute('aria-label', id + ', ' + ({ now: 'current row', pass: 'passed', pending: 'not started' })[status]);
+    if (status === 'now') button.setAttribute('aria-current', 'step');
+    button.addEventListener('click', () => showRow(id, status));
+    chips.append(button);
+  }
+  group.append(heading, chips);
+  rows.append(group);
+}
+const notice = document.querySelector('#notice');
+const state = document.querySelector('#run-state');
+const menu = document.querySelector('#run-menu');
+const trigger = document.querySelector('#menu-trigger');
+function showMenu(open) {
+  menu.hidden = !open;
+  trigger.setAttribute('aria-expanded', String(open));
+}
+trigger.addEventListener('click', () => showMenu(menu.hidden));
+document.addEventListener('click', event => {
+  if (!event.target.closest('.actions')) showMenu(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !menu.hidden) {
+    showMenu(false);
+    trigger.focus();
+  }
+});
+function requestPause() {
+  showMenu(false);
+  notice.textContent = 'Pause requested after C3. Waiting for the runner.';
+  state.textContent = 'Pause requested';
+  state.dataset.mode = 'pending';
+  document.querySelector('#pause').disabled = true;
+  document.querySelector('#menu-pause').disabled = true;
+}
+document.querySelector('#pause').addEventListener('click', requestPause);
+document.querySelector('#menu-pause').addEventListener('click', requestPause);
+const confirmDialog = document.querySelector('#confirm-dialog');
+let pendingAction;
+for (const button of document.querySelectorAll('[data-confirm]')) button.addEventListener('click', () => {
+  pendingAction = button.dataset.confirm;
+  const stop = pendingAction === 'stop';
+  document.querySelector('#confirm-title').textContent = stop ? 'Stop this run?' : 'Skip C3?';
+  document.querySelector('#confirm-detail').textContent = stop ?
+    'The runner will stop the current section. Saved results stay available.' :
+    'C3 will be marked skipped when the runner applies the request.';
+  document.querySelector('#apply-action').textContent = stop ? 'Request stop' : 'Request skip';
+  showMenu(false);
+  confirmDialog.showModal();
+});
+document.querySelector('#apply-action').addEventListener('click', () => {
+  const label = pendingAction === 'stop' ? 'Stop' : 'Skip C3';
+  notice.textContent = label + ' requested. Waiting for the runner.';
+  if (pendingAction === 'stop') {
+    state.textContent = 'Stop requested';
+    state.dataset.mode = 'pending';
+  }
+  confirmDialog.close();
+  trigger.focus();
+});
+document.querySelector('#scope-open').addEventListener('click', () => {
+  showMenu(false);
+  document.querySelector('#scope-dialog').showModal();
+});
+for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => button.closest('dialog').close());
+const rowDialog = document.querySelector('#row-dialog');
+const reviewForm = document.querySelector('#review-form');
+function showRow(id, status) {
+  document.querySelector('#row-title').textContent = 'Row ' + id;
+  document.querySelector('#row-description').textContent = id === 'C2' ? 'Studio asked for a new password at first sign-in.' :
+    status === 'pass' ? 'This row was scored PASS.' : status === 'now' ? 'This row is in progress.' : 'This row has not started.';
+  reviewForm.hidden = id !== 'C2';
+  document.querySelector('#row-close').hidden = id === 'C2';
+  rowDialog.showModal();
+}
+document.querySelector('[data-review="C2"]').addEventListener('click', () => showRow('C2', 'pass'));
+reviewForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const verdict = document.querySelector('#review-value').value;
+  const reason = document.querySelector('#review-reason').value.trim();
+  if (!reason) return;
+  const score = { PASS: 17, BUG: 16, FAIL: 15 }[verdict];
+  document.querySelector('#compact-score').textContent = 'Agent 17 · Reviewed ' + score;
+  const label = document.querySelector('#reviewed-c2');
+  label.textContent = 'Operator verdict · ' + verdict + ' · ' + reason;
+  label.hidden = false;
+  rowDialog.close();
+});
+document.querySelector('#note-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const field = document.querySelector('#operator-note');
+  if (!field.value.trim()) return;
+  notice.textContent = 'Note for C3 queued. Waiting for delivery.';
+  field.value = '';
+});
+</script>
+</body>
+</html>

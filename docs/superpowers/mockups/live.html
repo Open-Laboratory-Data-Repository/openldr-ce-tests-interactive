@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Run live</title>
+<style>
+:root{--bg:#111315;--panel:#1a1d20;--line:#2a2e33;--fg:#e7e9ec;--mute:#9aa1a9;--pass:#3fb67a;--fail:#e5534b;--bug:#d29922;--blk:#6e7681;--todo:#30353b;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+header b{font-size:15px}.pill{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mute)}
+.live{color:var(--pass);border-color:var(--pass)}.sp{flex:1}
+button{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 10px;font:inherit;font-size:13px}
+button.stop{border-color:var(--fail);color:var(--fail)}
+.score{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.score div{min-width:64px}.score small{display:block;color:var(--mute);font-size:11px}.score span{font-size:18px;font-weight:600}
+main{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px;padding:14px 16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+h3{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.row-id{font-size:22px;font-weight:700;margin-right:8px}.k{color:var(--mute);font-size:12px;margin-top:8px}
+.bar{height:8px;background:var(--todo);border-radius:4px;overflow:hidden;margin:6px 0 2px}.bar i{display:block;height:100%;width:41%;background:var(--acc)}
+.feed{font:12.5px/1.5 ui-monospace,monospace;max-height:520px;overflow:auto}
+.ev{padding:6px 0;border-bottom:1px dashed var(--line)}.ev .t{color:var(--mute);margin-right:6px}
+.tool{color:var(--acc)}.say{color:var(--fg);font-family:system-ui;font-size:13.5px}.out{color:var(--mute);white-space:pre-wrap}
+.verdict{color:var(--pass);font-weight:700}
+.grid{display:flex;flex-wrap:wrap;gap:3px}.c{width:30px;height:22px;border-radius:3px;font-size:10px;display:flex;align-items:center;justify-content:center;color:#0b0c0d;font-weight:600}
+.P{background:var(--pass)}.F{background:var(--fail)}.B{background:var(--bug)}.X{background:var(--blk)}.T{background:var(--todo);color:var(--mute)}.N{outline:2px solid var(--acc);background:var(--todo);color:var(--fg)}
+.sec{margin:8px 0 2px;color:var(--mute);font-size:11px}
+.done{font-size:13px}.done div{padding:6px 0;border-bottom:1px solid var(--line)}.done b{margin-right:6px}
+.note{display:flex;gap:6px;margin-top:10px}.note input{flex:1;background:var(--bg);border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:6px 8px;font:inherit}
+.tabs{display:none}
+@media (max-width:760px){main{grid-template-columns:1fr;padding:10px}.tabs{display:flex;gap:6px;padding:8px 10px 0}.tabs button.on{border-color:var(--acc);color:var(--acc)}.feed{max-height:none}}
+</style></head><body>
+<header><b>OpenLDR CE checklist</b><span class="pill">Claude Sonnet 5.5 · CLI over MCP</span><span class="pill live">● running</span><span class="sp"></span>
+<button>Pause after row</button><button>Skip row</button><button class="stop">Stop</button></header>
+<div class="score">
+<div><small>Score</small><span>13</span></div><div><small>Pass</small><span style="color:var(--pass)">13</span></div><div><small>Fail</small><span style="color:var(--fail)">0</span></div><div><small>Bug</small><span style="color:var(--bug)">0</span></div><div><small>Blocked</small><span>0</span></div><div><small>Rows done</small><span>13/197</span></div><div><small>CLI only</small><span>9</span></div><div><small>Elapsed</small><span>0:41</span></div><div><small>Dec 4 at this row</small><span style="color:var(--mute)">13</span></div>
+</div>
+<div class="tabs"><button class="on">Now</button><button>Rows</button><button>Done</button></div>
+<main>
+<section>
+<div class="card">
+<h3>Now · section C. Users, roles and layouts</h3>
+<div><span class="row-id">C3</span>Set the new password as <code>tech1</code>.</div>
+<div class="k">Pass when</div><div>Sign-in works; only lab-technician pages show.</div>
+<div class="k">Needs</div><div>C2 (PASS)</div>
+<div class="bar"><i></i></div><div class="k" style="margin-top:0">6:12 of 15:00 · via so far: MCP, browser</div>
+<div class="note"><input placeholder="Note to the agent (marks this row as helped)"><button>Send</button></div>
+</div>
+<div class="card" style="margin-top:14px"><h3>What the agent is doing</h3><div class="feed">
+<div class="ev"><span class="t">12:39:20</span><span class="say">C3: I'll set tech1's new password. The CLI has no command to change another user's own password at first sign-in, so this is a screen step.</span></div>
+<div class="ev"><span class="t">12:39:24</span><span class="tool">openldr-site · search_commands</span> "change password first sign-in"<div class="out">3 results: user reset-password (not in MCP), auth whoami, user show</div></div>
+<div class="ev"><span class="t">12:39:31</span><span class="tool">cu-browser · navigate</span> https://localhost:8444/login</div>
+<div class="ev"><span class="t">12:39:40</span><span class="tool">cu-browser · fill</span> username = tech1, password = ••••••</div>
+<div class="ev"><span class="t">12:39:52</span><span class="tool">cu-browser · screenshot</span> evidence/C3-new-password.png <a style="color:var(--acc)">view</a></div>
+<div class="ev"><span class="t">12:40:05</span><span class="say">The page asks for a new password. Setting it now.</span></div>
+<div class="ev"><span class="t">12:41:18</span><span class="tool">cu-browser · snapshot</span><div class="out">nav: Dashboard, Samples, Results, Worklist (no Settings, no Users)</div></div>
+<div class="ev"><span class="t">12:41:30</span><span class="say">Only lab-technician pages show. Writing the score.</span></div>
+</div></div>
+</section>
+<section>
+<div class="card"><h3>All rows</h3>
+<div class="sec">A</div><div class="grid"><span class="c P">A1</span><span class="c P">A2</span><span class="c P">A3</span><span class="c P">A4</span><span class="c P">A5</span><span class="c P">A6</span><span class="c P">A7</span><span class="c P">A9</span><span class="c P">A8</span></div>
+<div class="sec">B</div><div class="grid"><span class="c P">B1</span><span class="c P">B2</span><span class="c P">B3</span><span class="c P">B4</span><span class="c P">B5</span><span class="c P">B6</span></div>
+<div class="sec">C</div><div class="grid"><span class="c P">C1</span><span class="c P">C2</span><span class="c N">C3</span><span class="c T">C4</span><span class="c T">C5</span><span class="c T">C6</span><span class="c T">C7</span><span class="c T">C8</span><span class="c T">C9</span><span class="c T">C11</span><span class="c T">C12</span><span class="c T">C13</span><span class="c T">C16</span><span class="c T">C17</span><span class="c T">C18</span><span class="c T">C19</span></div>
+<div class="sec">D to U · 166 rows to do</div>
+</div>
+<div class="card done" style="margin-top:14px"><h3>Latest verdicts</h3>
+<div><b>C2</b><span class="verdict">PASS</span> · MCP+browser · 0:16 · Studio asked for a new password before anything else. <a style="color:var(--acc)">evidence</a> · <a style="color:var(--mute)">rescore</a></div>
+<div><b>C1</b><span class="verdict">PASS</span> · MCP · 0:16 · <code>user create</code> made tech1 as Lab technician; <code>user list</code> shows the role.</div>
+<div><b>B6</b><span class="verdict">PASS</span> · browser · 2:40 · Phone view keeps the menu reachable.</div>
+</div>
+</section>
+</main>
+</body></html>
