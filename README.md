@@ -7,7 +7,8 @@ The page watches two kinds of run: the OpenLDR CE computer-use run that the open
 every row by state, the latest verdicts, the evidence for each row and, for a `ti run`, the agent's
 own activity.
 
-This is stage 3 of 7. You start runs from the command line. While a `ti run` is going, its page can
+This is stage 4 of 7. You start runs from the page, or from the command line, for the whole checklist
+or only some rows (see "Starting a run"). While a `ti run` is going, its page can
 pause, resume, skip a row, send the agent a note, or stop it (see "Controls on the page"). On any run,
 the kit run too, you can give a row your own verdict with a remark and pictures (see "Your verdicts").
 The kit folder stays read only.
@@ -27,7 +28,7 @@ npm test
 | Command | What it does |
 |---------|--------------|
 | `ti serve` | Serves the page. See "The page" below. |
-| `ti run <checklist folder> --agent claude\|codex [--model <id>] [--keep-raw]` | Makes a run folder and runs the checklist, one section at a time. |
+| `ti run <checklist folder> --agent claude\|codex [--model <id>] [--rows <scope>] [--reuse\|--clean] [--keep-raw]` | Makes a run folder and runs the checklist, or only some rows, one section at a time. |
 | `ti resume <run folder> [--keep-raw]` | Goes on with a stopped, paused or failed run that can be resumed. |
 | `ti stop <run folder>` | Asks the run's runner to stop. It stops the agent and keeps the run resumable. |
 | `ti status` | Lists the runs, whether their runner is alive, how many rows are scored, and the locks. |
@@ -205,6 +206,61 @@ the rows that differ. Between two runs, a row differs when its verdict or its Vi
 skipped row differs from any verdict. Against the baseline, only the matched rows are listed, by the
 verdict the unattended score gives them. The page warns when the two runs use different checklists.
 
+## Starting a run
+
+On the page, "Runs" has a "Start a run" link. It opens the Start screen:
+
+- **Checklist, agent and model.** The checklists are the folders under `--checklists`. The model must
+  be an ID of letters, digits and `. _ : / -`.
+- **Scope.** "Whole checklist" is a full run. "Some rows" shows a chip for each section: tap it to
+  take the whole section, or open "Rows of" a section to pick single rows.
+- **The preview.** "Your rows" are the ones counted in the score. "Setup", dimmed, are the rows they
+  need, through Needs to the end, plus the root rows. They are done first and are not counted. The
+  preview is made on the server by the same code the run uses.
+- **What blocks a start** shows above the button with its reason: another run going, the kit run
+  busy, a missing install for Reuse, an install in the way for Clean, or a port taken by something
+  else. Start stays disabled until it is gone.
+- **Start run** opens the new run's page as soon as the run has passed its checks. The run carries
+  on if the server stops.
+
+### Reuse or Clean
+
+- **Reuse the install** (only with some rows) keeps `~/cu-test` as it is. For each setup row the agent
+  first checks its "Pass when" without doing the step. If it holds, the row is GIVEN, with a note of
+  what was checked. If not, the agent does the row and scores it. Before the first row the agent
+  records the version each install reports. It signs in as a full run's later sections do, with the
+  sign-ins the install keeps. No password is asked for or stored.
+- **Clean** starts from no install, as a full run always has. When something is in the way, the page
+  lists what it would remove: the containers and volumes of the compose projects under the
+  checklist's `containersFrom` folders (`docker compose down -v`), and the paths its
+  `environment.absent` names. Nothing else is ever removed.
+- "Remove and start clean" asks you to confirm once more, then removes the list you saw, one item at
+  a time. If the list as a whole changed since you saw it, nothing is removed and the page shows the
+  new list. Each item is also checked again right before it goes: if that item changed, or something
+  starts to block removal, the removal stops there. Items already removed stay removed, and the rest
+  are left alone.
+- Never removed: the desktop app, or any path in `environment.manual`. It needs `sudo`, so the page
+  names it and Clean stays blocked until you remove it yourself. Removal also waits while the kit run,
+  any `ti run`, or any lock is going, and while a process works inside a listed folder.
+- Each removal step is written to `removals.jsonl` in `--state`, with its time and exit code. What
+  still stands in the way afterwards is shown on the page. If anything is left, the run does not
+  start.
+
+### From the command line
+
+```bash
+node bin/ti.mjs run checklists/openldr-ce --agent claude --rows C1,C4 --reuse
+```
+
+`--rows` takes section letters and row IDs, comma separated: `C`, `C1,C4`, `B,C2`. Without it, the
+whole checklist. `--reuse` and `--clean` are as above; without either, a run is Clean. `--clean` on
+the command line never removes anything: it refuses when something is in the way. The run folder
+records the scope, the setup rows and the choice, so `ti resume` keeps them.
+
+A partial run's page shows its scope, groups the setup rows apart, and greys the rows outside it.
+Its scores count only your rows ("of 5 rows"), and a baseline comparison says how many rows it
+covers.
+
 ## The page
 
 ```bash
@@ -220,6 +276,7 @@ Options, with their defaults:
 | `--port` | `7090` | The port for both addresses. |
 | `--kit` | `~/cli-run` | The kit's run folder. Read only. |
 | `--checklist` | `checklists/openldr-ce` | The checklist folder: `checklist.md` and `settings.json`. |
+| `--checklists` | `checklists` | The checklists the Start screen offers. |
 | `--state` | `~/tests-interactive/state` | Where this tool keeps its own records (evidence releases). Made at start, private to you. Must be outside `--kit`. |
 | `--evidence` | from `settings.json` | `open`, `held` or `strict`. See below. |
 | `--runs` | `~/tests-interactive/runs` | The run folders of `ti run`. |
@@ -269,6 +326,5 @@ working in that folder.
 
 ## Later stages
 
-Stages 4 to 7 come later: partial runs, a quick single row, the same rows done two ways, and making
-checklists. See the design:
+Stages 5 to 7 come later: a quick single row, the same rows done two ways, and making checklists. See the design:
 [docs/superpowers/specs/2026-12-08-tests-interactive-design.md](docs/superpowers/specs/2026-12-08-tests-interactive-design.md).
