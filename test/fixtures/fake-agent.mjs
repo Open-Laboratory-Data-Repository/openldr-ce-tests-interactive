@@ -12,7 +12,8 @@ import { spawn } from 'node:child_process';
 
 const spec = JSON.parse(process.argv[2] ?? '{}');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const write = (s) => new Promise((r) => (process.stdout.write(s) ? r() : process.stdout.once('drain', r)));
+// Resolves once the bytes are handed to the pipe: a write queued on a full pipe is lost if the process exits first.
+const write = (s) => new Promise((r) => process.stdout.write(s, r));
 
 process.stdin.resume();
 if (spec.echoInput) {
