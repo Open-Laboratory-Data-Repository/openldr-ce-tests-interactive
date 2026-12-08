@@ -6,12 +6,14 @@
 import { openSync, writeSync, readSync, fstatSync, closeSync, mkdirSync, constants } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { withDir, readRegular } from './run-view.mjs';
-import { NOTE_MAX } from './control.mjs';
 
+// The same limit as a note (control.mjs NOTE_MAX). Not imported: control.mjs loads run-view.mjs, which
+// loads this file, so reading it here at load time would see it unset.
+export const REMARK_MAX = 2000;
 export const PICTURE_MAX = 10 * 1024 * 1024;
 export const PICTURES_PER_ENTRY = 3;
 // The longest valid remark in any script (6 bytes a UTF-16 unit in JSON), plus the other fields.
-export const REVIEW_BODY_MAX = NOTE_MAX * 6 + 2048;
+export const REVIEW_BODY_MAX = REMARK_MAX * 6 + 2048;
 export const PICTURE_NAME = /^([A-Z][0-9]+)-[0-9a-f]{16}\.(png|jpg|webp)$/;
 export const VERDICTS = ['PASS', 'FAIL', 'BUG'];
 
@@ -76,7 +78,7 @@ export function checkReview(body, { ids, hasPicture: has }) {
   if (verdict !== null && !VERDICTS.includes(verdict)) return no('the verdict is PASS, FAIL or BUG');
   if (typeof remark !== 'string' || !remark.trim()) return no('a verdict needs a remark');
   const text = remark.trim();
-  if (text.length > NOTE_MAX) return no(`a remark is at most ${NOTE_MAX} characters`);
+  if (text.length > REMARK_MAX) return no(`a remark is at most ${REMARK_MAX} characters`);
   if (!Array.isArray(pictures)) return no('pictures is a list');
   if (verdict === null && pictures.length) return no('a withdrawal has no pictures');
   if (pictures.length > PICTURES_PER_ENTRY) return no(`at most ${PICTURES_PER_ENTRY} pictures`);

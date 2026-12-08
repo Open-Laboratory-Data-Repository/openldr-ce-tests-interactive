@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { statSync, appendFileSync, mkdirSync, symlinkSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  PICTURE_NAME, pictureKind, savePicture, checkReview, appendReview, readReviews, currentReviews, pictureFile,
+  PICTURE_NAME, REMARK_MAX, pictureKind, savePicture, checkReview, appendReview, readReviews, currentReviews, pictureFile,
 } from '../src/reviews.mjs';
+import { NOTE_MAX } from '../src/control.mjs';
 import { tmp } from './helpers.mjs';
 
 // Small generated pictures: only the signature matters to the checks.
@@ -132,4 +133,8 @@ test('a review file that is a link is refused on write', () => {
   writeFileSync(target, '');
   symlinkSync(target, join(dir, 'review.jsonl'));
   assert.throws(() => appendReview(dir, { row: 'A1', verdict: 'FAIL', remark: 'x', pictures: [] }, { who: 'local' }));
+});
+
+test('a remark has the same limit as a note', () => {
+  assert.equal(REMARK_MAX, NOTE_MAX);
 });

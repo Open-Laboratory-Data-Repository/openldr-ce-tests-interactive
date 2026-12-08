@@ -208,3 +208,16 @@ test('rows the run\'s checklist cannot vouch for leave the baseline', () => {
   assert.equal(v.problems.filter((p) => p.includes("not in the run's checklist")).length, 0);
   assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 0, unattended: 0, covers: 0, total: 4 });
 });
+
+test('the kit view reads reviews from the review folder it is given, and none without one', async () => {
+  const { appendReview } = await import('../src/reviews.mjs');
+  const reviewDir = join(tmp(), 'kit-review');
+  appendReview(reviewDir, { row: 'A1', verdict: 'BUG', remark: 'odd output', pictures: [] }, { who: 'local' });
+  const v = view({ reviewDir });
+  assert.equal(v.rows.find((r) => r.id === 'A1').review.verdict, 'BUG');
+  assert.equal(v.scores.reviewed, v.scores.agent - 1);
+  assert.equal(v.forLater.length, 1);
+  const plain = view();
+  assert.equal(plain.rows.find((r) => r.id === 'A1').review, null);
+  assert.deepEqual(plain.forLater, []);
+});

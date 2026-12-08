@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { parseChecklist } from './checklist.mjs';
 import { whereRunIs } from './results.mjs';
 import { parseProgress } from './progress.mjs';
-import { bounded, reader, buildView } from './run-view.mjs';
+import { bounded, reader, buildView, reviewsOf } from './run-view.mjs';
 
 export { evidenceName } from './run-view.mjs';
 
@@ -65,7 +65,7 @@ function sectionSays(text, letter) {
   return out;
 }
 
-export function loadKitRun({ dir, folder, now = new Date(), alive = kitAlive({ dir }) }) {
+export function loadKitRun({ dir, folder, now = new Date(), alive = kitAlive({ dir }), reviewDir = null }) {
   const { checklist, settings } = folder;
   const problems = [];
   const present = existsSync(join(dir, 'results.md'));
@@ -94,5 +94,5 @@ export function loadKitRun({ dir, folder, now = new Date(), alive = kitAlive({ d
   ];
   if (present) for (const s of checklist.sections) feed.push(...sectionSays(read(`section-${s.letter}.out`), s.letter));
 
-  return buildView({ id: 'kit', kind: 'kit', dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now });
+  return buildView({ id: 'kit', kind: 'kit', dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, reviews: reviewsOf(reviewDir, problems) });
 }

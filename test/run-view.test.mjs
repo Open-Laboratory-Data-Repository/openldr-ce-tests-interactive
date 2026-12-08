@@ -418,3 +418,73 @@ test('a request no runner took before the run ended shows as not taken', async (
   // While the runner is still alive (settling), the request is still its to answer.
   assert.equal(status(load(made, { alive: () => true }), id), 'requested');
 });
+
+// The operator's verdicts: kept in the operator folder, never in the run folder.
+const passBoth = (made) => writeFileSync(join(made.dir, 'results.md'), readFileSync(join(made.dir, 'results.md'), 'utf8')
+  .replace(/^\| A1 \|.*$/m, '| A1 | | PASS | CLI | ok |').replace(/^\| A2 \|.*$/m, '| A2 | | PASS | CLI | ok |'));
+
+test("a run folder's reviews come from its operator folder and change only the reviewed score", async () => {
+  const { appendReview } = await import('../src/reviews.mjs');
+  const made = await fixtureRunFolder(roots());
+  passBoth(made);
+  const before = load(made);
+  appendReview(made.operatorDir, { row: 'A2', verdict: 'FAIL', remark: 'wrong page', pictures: [] }, { who: 'local' });
+  const v = load(made);
+  assert.equal(v.scores.agent, before.scores.agent);
+  assert.equal(v.scores.unattended, before.scores.unattended);
+  assert.equal(v.scores.reviewed, before.scores.reviewed - 2);
+  assert.equal(v.scores.reviewedRows, 1);
+  const a2 = v.rows.find((r) => r.id === 'A2');
+  assert.equal(a2.review.verdict, 'FAIL');
+  assert.equal(a2.review.remark, 'wrong page');
+  assert.equal(a2.reviewed, 'fail');
+  assert.equal(v.rows.find((r) => r.id === 'A1').review, null);
+  assert.equal(v.forLater[0].remark, 'wrong page');
+  assert.equal(v.forLater[0].row, 'A2');
+  assert.deepEqual(readdirSync(made.dir).filter((n) => n.startsWith('review')), []);
+});
+
+test('an operator FAIL marks the rows below it blocked by the verdict', async () => {
+  const { appendReview } = await import('../src/reviews.mjs');
+  const made = await fixtureRunFolder(roots());
+  passBoth(made);
+  appendReview(made.operatorDir, { row: 'A1', verdict: 'FAIL', remark: 'docker was down', pictures: [] }, { who: 'local' });
+  const v = load(made);
+  assert.deepEqual(v.scores.blockedReviewed, ['A2']);
+  assert.equal(v.rows.find((r) => r.id === 'A2').blockedByReview, true);
+  assert.equal(v.rows.find((r) => r.id === 'A1').blockedByReview, false);
+});
+
+test('a withdrawn review leaves the row unreviewed but keeps it in the history and the For later list', async () => {
+  const { appendReview } = await import('../src/reviews.mjs');
+  const made = await fixtureRunFolder(roots());
+  passBoth(made);
+  appendReview(made.operatorDir, { row: 'A2', verdict: 'FAIL', remark: 'first', pictures: [] }, { who: 'local' });
+  appendReview(made.operatorDir, { row: 'A2', verdict: null, remark: 'it was fine', pictures: [] }, { who: 'local' });
+  const v = load(made);
+  const a2 = v.rows.find((r) => r.id === 'A2');
+  assert.equal(a2.review, null);
+  assert.deepEqual(a2.reviewHistory.map((e) => e.remark), ['it was fine', 'first']);
+  assert.equal(v.scores.reviewed, v.scores.agent);
+  assert.deepEqual(v.forLater.map((e) => e.verdict), [null, 'FAIL']);
+});
+
+test('a review file that cannot be read is a problem and counts no reviews', async () => {
+  const made = await fixtureRunFolder(roots());
+  mkdirSync(join(made.operatorDir, 'review.jsonl'));
+  const v = load(made);
+  assert.ok(v.problems.some((p) => p.startsWith('review: could not be read')));
+  assert.deepEqual(v.forLater, []);
+});
+
+test('a review of a row no longer in the checklist is not counted but its remark stays in For later', async () => {
+  const { appendReview } = await import('../src/reviews.mjs');
+  const made = await fixtureRunFolder(roots());
+  appendReview(made.operatorDir, { row: 'Z9', verdict: 'FAIL', remark: 'row since removed', pictures: [] }, { who: 'local' });
+  const v = load(made);
+  assert.equal(v.scores.reviewedRows, 0);
+  assert.equal(v.scores.reviewed, v.scores.agent);
+  assert.equal(v.forLater.length, 1);
+  assert.equal(v.forLater[0].remark, 'row since removed');
+  assert.equal(v.forLater[0].known, false);
+});

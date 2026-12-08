@@ -11,6 +11,7 @@ import { computeScores } from './scores.mjs';
 import { readControl, requestStatus, KINDS } from './control.mjs';
 import { cleanEvent } from './events.mjs';
 import { ownerAlive } from './owner.mjs';
+import { readReviews, currentReviews } from './reviews.mjs';
 
 const FEED_MAX = 300;
 const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
@@ -127,9 +128,24 @@ function marksOf(dir, problems) {
   }
 }
 
+// The operator's verdicts kept in a review folder, or none with a problem when they cannot be read.
+export function reviewsOf(dir, problems) {
+  if (!dir) return [];
+  try { return readReviews(dir); } catch (e) {
+    problems.push(`review: could not be read${e.code ? ` (${e.code})` : ''}`);
+    return [];
+  }
+}
+
+// One review entry as the page sees it: cleaned and bounded.
+const shownReview = (e) => ({
+  id: e.id, row: e.row, verdict: e.verdict, remark: bounded(e.remark), pictures: e.pictures,
+  who: bounded(e.who, LABEL_MAX), t: stampOf(e.t),
+});
+
 // The view from what a run's files say. checklist: the operator's full checklist; theirs: the copy the
 // agent read; state and ended: the caller's reading of the run; feed: its events, any order.
-export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt, marks = [] }) {
+export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt, marks = [], reviews = [] }) {
   const meta = whereRunIs(resultsMd);
   const scores = readScores(resultsMd);
 
@@ -196,16 +212,25 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     };
   });
 
+  const reviewNow = currentReviews(reviews);
   const sc = computeScores({
     ids: checklist.ids, rows: checklist.rows, scores, marks,
     baseline: baselineOf,
+    reviews: new Map([...reviewNow].map(([rid, e]) => [rid, e.verdict.toLowerCase()])),
   });
   // Each row's verdict as the unattended score counts it: '' when it adds nothing (unscored, or past the cutoff).
   // compared: the row is in the baseline comparison set, the rows both baseline numbers count.
   const inBaseline = new Set(sc.compared);
+  const blockedByReview = new Set(sc.blockedReviewed);
+  const newestFirst = [...reviews].reverse();
   for (const r of rows) {
     r.unattended = sc.unattendedOf[r.id] ?? '';
     r.compared = inBaseline.has(r.id);
+    const own = reviewNow.get(r.id) ?? null;
+    r.review = own && shownReview(own);
+    r.reviewHistory = newestFirst.filter((e) => e.row === r.id && e !== own).map(shownReview);
+    r.reviewed = sc.reviewedOf[r.id] ?? '';
+    r.blockedByReview = blockedByReview.has(r.id);
   }
   const skipped = new Set(sc.skipped);
   let cliOnly = 0;
@@ -252,6 +277,9 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       agent: sc.agent,
       unattended: sc.unattended,
       reviewed: sc.reviewed,
+      reviewedScored: sc.reviewedScored,
+      reviewedRows: [...reviewNow.keys()].filter((rid) => checklist.rows.has(rid)).length,
+      blockedReviewed: sc.blockedReviewed,
       scored: sc.scored,
       total: sc.total,
       counts: sc.counts,
@@ -263,6 +291,8 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       baseline: { label: settings.baseline.label, score: sc.comparedBaseline, unattended: sc.comparedUnattended, covers: sc.compared.length, total: sc.total },
     },
     feed: feed.slice(0, FEED_MAX),
+    // Every remark, also of a row the checklist no longer has: known says whether the row can be opened.
+    forLater: newestFirst.map((e) => ({ ...shownReview(e), known: checklist.rows.has(e.row) })),
     problems,
     controls: false,
   };
@@ -423,6 +453,7 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
     model: typeof record.model === 'string' ? record.model : '',
     startedAt: typeof record.startedAt === 'string' ? record.startedAt : '',
     marks: control.marks,
+    reviews: reviewsOf(operatorDir, problems),
   });
   // What the page's controls aim at: the paused attempt while paused, else the open row of the open attempt.
   // A row counts only when the open attempt holds it and the operator has not skipped it, so a START left
