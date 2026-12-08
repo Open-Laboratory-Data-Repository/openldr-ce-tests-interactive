@@ -2,7 +2,7 @@
 // docs/testing/cli-run/runner.test.mjs) and adds the checks the kit could not make while a try runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';
+import { writeFileSync, readFileSync, appendFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
@@ -452,4 +452,40 @@ test('an error in a check while a try runs stops the agent and leaves the run fa
   assert.equal(run.resumable, true);
   assert.equal(run.open, null);
   assert.equal(run.sections.A.tries, 0);
+});
+
+test('keepRaw gives the agent raw files named by the attempt, in a raw folder of mode 700', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  await go(dir, a, { keepRaw: true });
+  assert.equal(a.calls[0].rawStdout, join(dir, 'raw', 'A-1.jsonl'));
+  assert.equal(a.calls[0].rawStderr, join(dir, 'raw', 'A-1.stderr'));
+  assert.equal(statSync(join(dir, 'raw')).mode & 0o777, 0o700);
+  const b = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  const dir2 = makeRun();
+  await go(dir2, b);
+  assert.equal(b.calls[0].rawStdout, undefined);
+  assert.equal(existsSync(join(dir2, 'raw')), false);
+});
+
+test('a raw output that cannot be written leaves the run failed with a fixed reason', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async () => ({ rawError: 'ENOSPC', stopped: 'raw output could not be written', code: null, signal: 'SIGTERM' })]);
+  await assert.rejects(go(dir, a, { keepRaw: true }), /raw output/);
+  const run = readRun(dir);
+  assert.equal(run.state, 'failed');
+  assert.equal(run.failure, 'the raw output could not be written (ENOSPC)');
+  assert.equal(run.open, null);
+  assert.equal(run.sections.A.interrupted, 1);
+  assert.equal(run.sections.A.tries, 0);
+});
+
+test('a raw output failure with a live survivor stops with code 6 and keeps the survivor', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async () => ({ rawError: 'ENOSPC', survivors: [{ pid: process.pid, start: startTime(process.pid) }] })]);
+  const r = await go(dir, a, { keepRaw: true });
+  assert.equal(r.code, 6);
+  const run = readRun(dir);
+  assert.equal(run.survivors[0].pid, process.pid);
+  assert.equal(run.sections.A.interrupted, 1);
 });

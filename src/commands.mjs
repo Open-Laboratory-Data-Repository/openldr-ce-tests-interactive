@@ -1,0 +1,280 @@
+// The ti commands: run, resume, stop, status, unlock, probe and admit. Each takes its outside effects as
+// deps (realDeps() gives the real ones), so the tests drive every path without a real agent or kit.
+// bin/ti.mjs only parses arguments.
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { join, resolve, basename } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createInterface } from 'node:readline/promises';
+import { loadChecklistFolder, parseChecklist } from './checklist.mjs';
+import { createRunFolder, readRun, writeRun } from './run-folder.mjs';
+import { takeLocks, reclaimLocks, freeRunLocks, listLocks, unlockLocks, resourceKey } from './locks.mjs';
+import { runChecklist } from './runner.mjs';
+import { kitBusy, environmentInTheWay } from './preflight.mjs';
+import { ownerNow, ownerAlive } from './owner.mjs';
+import { prepareHome } from './agent-home.mjs';
+import { probeAgent, probeCommand, probeFingerprint, probePassed, PROBE_PROMPT } from './probe.mjs';
+import { runWorkers } from './agent-process.mjs';
+import { admit } from './admit.mjs';
+import { unscoredIds } from './results.mjs';
+import { expandHome } from './paths.mjs';
+
+export const DEFAULT_ROOTS = {
+  runs: '~/tests-interactive/runs',
+  operator: '~/tests-interactive/operator',
+  locks: '~/tests-interactive/locks',
+  homes: '~/tests-interactive/agent-home',
+};
+
+export const expandRoots = (roots = {}) => Object.fromEntries(Object.entries({ ...DEFAULT_ROOTS, ...roots }).map(([k, v]) => [k, expandHome(v)]));
+
+const readRunOrNull = (dir) => { try { return readRun(dir); } catch { return null; } };
+
+// Has the probe passed for exactly this setup? The fingerprint is built the way runProbe builds it.
+function probeStatus(agent, run, home) {
+  const cwd = mkdtempSync(join(tmpdir(), 'ti-check-'));
+  try {
+    const c = probeCommand(agent, { run, home, cwd, prompt: PROBE_PROMPT });
+    const fp = probeFingerprint(agent, { bin: c.bin, args: c.args, home, env: c.env, cwd });
+    return probePassed(home, fp) ? null : `the ${agent} configuration check has not passed for this setup. Run ti probe ${agent} first.`;
+  } catch (e) {
+    return `the ${agent} configuration check could not be confirmed: ${String(e.message ?? e).split('\n')[0]}`;
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+export function realDeps({ kitDir = '~/cli-run' } = {}) {
+  const kd = expandHome(kitDir);
+  return {
+    loadFolder: loadChecklistFolder,
+    prepareHome: (agent, root) => prepareHome(agent, { root }).dir,
+    probeOk: probeStatus,
+    kitBusy: () => kitBusy({ kitDir: kd }),
+    inTheWay: (env) => environmentInTheWay(env),
+    createRunFolder,
+    runChecklist,
+    owner: () => ownerNow(),
+    alive: (o) => ownerAlive(o),
+    workers: (dir) => runWorkers(dir, { open: readRunOrNull(dir)?.open }),
+    onStopSignal: (fn) => {
+      process.on('SIGINT', fn);
+      process.on('SIGTERM', fn);
+      return () => { process.off('SIGINT', fn); process.off('SIGTERM', fn); };
+    },
+    kill: (pid, sig) => process.kill(pid, sig),
+    confirm: async (question) => {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try { return await rl.question(`${question} `); } finally { rl.close(); }
+    },
+    probeAgent,
+    admit,
+    env: process.env,
+    out: (line) => console.log(line),
+  };
+}
+
+// The lock keys a run's settings name: its folders and ports.
+function lockKeys(run) {
+  const lock = run.environment?.lock ?? {};
+  return [...(lock.folders ?? []).map((folder) => resourceKey({ folder })), ...(lock.ports ?? []).map((port) => resourceKey({ port }))];
+}
+
+// Processes that may still use the run's environment: recorded survivors and the open attempt's leader
+// that are still the same process, and any process that carries the run's TI_RUN (a worker whose leader
+// is gone, or one started before its identity was saved).
+function stillAlive(dir, deps, record = readRunOrNull(dir)) {
+  const found = new Map();
+  for (const s of record?.survivors ?? []) if (deps.alive(s)) found.set(s.pid, s.pid);
+  const p = record?.open?.process;
+  if (p && deps.alive(p)) found.set(p.pid, p.pid);
+  for (const w of deps.workers(dir) ?? []) found.set(w.pid, w.pid);
+  return [...found.values()].sort((a, b) => a - b);
+}
+
+// The run settings with the model the run will use, so the probe fingerprint covers exactly that model.
+const withModel = (run, agent, model) => ({ ...run, agents: { ...run.agents, [agent]: { ...run.agents[agent], model } } });
+
+const pids = (list) => list.map((pid) => `PID ${pid}`).join(', ');
+
+// Runs the checklist on a prepared run folder, then frees the locks unless the run still holds the
+// environment: paused, a survivor, or any process of the run still alive.
+async function drive({ dir, id, agent, home, owner, keepRaw, roots, deps }) {
+  const say = deps.out;
+  const controller = new AbortController();
+  const off = deps.onStopSignal(() => controller.abort());
+  let result = null;
+  let error = null;
+  try {
+    result = await deps.runChecklist({ dir, agent, home, kitBusy: deps.kitBusy, signal: controller.signal, keepRaw });
+  } catch (e) {
+    error = e;
+  } finally {
+    off();
+  }
+  const code = error ? null : result.code;
+  const live = stillAlive(dir, deps);
+  if (code === 5) say('The locks stay with the run while it is paused. Use ti resume once the kit run is over.');
+  else if (code === 6 || live.length) say(`The locks stay with the run: a process of the run is still alive (${pids(live)}).`);
+  else {
+    try { freeRunLocks(roots.locks, id, { owner, alive: deps.alive }); } catch (e) { say(`The locks could not be freed: ${e.message}. See ti status.`); }
+  }
+  if (error) { say(`ti: ${String(error.message ?? error).split('\n')[0]}`); return 1; }
+  say(code === 0 ? 'The run finished.' : `The run stopped: ${result.reason}`);
+  return code;
+}
+
+function refuse(deps, text) {
+  deps.out(text);
+  return 1;
+}
+
+export async function cmdRun({ checklistDir, agent, model, keepRaw = false, roots, deps }) {
+  let folder;
+  try { folder = deps.loadFolder(checklistDir); } catch (e) { return refuse(deps, `ti run: ${e.message}`); }
+  const run = folder.settings.run;
+  if (!run) return refuse(deps, 'This checklist has no run block, so it cannot be run.');
+  if (!Object.hasOwn(run.agents ?? {}, agent)) return refuse(deps, `${agent} is not an agent of this checklist.`);
+  const effective = model ?? run.agents[agent].model;
+  const home = deps.prepareHome(agent, roots.homes);
+  const probe = deps.probeOk(agent, withModel(run, agent, effective), home);
+  if (probe) return refuse(deps, `Not started: ${probe}`);
+  if (run.environment) {
+    const busy = deps.kitBusy();
+    if (busy) return refuse(deps, `Not started: the kit run is going: ${busy}`);
+  }
+  const obstacles = await deps.inTheWay(run.environment);
+  if (obstacles.length) return refuse(deps, ['Not started: an earlier install is in the way.', ...obstacles.map((o) => `  ${o}`)].join('\n'));
+  let keys;
+  try { keys = lockKeys(run); } catch (e) { return refuse(deps, `Not started: ${e.message}`); }
+
+  let made;
+  try {
+    made = deps.createRunFolder({ folder, agent, model: effective, runsRoot: roots.runs, operatorRoot: roots.operator });
+  } catch (e) { return refuse(deps, `Not started: ${String(e.message ?? e).split('\n')[0]}`); }
+  deps.out(made.dir);
+  const owner = deps.owner();
+  let taken;
+  try { taken = takeLocks(roots.locks, keys, { run: made.id, owner, alive: deps.alive }); } catch (e) { taken = { ok: false, reason: e.message, held: [] }; }
+  if (!taken.ok) {
+    const held = (taken.held ?? []).map((h) => `  ${h.key}: run ${h.lock?.run ?? 'unknown'}${h.stale ? ', its runner is gone (stale)' : ''}`);
+    writeRun(made.dir, { state: 'failed', failure: `the locks could not be taken: ${taken.reason}`, resumable: false });
+    return refuse(deps, [`Not started: the locks are ${taken.reason}.`, ...held].join('\n'));
+  }
+  writeRun(made.dir, { owner, preflight: { probe: 'pass', kit: run.environment ? 'idle' : 'not checked', environment: 'clean', locks: keys } });
+  return drive({ dir: made.dir, id: made.id, agent, home, owner, keepRaw, roots, deps });
+}
+
+export async function cmdResume({ runDir, keepRaw = false, roots, deps }) {
+  const dir = resolve(runDir);
+  const record = readRunOrNull(dir);
+  if (!record) return refuse(deps, `There is no run at ${dir}.`);
+  if (record.resumable !== true) {
+    return refuse(deps, `This run cannot be resumed: it is ${record.state}${record.stoppedReason ? ` (${record.stoppedReason})` : ''}.`);
+  }
+  if (deps.alive(record.owner)) return refuse(deps, 'Not resumed: its runner is still alive. Use ti stop first.');
+  const live = stillAlive(dir, deps, record);
+  if (live.length) return refuse(deps, `Not resumed: a process of this run is still alive (${pids(live)}). Wait for it to end.`);
+  const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
+  const run = settings.run;
+  const agent = record.agent;
+  const home = deps.prepareHome(agent, roots.homes);
+  const probe = deps.probeOk(agent, withModel(run, agent, record.model ?? run.agents[agent].model), home);
+  if (probe) return refuse(deps, `Not resumed: ${probe}`);
+  if (run.environment) {
+    const busy = deps.kitBusy();
+    if (busy) return refuse(deps, `Not resumed: the kit run is going: ${busy}`);
+  }
+  const id = basename(dir);
+  const owner = deps.owner();
+  let r;
+  try { r = reclaimLocks(roots.locks, id, { keys: lockKeys(run), owner, alive: deps.alive }); } catch (e) { r = { ok: false, reason: e.message }; }
+  if (!r.ok) return refuse(deps, `Not resumed: the locks cannot be taken back: ${r.reason}`);
+  writeRun(dir, { owner, survivors: [] });
+  deps.out(dir);
+  return drive({ dir, id, agent, home, owner, keepRaw, roots, deps });
+}
+
+export async function cmdStop({ runDir, deps }) {
+  const record = readRunOrNull(resolve(runDir));
+  if (!record) return refuse(deps, `There is no run at ${resolve(runDir)}.`);
+  if (!deps.alive(record.owner)) return refuse(deps, 'Its runner is not running, so there is nothing to stop.');
+  deps.kill(record.owner.pid, 'SIGTERM');
+  deps.out(`Asked the runner (PID ${record.owner.pid}) to stop. It stops the agent and writes the run as stopped.`);
+  return 0;
+}
+
+function scoredCount(dir) {
+  try {
+    const ids = parseChecklist(readFileSync(join(dir, 'checklist.md'), 'utf8')).ids;
+    const todo = unscoredIds(readFileSync(join(dir, 'results.md'), 'utf8'), ids);
+    return `${ids.length - todo.length} of ${ids.length} rows scored`;
+  } catch { return 'rows unknown'; }
+}
+
+export async function cmdStatus({ roots, deps }) {
+  const lines = ['Runs'];
+  const ids = existsSync(roots.runs) ? readdirSync(roots.runs).sort() : [];
+  for (const id of ids) {
+    const dir = join(roots.runs, id);
+    const record = readRunOrNull(dir);
+    if (!record) { lines.push(`  ${id}  unreadable`); continue; }
+    const runner = deps.alive(record.owner) ? 'runner alive' : 'runner gone';
+    lines.push(`  ${id}  ${record.state}  ${runner}  ${scoredCount(dir)}`);
+  }
+  if (!ids.length) lines.push('  none');
+  lines.push('Locks');
+  const locks = listLocks(roots.locks, { alive: deps.alive });
+  for (const l of locks) lines.push(`  ${l.lock ? (l.stale ? 'stale' : 'held') : 'unreadable'}  ${l.key}${l.lock ? `  (run ${l.lock.run})` : ''}`);
+  if (!locks.length) lines.push('  none');
+  const text = lines.join('\n');
+  deps.out(text);
+  return text;
+}
+
+export async function cmdUnlock({ key, stale = false, roots, deps }) {
+  const locks = listLocks(roots.locks, { alive: deps.alive });
+  const chosen = stale ? locks.filter((l) => l.stale) : locks.filter((l) => l.key === key);
+  if (!chosen.length) return refuse(deps, stale ? 'No lock is stale.' : `No lock is named ${key}.`);
+  // Why a lock's run still holds the environment, or null. Asked before the question and again under
+  // the mutex just before each free.
+  const runBlock = (lock) => {
+    const dir = join(roots.runs, lock.run);
+    if (!existsSync(dir)) return null;
+    const live = stillAlive(dir, deps);
+    return live.length ? `a process of its run is still alive (${pids(live)})` : null;
+  };
+  const blocked = [];
+  for (const l of chosen) {
+    if (l.lock && deps.alive(l.lock.owner)) { blocked.push(`${l.key}: its owner is alive`); continue; }
+    const why = l.lock ? runBlock(l.lock) : null;
+    if (why) blocked.push(`${l.key}: ${why}`);
+  }
+  if (blocked.length) return refuse(deps, ['Nothing was freed.', ...blocked.map((b) => `  ${b}`)].join('\n'));
+  deps.out(['These locks would be freed:', ...chosen.map((l) => `  ${l.key}${l.lock ? `  (run ${l.lock.run})` : ''}`)].join('\n'));
+  const answer = await deps.confirm('Free these locks? Type yes');
+  if (String(answer).trim() !== 'yes') return refuse(deps, 'Nothing was freed.');
+  const { freed, skipped } = unlockLocks(roots.locks, chosen, { alive: deps.alive, blocked: runBlock });
+  for (const k of freed) deps.out(`freed ${k}`);
+  for (const s of skipped) deps.out(`not freed ${s.key}: ${s.reason}`);
+  return skipped.length ? 1 : 0;
+}
+
+export async function cmdProbe({ agent, model, checklistDir, roots, deps }) {
+  let folder;
+  try { folder = deps.loadFolder(checklistDir); } catch (e) { return refuse(deps, `ti probe: ${e.message}`); }
+  const run = folder.settings.run;
+  if (!run || !Object.hasOwn(run.agents ?? {}, agent)) return refuse(deps, `${agent} is not an agent of this checklist.`);
+  const r = await deps.probeAgent(agent, { run: withModel(run, agent, model ?? run.agents[agent].model), root: roots.homes });
+  if (r.pass) { deps.out('pass'); return 0; }
+  deps.out(['fail', ...(r.reasons ?? []).map((x) => `  ${x}`)].join('\n'));
+  return 1;
+}
+
+export async function cmdAdmit({ row, deps }) {
+  const runDir = deps.env.TI_RUN;
+  const attempt = deps.env.TI_ATTEMPT;
+  if (!runDir || !attempt) return refuse(deps, 'ti admit works only inside a run: TI_RUN and TI_ATTEMPT are not set.');
+  const r = deps.admit({ runDir, attempt, row, kitBusy: deps.kitBusy });
+  if (r.ok) { deps.out(`admitted ${row}`); return 0; }
+  return refuse(deps, `refused: ${r.reason}`);
+}

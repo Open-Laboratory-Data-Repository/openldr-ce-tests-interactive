@@ -247,3 +247,15 @@ test('parallel processes taking the same lock: exactly one wins', async () => {
   assert.equal(results.filter((r) => r === 'false').length, 5, results.join(','));
   assert.equal(readdirSync(dir).filter((f) => f.endsWith('.lock')).length, 3);
 });
+
+test('unlockLocks asks blocked under the mutex, right before each free', () => {
+  const dir = tmp();
+  takeLocks(dir, ['port:8081'], { run: 'r1', owner: ownerA, now: t, alive: aliveOf(1) });
+  const shown = listLocks(dir, { alive: aliveOf() });
+  const seen = [];
+  const r = unlockLocks(dir, shown, { alive: aliveOf(), blocked: (lock) => { seen.push(lock.run); return 'a process of its run is still alive (PID 6000)'; } });
+  assert.deepEqual(r.freed, []);
+  assert.match(r.skipped[0].reason, /PID 6000/);
+  assert.deepEqual(seen, ['r1', 'r1']);
+  assert.equal(listLocks(dir, { alive: aliveOf() }).length, 2);
+});

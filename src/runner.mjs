@@ -4,7 +4,7 @@
 //   2 stopped by the operator          3 a root row scored FAIL or BUG
 //   4 the tester wrote "Stopped at"    5 the kit run started: paused, can resume
 //   6 a process outlived the agent
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { constants } from 'node:os';
 import { parseChecklist } from './checklist.mjs';
@@ -68,7 +68,7 @@ function refusalCode(reason) {
 
 export async function runChecklist({
   dir, agent, home, startAgent = realStartAgent, kitBusy = () => null, signal, pollMs = 2000,
-  now = () => new Date(), base = process.env,
+  now = () => new Date(), base = process.env, keepRaw = false,
 }) {
   const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
   const run = settings.run;
@@ -227,8 +227,16 @@ export async function runChecklist({
         if (busy2) stopWith(5, `the kit run is going: ${busy2}`);
       };
 
+      // --keep-raw: the agent's own bytes, for the operator only. Nothing serves or exports raw/.
+      const raw = {};
+      if (keepRaw) {
+        mkdirSync(join(dir, 'raw'), { recursive: true, mode: 0o700 });
+        chmodSync(join(dir, 'raw'), 0o700);
+        raw.rawStdout = join(dir, 'raw', `${attempt}.jsonl`);
+        raw.rawStderr = join(dir, 'raw', `${attempt}.stderr`);
+      }
       proc = startAgent({
-        bin: cmd.bin, args: cmd.args, env, cwd: dir, input: cmd.input, limitMs: minutes * 60000,
+        bin: cmd.bin, args: cmd.args, env, cwd: dir, input: cmd.input, limitMs: minutes * 60000, ...raw,
         onJson: (o) => {
           const id = sessionIdOf(agent, o);
           if (id && !sessions.includes(id)) sessions.push(id);
@@ -269,6 +277,12 @@ export async function runChecklist({
         signal?.removeEventListener('abort', onAbort);
       }
       safePoll();
+      // A raw copy that failed stopped the agent; it ends the run like a failed check, with its own reason.
+      let failure = 'the runner could not check the run';
+      if (!pollError && done.rawError) {
+        failure = 'the raw output could not be written';
+        pollError = Object.assign(new Error(failure), { code: done.rawError });
+      }
 
       // A process left in the agent's group, still the same process (PID and start time from the agent's
       // own snapshot, checked again now). It is found before any other exit, so no path drops it: the run
@@ -283,9 +297,9 @@ export async function runChecklist({
       if (pollError) {
         st.interrupted += 1;
         const why = /^[A-Z0-9_]+$/.test(pollError?.code ?? '') ? pollError.code : 'error';
-        say(`stopped: the runner could not check the run (${why})`, log);
+        say(`stopped: ${failure} (${why})`, log);
         if (alive.length) return finish(6, 'a process outlived the agent', log, { survivors: alive });
-        save({ state: 'failed', failure: `the runner could not check the run (${why})`, resumable: true, open: null });
+        save({ state: 'failed', failure: `${failure} (${why})`, resumable: true, open: null });
         throw pollError;
       }
 

@@ -1,0 +1,364 @@
+// The ti commands, with every outside effect injected: the probe, the kit, the environment, the runner,
+// processes and signals. Locks and run folders are real, in temporary folders.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync, readFileSync, readdirSync, existsSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadChecklistFolder } from '../src/checklist.mjs';
+import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
+import { listLocks, takeLocks, resourceKey } from '../src/locks.mjs';
+import { cmdRun, cmdResume, cmdStop, cmdStatus, cmdUnlock, cmdProbe, cmdAdmit } from '../src/commands.mjs';
+import { tmp } from './helpers.mjs';
+
+const CHECKLIST = `# Mini
+
+## A. Root
+
+| ID | Step | Pass when | Needs | Claude |
+|----|------|-----------|-------|--------|
+| A1 | **root** Do a. | a | | PASS |
+| A2 | Do b. | b | A1 | PASS |
+`;
+
+function checklistDir({ environment } = {}) {
+  const src = tmp();
+  writeFileSync(join(src, 'checklist.md'), CHECKLIST);
+  const run = {
+    agents: { claude: { model: 'claude-sonnet-5-5' }, codex: { model: 'gpt-6.2-sol' } },
+    addDirs: [], allowedTools: ['Bash'], mcpServers: {},
+    notes: { start: {}, resume: 'Resume at {{FIRST}}.', resumeExtra: {} },
+  };
+  if (environment) run.environment = environment;
+  writeFileSync(join(src, 'settings.json'), JSON.stringify({
+    name: 'Mini', timeLimits: { default: 15 }, evidence: 'open', heldRows: [], baseline: { column: 'Claude', label: 'x' }, run,
+  }));
+  writeFileSync(join(src, 'brief.md'), 'Brief {{RUN}} {{ADMIT}}\n');
+  writeFileSync(join(src, 'section-prompt.md'), 'Section {{SECTION}} {{ROWS_TO_DO}}\n');
+  return src;
+}
+
+const ME = { pid: 4242, bootId: 'boot', start: 7 };
+const key = (o) => `${o.pid}:${o.start}`;
+
+// Fake outside world. live: identities ("pid:start") that are alive. code: what the fake runner returns.
+function world({ probe = null, probeFor, busy = null, obstacles = [], code = 0, live = [], workers = [], runner, answer = 'yes' } = {}) {
+  const root = tmp();
+  const roots = { runs: join(root, 'runs'), operator: join(root, 'operator'), locks: join(root, 'locks'), homes: join(root, 'homes') };
+  const out = [];
+  const alive = new Set(live);
+  const handlers = [];
+  const calls = { runner: [], kills: [], asked: [], probeAgent: [], admit: [] };
+  const deps = {
+    loadFolder: loadChecklistFolder,
+    prepareHome: (agent) => join(roots.homes, agent),
+    probeOk: (agent, run) => (probeFor ? probeFor(agent, run) : probe),
+    kitBusy: () => busy,
+    inTheWay: async () => obstacles,
+    createRunFolder: (o) => createRunFolder({ ...o, clone: () => 'abc' }),
+    runChecklist: async (o) => { calls.runner.push(o); return runner ? runner(o) : { code, reason: `code ${code}` }; },
+    owner: () => ME,
+    alive: (o) => Boolean(o) && alive.has(key(o)),
+    workers: (dir) => (typeof workers === 'function' ? workers(dir) : workers),
+    onStopSignal: (fn) => { handlers.push(fn); return () => {}; },
+    kill: (pid, sig) => calls.kills.push([pid, sig]),
+    confirm: async (q) => { calls.asked.push(q); return answer; },
+    probeAgent: async (agent, o) => { calls.probeAgent.push([agent, o]); return { pass: false, reasons: ['a hook message loaded'] }; },
+    admit: (o) => { calls.admit.push(o); return { ok: false, reason: 'A1 is not the next row: A2 is' }; },
+    env: {},
+    out: (line) => out.push(line),
+  };
+  return { roots, deps, out, alive, handlers, calls, text: () => out.join('\n') };
+}
+
+const runDirs = (w) => (existsSync(w.roots.runs) ? readdirSync(w.roots.runs).map((d) => join(w.roots.runs, d)) : []);
+const heldKeys = (w) => listLocks(w.roots.locks).map((l) => l.key).sort();
+const env = (folder) => ({ lock: { folders: [folder], ports: [] } });
+
+// A run folder as ti run leaves it, with its locks held by a dead owner.
+function madeRun(w, { patch = {} } = {}) {
+  const folder = loadChecklistFolder(checklistDir({ environment: env(tmp()) }));
+  const { id, dir } = createRunFolder({ folder, agent: 'claude', model: 'm', runsRoot: w.roots.runs, operatorRoot: w.roots.operator, clone: () => 'abc' });
+  const old = { pid: 111, bootId: 'boot', start: 1 };
+  const keys = folder.settings.run.environment.lock.folders.map((f) => resourceKey({ folder: f }));
+  takeLocks(w.roots.locks, keys, { run: id, owner: old, alive: w.deps.alive });
+  writeRun(dir, { state: 'paused', resumable: true, owner: old, sections: { A: { tries: 1, interrupted: 1, attempts: 2, sessions: [], exits: [0], complete: [] } }, ...patch });
+  return { id, dir, old };
+}
+
+test('run refuses without a probe for the current fingerprint', async () => {
+  const w = world({ probe: 'the claude configuration check has not passed for this setup' });
+  const code = await cmdRun({ checklistDir: checklistDir(), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, 1);
+  assert.match(w.text(), /configuration check has not passed/);
+  assert.equal(runDirs(w).length, 0);
+  assert.equal(w.calls.runner.length, 0);
+});
+
+test('run refuses while the kit is busy and takes no lock', async () => {
+  const w = world({ busy: 'a kit runner process is alive' });
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, 1);
+  assert.match(w.text(), /the kit run is going: a kit runner process is alive/);
+  assert.deepEqual(heldKeys(w), []);
+  assert.equal(runDirs(w).length, 0);
+});
+
+test('run refuses with the list of obstacles', async () => {
+  const w = world({ obstacles: ['~/cu-test/openldr exists', 'port 8081 is taken'] });
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, 1);
+  assert.match(w.text(), /~\/cu-test\/openldr exists/);
+  assert.match(w.text(), /port 8081 is taken/);
+  assert.deepEqual(heldKeys(w), []);
+});
+
+test('run refuses when a lock is held, and names the holder', async () => {
+  const w = world({ live: ['900:3'] });
+  const folder = tmp();
+  takeLocks(w.roots.locks, [resourceKey({ folder })], { run: 'other-run', owner: { pid: 900, bootId: 'boot', start: 3 }, alive: w.deps.alive });
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(folder) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, 1);
+  assert.match(w.text(), /held by another run/);
+  assert.match(w.text(), /other-run/);
+  assert.equal(w.calls.runner.length, 0);
+  const [dir] = runDirs(w);
+  assert.equal(readRun(dir).state, 'failed');
+});
+
+test('run prints the run folder first and records the owner before the runner starts', async () => {
+  let seen = null;
+  const w = world({ runner: (o) => { seen = readRun(o.dir); return { code: 0, reason: 'finished' }; } });
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, 0);
+  assert.equal(w.out[0], runDirs(w)[0]);
+  assert.deepEqual(seen.owner, ME);
+  assert.equal(seen.preflight.probe, 'pass');
+  assert.equal(seen.preflight.kit, 'idle');
+});
+
+test('run frees its locks on codes 0, 1, 3 and 4, and keeps them on 5 and 6', async () => {
+  for (const [c, kept] of [[0, false], [1, false], [3, false], [4, false], [5, true], [6, true]]) {
+    const w = world({ code: c });
+    const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+    assert.equal(code, c);
+    assert.equal(heldKeys(w).length > 0, kept, `code ${c}`);
+  }
+});
+
+test('run keeps its locks while a worker of the run is still alive', async () => {
+  const w = world({ code: 0, workers: [{ pid: 5000, start: 9 }] });
+  await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.ok(heldKeys(w).length > 0);
+  assert.match(w.text(), /still alive/);
+});
+
+test('an operator stop with a survivor keeps the locks', async () => {
+  const w = world({
+    live: ['5000:9'],
+    runner: (o) => new Promise((resolve) => {
+      o.signal.addEventListener('abort', () => {
+        writeRun(o.dir, { state: 'stopped', resumable: true, survivors: [{ pid: 5000, bootId: 'boot', start: 9 }] });
+        resolve({ code: 2, reason: 'stopped by the operator' });
+      });
+      w.handlers[0]();
+    }),
+  });
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, 2);
+  assert.ok(heldKeys(w).length > 0);
+});
+
+test('an operator stop leaves results.md as it was and marks the run resumable', async () => {
+  let before = null;
+  const w = world({
+    runner: (o) => new Promise((resolve) => {
+      before = readFileSync(join(o.dir, 'results.md'), 'utf8');
+      o.signal.addEventListener('abort', () => {
+        writeRun(o.dir, { state: 'stopped', resumable: true, stoppedReason: 'stopped by the operator' });
+        resolve({ code: 2, reason: 'stopped by the operator' });
+      });
+      w.handlers[0]();
+    }),
+  });
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, 2);
+  const [dir] = runDirs(w);
+  assert.equal(readFileSync(join(dir, 'results.md'), 'utf8'), before);
+  assert.equal(readRun(dir).resumable, true);
+  assert.equal(readRun(dir).state, 'stopped');
+  assert.deepEqual(heldKeys(w), []);
+});
+
+test('stop refuses when the recorded owner is not alive or has another start time', async () => {
+  const w = world({ live: ['111:2'] });
+  const { dir } = madeRun(w);
+  assert.equal(await cmdStop({ runDir: dir, deps: w.deps }), 1);
+  assert.match(w.text(), /not running/);
+  assert.deepEqual(w.calls.kills, []);
+  w.alive.add('111:1');
+  assert.equal(await cmdStop({ runDir: dir, deps: w.deps }), 0);
+  assert.deepEqual(w.calls.kills, [[111, 'SIGTERM']]);
+});
+
+test('resume refuses a root stop (code 3) and a tester stop (code 4)', async () => {
+  for (const reason of ['root row A1', 'the tester wrote "Stopped at"']) {
+    const w = world();
+    const { dir } = madeRun(w, { patch: { state: 'stopped', resumable: false, stoppedReason: reason } });
+    assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+    assert.match(w.text(), /cannot be resumed/);
+    assert.equal(w.calls.runner.length, 0);
+  }
+});
+
+test('resume refuses while the owner is alive', async () => {
+  const w = world({ live: ['111:1'] });
+  const { dir } = madeRun(w);
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+  assert.match(w.text(), /its runner is still alive/);
+  assert.equal(w.calls.runner.length, 0);
+});
+
+test('resume refuses while a recorded survivor is alive, after the owner has exited', async () => {
+  const w = world({ live: ['5000:9'] });
+  const { dir } = madeRun(w, { patch: { survivors: [{ pid: 5000, bootId: 'boot', start: 9 }] } });
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+  assert.match(w.text(), /5000/);
+  assert.equal(w.calls.runner.length, 0);
+});
+
+test('resume refuses while a worker of the run is alive, even with no identity recorded', async () => {
+  const w = world({ workers: [{ pid: 6000, start: 4 }] });
+  const { dir } = madeRun(w, { patch: { open: { attempt: 'A-3', section: 'A', rows: ['A1'] } } });
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+  assert.match(w.text(), /6000/);
+  assert.equal(w.calls.runner.length, 0);
+});
+
+test('a survivor whose PID now has another start time does not block resume', async () => {
+  const w = world({ live: ['5000:10'] });
+  const { dir } = madeRun(w, { patch: { survivors: [{ pid: 5000, bootId: 'boot', start: 9 }] } });
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 0);
+  assert.equal(w.calls.runner.length, 1);
+});
+
+test('resume reclaims the locks and keeps the try counts', async () => {
+  let seen = null;
+  const w = world({ runner: (o) => { seen = { run: readRun(o.dir), locks: listLocks(w.roots.locks) }; return { code: 5, reason: 'paused' }; } });
+  const { dir, id } = madeRun(w);
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 5);
+  assert.deepEqual(seen.run.owner, ME);
+  assert.equal(seen.run.sections.A.tries, 1);
+  assert.equal(seen.run.sections.A.interrupted, 1);
+  assert.ok(seen.locks.length >= 2);
+  assert.ok(seen.locks.every((l) => l.lock.run === id && l.lock.owner.pid === ME.pid));
+});
+
+test('resume takes the locks again when the run holds none', async () => {
+  let held = null;
+  const w = world({ runner: () => { held = heldKeys(w); return { code: 0, reason: 'finished' }; } });
+  const { dir } = madeRun(w);
+  for (const f of readdirSync(w.roots.locks)) if (f.endsWith('.lock')) unlinkSync(join(w.roots.locks, f));
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 0);
+  assert.equal(held.length, 2);
+});
+
+test('unlock frees nothing without yes', async () => {
+  const w = world({ answer: 'y' });
+  madeRun(w);
+  const before = heldKeys(w);
+  assert.equal(await cmdUnlock({ stale: true, deps: w.deps, roots: w.roots }), 1);
+  assert.match(w.calls.asked[0], /Free these locks\? Type yes/);
+  assert.deepEqual(heldKeys(w), before);
+  assert.match(w.text(), /Nothing was freed/);
+});
+
+test('unlock frees stale locks after yes', async () => {
+  const w = world();
+  madeRun(w);
+  assert.equal(await cmdUnlock({ stale: true, deps: w.deps, roots: w.roots }), 0);
+  assert.deepEqual(heldKeys(w), []);
+});
+
+test('unlock refuses while the owner or a survivor is alive', async () => {
+  const w1 = world({ live: ['111:1'] });
+  madeRun(w1);
+  const k1 = heldKeys(w1)[0];
+  assert.equal(await cmdUnlock({ key: k1, deps: w1.deps, roots: w1.roots }), 1);
+  assert.match(w1.text(), /its owner is alive/);
+  assert.deepEqual(w1.calls.asked, []);
+
+  const w2 = world({ live: ['5000:9'] });
+  madeRun(w2, { patch: { survivors: [{ pid: 5000, bootId: 'boot', start: 9 }] } });
+  assert.equal(await cmdUnlock({ stale: true, deps: w2.deps, roots: w2.roots }), 1);
+  assert.match(w2.text(), /a process of its run is still alive/);
+  assert.ok(heldKeys(w2).length > 0);
+
+  const w3 = world({ workers: [{ pid: 6000, start: 4 }] });
+  madeRun(w3);
+  assert.equal(await cmdUnlock({ stale: true, deps: w3.deps, roots: w3.roots }), 1);
+  assert.ok(heldKeys(w3).length > 0);
+});
+
+test('status marks a stale lock', async () => {
+  const w = world();
+  const { id } = madeRun(w);
+  const text = await cmdStatus({ roots: w.roots, deps: w.deps });
+  assert.match(text, new RegExp(`${id}\\s+paused`));
+  assert.match(text, /runner gone/);
+  assert.match(text, /0 of 2 rows scored/);
+  assert.match(text, /stale\s+run:/);
+});
+
+test('probe prints each reason it failed', async () => {
+  const w = world();
+  const code = await cmdProbe({ agent: 'claude', checklistDir: checklistDir(), deps: w.deps, roots: w.roots });
+  assert.equal(code, 1);
+  assert.match(w.text(), /a hook message loaded/);
+  assert.equal(w.calls.probeAgent[0][0], 'claude');
+});
+
+test('admit uses the run and attempt the runner gave the agent', async () => {
+  const w = world();
+  w.deps.env = { TI_RUN: '/runs/x', TI_ATTEMPT: 'A-1' };
+  const code = await cmdAdmit({ row: 'A1', deps: w.deps });
+  assert.equal(code, 1);
+  assert.equal(w.calls.admit[0].runDir, '/runs/x');
+  assert.equal(w.calls.admit[0].attempt, 'A-1');
+  assert.match(w.text(), /not the next row/);
+});
+
+// The fake probe passed only for the default model.
+const onlyDefault = (agent, run) => (run.agents[agent].model === 'claude-sonnet-5-5' ? null : `not probed for ${run.agents[agent].model}`);
+
+test('a probe pass for the default model does not let a run use another model', async () => {
+  const w = world({ probeFor: onlyDefault });
+  const code = await cmdRun({ checklistDir: checklistDir(), agent: 'claude', model: 'claude-opus-5-5', roots: w.roots, deps: w.deps });
+  assert.equal(code, 1);
+  assert.match(w.text(), /not probed for claude-opus-5-5/);
+  assert.equal(runDirs(w).length, 0);
+  const w2 = world({ probeFor: onlyDefault });
+  assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', roots: w2.roots, deps: w2.deps }), 0);
+});
+
+test('resume checks the probe for the model the run pinned', async () => {
+  const w = world({ probeFor: onlyDefault });
+  const { dir } = madeRun(w);
+  assert.equal(await cmdResume({ runDir: dir, deps: w.deps, roots: w.roots }), 1);
+  assert.match(w.text(), /not probed for m\b/);
+  assert.equal(w.calls.runner.length, 0);
+});
+
+test('probe checks a model given on the command line', async () => {
+  const w = world();
+  await cmdProbe({ agent: 'claude', model: 'claude-opus-5-5', checklistDir: checklistDir(), deps: w.deps, roots: w.roots });
+  assert.equal(w.calls.probeAgent[0][1].run.agents.claude.model, 'claude-opus-5-5');
+});
+
+test('unlock frees nothing when a worker of the run shows up after the question', async () => {
+  const w = world({ workers: () => (w.calls.asked.length ? [{ pid: 6000, start: 4 }] : []) });
+  madeRun(w);
+  const before = heldKeys(w);
+  assert.equal(await cmdUnlock({ stale: true, deps: w.deps, roots: w.roots }), 1);
+  assert.deepEqual(heldKeys(w), before);
+  assert.match(w.text(), /not freed .*PID 6000/);
+});

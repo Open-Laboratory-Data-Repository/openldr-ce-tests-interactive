@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startAgent, groupIdentities, sameGroup } from '../src/agent-process.mjs';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { startAgent, groupIdentities, sameGroup, runWorkers } from '../src/agent-process.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -143,4 +143,60 @@ test('a reused group ID is not the same group, so the delayed kill is skipped', 
   // A zombie does not count, and an empty group is not signalled.
   assert.equal(sameGroup(100, known, fakeProc([[101, 100, 5001, 'Z']])), false);
   assert.equal(sameGroup(100, known, fakeProc([])), false);
+});
+
+// A fake /proc entry: its stat (state, process group, start time) and its environment.
+function procEntry(root, pid, { state = 'S', pgrp = pid, start = 10, env = [] }) {
+  mkdirSync(join(root, String(pid)));
+  const fields = [state, '1', String(pgrp), ...Array(16).fill('0'), String(start), '0'];
+  writeFileSync(join(root, String(pid), 'stat'), `${pid} (a b) ${fields.join(' ')}`);
+  writeFileSync(join(root, String(pid), 'environ'), env.map((e) => `${e}\0`).join(''));
+}
+
+test('runWorkers finds a live process that carries the run, with no identity recorded', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ti-proc-'));
+  procEntry(root, 300, { env: ['PATH=/bin', 'TI_RUN=/runs/r1', 'TI_ATTEMPT=A-2'], start: 50 });
+  procEntry(root, 301, { env: ['TI_RUN=/runs/r10'] });
+  procEntry(root, 302, { env: ['TI_RUN=/runs/r1'], state: 'Z' });
+  procEntry(root, 303, { env: ['X=TI_RUN=/runs/r1'] });
+  assert.deepEqual(runWorkers('/runs/r1', { procRoot: root, self: 1 }), [{ pid: 300, start: 50 }]);
+});
+
+test('runWorkers finds a member of the open attempt\'s group after its leader died, but not an older one', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ti-proc-'));
+  procEntry(root, 401, { pgrp: 400, start: 120 });
+  procEntry(root, 402, { pgrp: 400, start: 90 });
+  const open = { process: { pid: 400, bootId: null, start: 100 } };
+  assert.deepEqual(runWorkers('/runs/r1', { procRoot: root, self: 1, open, boot: null }), [{ pid: 401, start: 120 }]);
+  assert.deepEqual(runWorkers('/runs/r1', { procRoot: root, self: 1, open: { process: { ...open.process, bootId: 'old' } }, boot: 'new' }), []);
+});
+
+test('runWorkers finds a real child started with the run in its environment', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ti-run-'));
+  const child = spawn('sleep', ['30'], { env: { PATH: process.env.PATH, TI_RUN: dir }, stdio: 'ignore' });
+  try {
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(runWorkers(dir).some((w) => w.pid === child.pid));
+  } finally { reap(child.pid); }
+});
+
+test('rawStdout and rawStderr keep the agent\'s own bytes, mode 600', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ti-raw-'));
+  const rawStdout = join(dir, 'A-1.jsonl');
+  const rawStderr = join(dir, 'A-1.stderr');
+  const { a } = run({ lines: [{ text: '{"type":"a"}\n' }, { text: 'not json\n' }], stderr: ['warn\n'] }, { rawStdout, rawStderr });
+  await a.done;
+  assert.match(readFileSync(rawStdout, 'utf8'), /\{"type":"a"\}\nnot json/);
+  assert.match(readFileSync(rawStderr, 'utf8'), /warn/);
+  assert.equal(statSync(rawStdout).mode & 0o777, 0o600);
+});
+
+test('an unwritable raw path stops the agent and is reported, not thrown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ti-raw-'));
+  const rawStdout = join(dir, 'missing', 'A-1.jsonl');
+  const { a, got } = run({ lines: [{ text: '{"type":"a"}\n' }], hang: true }, { rawStdout });
+  const done = await a.done;
+  assert.equal(done.rawError, 'ENOENT');
+  assert.equal(done.stopped, 'raw output could not be written');
+  assert.deepEqual(got.json, [{ type: 'a' }]);
 });

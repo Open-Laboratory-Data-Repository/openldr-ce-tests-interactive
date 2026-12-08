@@ -172,7 +172,9 @@ export function freeRunLocks(dir, run, { owner, alive = defaultAlive, waitMs } =
 
 // The operator's unlock. Each entry is one listLocks gave and the operator confirmed. Inside the mutex,
 // a lock is freed only when it is still byte for byte what was confirmed and its owner is gone.
-export function unlockLocks(dir, confirmed, { alive = defaultAlive, waitMs } = {}) {
+// blocked(lock) -> reason or null is asked here too, under the mutex just before each free, so a process
+// of the lock's run that appeared while the operator was answering still keeps the lock.
+export function unlockLocks(dir, confirmed, { alive = defaultAlive, waitMs, blocked } = {}) {
   return withMutex(dir, () => {
     const now = new Map(readAll(dir).map((e) => [e.key, e]));
     const freed = [];
@@ -182,6 +184,8 @@ export function unlockLocks(dir, confirmed, { alive = defaultAlive, waitMs } = {
       if (!e) { skipped.push({ key: c.key, reason: 'no such lock' }); continue; }
       if (e.digest !== c.digest) { skipped.push({ key: c.key, reason: 'it changed since you confirmed; look again' }); continue; }
       if (e.lock && alive(e.lock.owner)) { skipped.push({ key: c.key, reason: 'its owner is alive' }); continue; }
+      const why = e.lock && blocked ? blocked(e.lock) : null;
+      if (why) { skipped.push({ key: c.key, reason: why }); continue; }
       unlinkSync(join(dir, e.file));
       freed.push(c.key);
     }

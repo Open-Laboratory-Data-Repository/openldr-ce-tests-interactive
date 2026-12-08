@@ -84,8 +84,42 @@ export function sameGroup(pgid, known, procRoot = '/proc') {
   return readGroup(pgid, procRoot).some((m) => known.has(`${m.pid}:${m.start}`));
 }
 
+// Processes that may still work for a run, for resume and unlock to wait on. A process counts when its
+// environment holds exactly TI_RUN=<runDir> (every agent and its children inherit it, so this finds a
+// worker whose leader is gone, or one started before the leader's identity was saved), or when it is in
+// the open attempt's process group on this boot and started no earlier than that leader. Zombies and
+// this process are left out. A process of another user cannot be read and cannot be the run's.
+export function runWorkers(runDir, { procRoot = '/proc', open, self = process.pid, boot } = {}) {
+  const want = `TI_RUN=${runDir}`;
+  const found = new Map();
+  let names = [];
+  try { names = readdirSync(procRoot); } catch { return []; }
+  for (const n of names) {
+    if (!/^[0-9]+$/.test(n) || Number(n) === self) continue;
+    let env;
+    try { env = readFileSync(`${procRoot}/${n}/environ`, 'latin1'); } catch { continue; }
+    if (!env.split('\0').includes(want)) continue;
+    let stat;
+    try { stat = readFileSync(`${procRoot}/${n}/stat`, 'utf8'); } catch { continue; }
+    const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (f[0] === 'Z') continue;
+    found.set(Number(n), { pid: Number(n), start: Number(f[19]) });
+  }
+  const p = open?.process;
+  if (Number.isInteger(p?.pid) && Number.isInteger(p?.start)) {
+    let now = boot;
+    if (now === undefined) { try { now = readFileSync(`${procRoot}/sys/kernel/random/boot_id`, 'utf8').trim(); } catch { now = null; } }
+    if ((p.bootId ?? null) === now) {
+      for (const m of readGroup(p.pid, procRoot)) {
+        if (m.pid !== self && Number(m.start) >= p.start) found.set(m.pid, { pid: m.pid, start: Number(m.start) });
+      }
+    }
+  }
+  return [...found.values()].sort((a, b) => a.pid - b.pid);
+}
+
 export function startAgent({
-  bin, args = [], env, cwd, input = '', limitMs, graceMs = 120000, rawStderr, procRoot = '/proc',
+  bin, args = [], env, cwd, input = '', limitMs, graceMs = 120000, rawStdout, rawStderr, procRoot = '/proc',
   onJson = () => {}, onUnreadable = () => {}, onStderr = () => {},
 }) {
   const child = spawn(bin, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -110,10 +144,23 @@ export function startAgent({
   const stop = (reason = 'stopped') => {
     if (finished || stopped) return;
     stopped = reason;
-    // Workers the agent started are learned only while a member known since the spawn still lives.
-    if (sameGroup(pgid, known, procRoot)) learn();
+    // Workers the agent started are learned only while a member known since the spawn still lives, from
+    // one snapshot: the same scan proves continuity and names the members.
+    if (pgid) {
+      const snap = readGroup(pgid, procRoot);
+      if (snap.some((m) => known.has(`${m.pid}:${m.start}`))) for (const m of snap) known.add(`${m.pid}:${m.start}`);
+    }
     signal('SIGTERM');
     killTimer = setTimeout(() => { signal('SIGKILL'); killed(); }, graceMs);
+  };
+  // A raw copy that cannot be written stops the agent through the normal stop; done reports its code.
+  let rawError = null;
+  const keepRaw = (path, c) => {
+    if (!path || rawError) return;
+    try { appendFileSync(path, c, { mode: 0o600 }); } catch (e) {
+      rawError = /^[A-Z0-9_]+$/.test(e?.code ?? '') ? e.code : 'error';
+      stop('raw output could not be written');
+    }
   };
   const limitTimer = limitMs ? setTimeout(() => { timedOut = true; stop('time limit'); }, limitMs) : null;
 
@@ -137,9 +184,12 @@ export function startAgent({
     if (!pgid) return;
     let outClosed = false;
     let errClosed = false;
-    child.stdout.on('data', (c) => out.push(c));
+    child.stdout.on('data', (c) => {
+      keepRaw(rawStdout, c);
+      out.push(c);
+    });
     child.stderr.on('data', (c) => {
-      if (rawStderr) appendFileSync(rawStderr, c, { mode: 0o600 });
+      keepRaw(rawStderr, c);
       err.push(c);
     });
     child.stdout.on('close', () => { outClosed = true; });
@@ -148,7 +198,7 @@ export function startAgent({
       clearTimeout(limitTimer);
       // A survivor may still hold the pipes: wait a little for them, then read what came.
       const started = Date.now();
-      const report = () => resolve({ code, signal: sig, timedOut, stopped, survivors: readGroup(pgid, procRoot).map((m) => ({ pid: m.pid, start: Number(m.start) })) });
+      const report = () => resolve({ code, signal: sig, timedOut, stopped, rawError, survivors: readGroup(pgid, procRoot).map((m) => ({ pid: m.pid, start: Number(m.start) })) });
       const finish = async () => {
         if (!(outClosed && errClosed) && Date.now() - started < PIPE_WAIT_MS) { setTimeout(finish, 20); return; }
         finished = true;
