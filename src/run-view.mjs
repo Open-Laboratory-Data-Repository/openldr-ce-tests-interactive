@@ -7,12 +7,13 @@ import { parseChecklist } from './checklist.mjs';
 import { readScores, problems as resultProblems, whereRunIs, scoreKind } from './results.mjs';
 import { parseProgress } from './progress.mjs';
 import { cleanText } from './clean.mjs';
+import { computeScores } from './scores.mjs';
+import { readControl } from './control.mjs';
 import { cleanEvent } from './events.mjs';
 import { ownerAlive } from './owner.mjs';
 
 const FEED_MAX = 300;
 const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
-const POINTS = { pass: 1, fail: -1 };
 const TEXT_MAX = 4000;
 const LABEL_MAX = 60;
 const TOOL_LABEL_MAX = 200;
@@ -117,21 +118,17 @@ export function reader(dir, problems) {
   };
 }
 
-function baselineScore(ids, rows, column) {
-  let score = 0;
-  let covers = 0;
-  for (const id of ids) {
-    const kind = scoreKind(rows.get(id)?.baseline?.[column] ?? '');
-    if (!SCORED.includes(kind)) continue;
-    covers += 1;
-    score += POINTS[kind] ?? 0;
+// The operator's marks of a run folder, or none with a problem when control/ cannot be read.
+function marksOf(dir, problems) {
+  try { return readControl(dir).marks; } catch (e) {
+    problems.push(`control: could not be read${e.code ? ` (${e.code})` : ''}`);
+    return [];
   }
-  return { score, covers };
 }
 
 // The view from what a run's files say. checklist: the operator's full checklist; theirs: the copy the
 // agent read; state and ended: the caller's reading of the run; feed: its events, any order.
-export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt }) {
+export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt, marks = [] }) {
   const meta = whereRunIs(resultsMd);
   const scores = readScores(resultsMd);
 
@@ -193,19 +190,17 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     };
   });
 
-  const counts = { pass: 0, fail: 0, bug: 0, blocked: 0, given: 0 };
-  const scoredIds = [];
+  const sc = computeScores({
+    ids: checklist.ids, rows: checklist.rows, scores, marks,
+    baseline: (rid) => (unverified.has(rid) ? '' : checklist.rows.get(rid)?.baseline?.[settings.baseline.column] ?? ''),
+  });
+  const skipped = new Set(sc.skipped);
   let cliOnly = 0;
   for (const rid of checklist.ids) {
-    const k = kindOf(rid);
-    if (!SCORED.includes(k)) continue;
-    counts[k] += 1;
-    scoredIds.push(rid);
+    if (skipped.has(rid) || !SCORED.includes(kindOf(rid))) continue;
     const via = scores.get(rid).via.split('+').map((v) => v.trim()).filter(Boolean);
     if (via.length > 0 && via.every((v) => v === 'MCP' || v === 'CLI')) cliOnly += 1;
   }
-  const agentScore = counts.pass - counts.fail;
-  const base = baselineScore(scoredIds.filter((rid) => !unverified.has(rid)), checklist.rows, settings.baseline.column);
 
   let current = null;
   if (open) {
@@ -241,14 +236,17 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     sections: checklist.sections.map((s) => ({ letter: s.letter, title: s.title, ids: s.ids })),
     rows,
     scores: {
-      agent: agentScore,
-      unattended: agentScore,
-      reviewed: agentScore,
-      scored: scoredIds.length,
-      total: checklist.ids.length,
-      counts,
+      agent: sc.agent,
+      unattended: sc.unattended,
+      reviewed: sc.reviewed,
+      scored: sc.scored,
+      total: sc.total,
+      counts: sc.counts,
       cliOnly,
-      baseline: { label: settings.baseline.label, score: base.score, covers: base.covers, total: checklist.ids.length },
+      skipped: sc.skipped,
+      helped: sc.helped,
+      blockedUnattended: sc.blockedUnattended,
+      baseline: { label: settings.baseline.label, score: sc.comparedBaseline, unattended: sc.comparedUnattended, covers: sc.compared.length, total: sc.total },
     },
     feed: feed.slice(0, FEED_MAX),
     problems,
@@ -352,16 +350,9 @@ export function runSummary({ dir, id = basename(dir), alive = (o) => ownerAlive(
   const record = readRecord(dir, problems);
   const settings = JSON.parse(readRegular(join(dir, 'settings.json')));
   const read = reader(dir, problems);
-  const ids = parseChecklist(read('checklist.md')).ids;
-  const scores = readScores(read('results.md'));
-  let scored = 0;
-  let unattended = 0;
-  for (const rid of ids) {
-    const k = scores.has(rid) ? scoreKind(scores.get(rid).score) : 'empty';
-    if (!SCORED.includes(k)) continue;
-    scored += 1;
-    unattended += POINTS[k] ?? 0;
-  }
+  const checklist = parseChecklist(read('checklist.md'));
+  const ids = checklist.ids;
+  const { scored, unattended } = computeScores({ ids, rows: checklist.rows, scores: readScores(read('results.md')), marks: marksOf(dir, problems) });
   const { state } = folderState(record, Boolean(record.owner) && alive(record.owner));
   return {
     id, title: settings.name, agent: agentOf(record), state, scored, total: ids.length, unattended,
@@ -406,6 +397,7 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
     state, ended: state !== 'running', feed, problems, now,
     model: typeof record.model === 'string' ? record.model : '',
     startedAt: typeof record.startedAt === 'string' ? record.startedAt : '',
+    marks: marksOf(dir, problems),
   });
   return {
     ...view,

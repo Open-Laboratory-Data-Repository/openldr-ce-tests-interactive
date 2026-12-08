@@ -303,3 +303,28 @@ test('an over-long result line is skipped even when it ends in a later chunk', a
   assert.ok(Buffer.byteLength(line) > 1024 * 1024);
   assert.equal(toolDetail(made.dir, '0').result, null);
 });
+
+test('buildView reads control/marks.jsonl into the unattended score', async () => {
+  const made = await fixtureRunFolder({ ...roots() });
+  const results = join(made.dir, 'results.md');
+  writeFileSync(results, readFileSync(results, 'utf8')
+    .replace(/^\| A1 \|.*$/m, '| A1 | | PASS | CLI | ok |')
+    .replace(/^\| A2 \|.*$/m, '| A2 | | PASS | CLI | ok |'));
+  mkdirSync(join(made.dir, 'control'), { mode: 0o700 });
+  writeFileSync(join(made.dir, 'control', 'marks.jsonl'), `${JSON.stringify({ row: 'A2', attempt: 'A-1', kind: 'helped', requestId: 'r1', at: 't' })}\n`);
+  const v = load(made);
+  assert.equal(v.scores.agent, 2);
+  assert.equal(v.scores.unattended, 0);
+  assert.deepEqual(v.scores.helped, ['A2']);
+  assert.deepEqual(v.scores.skipped, []);
+  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 2, unattended: 0, covers: 2, total: 2 });
+  assert.equal(runSummary({ dir: made.dir, alive: () => false }).unattended, 0);
+});
+
+test('a control folder that is a link leaves the marks out and says so', async () => {
+  const made = await fixtureRunFolder({ ...roots() });
+  symlinkSync(tmp(), join(made.dir, 'control'));
+  const v = load(made);
+  assert.ok(v.problems.some((p) => p.startsWith('control: could not be read')));
+  assert.deepEqual(v.scores.helped, []);
+});

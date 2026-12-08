@@ -44,7 +44,7 @@ test('scores and baseline coverage', () => {
   assert.equal(v.scores.scored, 2);
   assert.equal(v.scores.total, 4);
   assert.equal(v.scores.cliOnly, 1);
-  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 2, covers: 2, total: 4 });
+  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 2, unattended: 2, covers: 2, total: 4 });
 });
 
 test('rows carry state, cleaned notes, times and evidence', () => {
@@ -160,7 +160,7 @@ test('the run\'s own wording wins, and a changed row leaves the baseline compari
   const v = loadKitRun({ dir: d, folder, now, alive: false });
   assert.equal(v.rows.find((r) => r.id === 'A2').step, 'Install it another way.');
   assert.ok(v.problems.includes('A2: the run\'s checklist words it differently'));
-  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 1, covers: 1, total: 4 });
+  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 1, unattended: 1, covers: 1, total: 4 });
 });
 
 test('a long section output is cut', () => {
@@ -201,10 +201,10 @@ test('rows the run\'s checklist cannot vouch for leave the baseline', () => {
   let v = loadKitRun({ dir: d, folder, now, alive: false });
   assert.ok(v.problems.includes("A1: not in the run's checklist"));
   assert.equal(v.rows.find((r) => r.id === 'A1').step, folder.checklist.rows.get('A1').step);
-  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 1, covers: 1, total: 4 });
+  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 1, unattended: 1, covers: 1, total: 4 });
   rmSync(join(d, 'checklist.md'));
   v = loadKitRun({ dir: d, folder, now, alive: false });
   assert.ok(v.problems.includes("checklist.md: the run's own checklist is missing"));
   assert.equal(v.problems.filter((p) => p.includes("not in the run's checklist")).length, 0);
-  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 0, covers: 0, total: 4 });
+  assert.deepEqual(v.scores.baseline, { label: 'Dec 4 Claude', score: 0, unattended: 0, covers: 0, total: 4 });
 });

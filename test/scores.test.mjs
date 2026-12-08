@@ -1,0 +1,108 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { computeScores } from '../src/scores.mjs';
+
+// A1 root, A2, A3 needs A2, A4 needs A3, A5.
+const ids = ['A1', 'A2', 'A3', 'A4', 'A5'];
+const rows = new Map([
+  ['A1', { needs: [], root: true }],
+  ['A2', { needs: [], root: false }],
+  ['A3', { needs: ['A2'], root: false }],
+  ['A4', { needs: ['A3'], root: false }],
+  ['A5', { needs: [], root: false }],
+]);
+const verdicts = (o) => new Map(Object.entries(o).map(([k, v]) => [k, { score: v }]));
+const all = verdicts({ A1: 'PASS', A2: 'PASS', A3: 'PASS', A4: 'FAIL', A5: 'PASS' });
+const mark = (row, kind) => ({ row, kind, attempt: 'A-1', requestId: `${row}-${kind}`, at: 't' });
+const none = () => '';
+const run = (o) => computeScores({ ids, rows, scores: all, marks: [], baseline: none, ...o });
+
+test('no marks: unattended equals agent', () => {
+  const s = run();
+  assert.equal(s.agent, 3);
+  assert.equal(s.unattended, 3);
+  assert.equal(s.reviewed, 3);
+  assert.equal(s.scored, 5);
+  assert.equal(s.total, 5);
+  assert.deepEqual(s.counts, { pass: 4, fail: 1, bug: 0, blocked: 0, given: 0 });
+});
+
+test('a helped A2 makes A2 a FAIL and A3 and A4 BLOCKED in the unattended score, agent unchanged', () => {
+  const s = run({ marks: [mark('A2', 'helped')] });
+  assert.equal(s.agent, 3);
+  // A1 +1, A2 -1, A3 blocked, A4 keeps its own FAIL -1, A5 +1
+  assert.equal(s.unattended, 0);
+  assert.deepEqual(s.helped, ['A2']);
+  assert.deepEqual(s.blockedUnattended, ['A3']);
+});
+
+test('a skipped row is outside the agent score and a FAIL in the unattended score', () => {
+  const s = run({ marks: [mark('A5', 'skip')] });
+  assert.equal(s.agent, 2);
+  assert.equal(s.scored, 4);
+  assert.equal(s.unattended, 1);
+  assert.deepEqual(s.skipped, ['A5']);
+});
+
+test('a helped root row ends the unattended score there', () => {
+  const s = run({ marks: [mark('A1', 'helped')] });
+  assert.equal(s.agent, 3);
+  assert.equal(s.unattended, -1);
+});
+
+test('a helped row that needs a helped row is a FAIL, not BLOCKED', () => {
+  const s = run({ marks: [mark('A2', 'helped'), mark('A3', 'helped')] });
+  assert.deepEqual(s.blockedUnattended, []);
+  // A1 +1, A2 -1, A3 -1, A4 keeps its own FAIL -1, A5 +1
+  assert.equal(s.unattended, -1);
+});
+
+test('a skipped row with a late verdict stays skipped', () => {
+  const s = run({ marks: [mark('A3', 'skip')] });
+  assert.deepEqual(s.skipped, ['A3']);
+  assert.equal(s.agent, 2); // A3's PASS is not counted
+  assert.equal(s.reviewed, 2);
+  assert.equal(s.counts.pass, 3);
+  // A1 +1, A2 +1, A3 -1, A4 keeps its own FAIL -1, A5 +1
+  assert.equal(s.unattended, 1);
+});
+
+test('the comparison set is the rows with matching wording and a baseline verdict, and both numbers use it', () => {
+  const base = { A1: 'PASS', A2: 'FAIL', A3: 'PASS', A5: 'PASS' };
+  const changed = new Set(['A5']);
+  const baseline = (id) => (changed.has(id) ? '' : base[id] ?? '');
+  const scores = verdicts({ A1: 'PASS', A2: 'PASS', A4: 'FAIL', A5: 'PASS' }); // A3 not reached yet
+  const s = run({ scores, baseline });
+  assert.deepEqual(s.compared, ['A1', 'A2']);
+  assert.equal(s.comparedUnattended, 2);
+  assert.equal(s.comparedBaseline, 0);
+});
+
+test('skipping a baseline row cannot raise the unattended number compared with the baseline', () => {
+  const base = { A1: 'PASS', A2: 'PASS', A3: 'PASS', A4: 'PASS', A5: 'PASS' };
+  const baseline = (id) => base[id];
+  const plain = run({ baseline });
+  const skipped = run({ baseline, marks: [mark('A4', 'skip')] });
+  assert.ok(skipped.compared.includes('A4'));
+  assert.ok(skipped.comparedUnattended <= plain.comparedUnattended);
+  assert.equal(skipped.comparedBaseline, plain.comparedBaseline);
+  // An unreached row the operator skipped still counts against the run.
+  const unreached = run({ baseline, scores: verdicts({ A1: 'PASS', A2: 'PASS', A3: 'PASS' }), marks: [mark('A5', 'skip')] });
+  assert.ok(unreached.compared.includes('A5'));
+  assert.equal(unreached.comparedUnattended, 2);
+  assert.equal(unreached.comparedBaseline, 4);
+});
+
+test('a row the agent failed keeps its FAIL below a skipped row, so the skip cannot raise the comparison', () => {
+  // The operator's ruling: BLOCKED replaces only a better verdict.
+  const ids3 = ['A1', 'A2', 'A3'];
+  const rows3 = new Map([['A1', { needs: [], root: false }], ['A2', { needs: ['A1'], root: false }], ['A3', { needs: [], root: false }]]);
+  const scores = verdicts({ A1: 'FAIL', A2: 'FAIL', A3: 'PASS' });
+  const baseline = () => 'PASS';
+  const before = computeScores({ ids: ids3, rows: rows3, scores, marks: [], baseline });
+  const after = computeScores({ ids: ids3, rows: rows3, scores, marks: [mark('A1', 'skip')], baseline });
+  assert.equal(before.comparedUnattended, -1);
+  assert.equal(after.comparedUnattended, -1);
+  assert.deepEqual(after.blockedUnattended, []);
+  assert.deepEqual([after.compared.length, after.comparedBaseline], [3, 3]);
+});
