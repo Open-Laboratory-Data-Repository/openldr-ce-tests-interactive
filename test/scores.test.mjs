@@ -210,3 +210,11 @@ test('a partial run compares with the baseline on its chosen rows only', () => {
   assert.deepEqual(s.compared, ['C1']);
   assert.equal(s.comparedBaseline, 1);
 });
+
+// The count line on the page shows each count and "N unscored": with GIVEN rows they must still add up.
+test('GIVEN rows are counted and scored, so the counts add up to the scored rows', () => {
+  const s = run({ scores: verdicts({ A1: 'GIVEN', A2: 'PASS', A3: 'GIVEN', A4: 'FAIL', A5: '' }) });
+  assert.equal(s.counts.given, 2);
+  assert.equal(Object.values(s.counts).reduce((a, b) => a + b, 0), s.scored);
+  assert.equal(s.total - s.scored, 1);
+});
