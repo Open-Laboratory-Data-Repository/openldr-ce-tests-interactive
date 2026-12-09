@@ -29,7 +29,7 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
   if (x99) writeFileSync(lock, `      ${x99}\n`);
   const state = join(root, 'state');
   mkdirSync(state);
-  const calls = { run: [], rm: [], hosts: [] };
+  const calls = { run: [], rm: [], hosts: [], log: [] };
   const target = { host: 'unix:///run/docker.sock' };
   const exists = (p) => present.some((n) => p === at(n));
   // Each container as docker ps reports it; site has two, central one.
@@ -71,6 +71,7 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
     inTheWay: async () => [],
     stateDir: state,
     now: () => new Date('2026-12-08T10:00:00Z'),
+    log: (line) => calls.log.push(line),
   };
   return { env, deps, at, calls, state, containers, inodes, hashes, envs, proc, target, volumes, mounted, declared };
 }
@@ -187,7 +188,10 @@ test('a fresh token takes compose down in each project, then removes each path, 
     [`docker compose down -v of project central in ${join(w.at('install'), 'central')}`, 0, '2026-12-08T10:00:00.000Z'],
     [`remove ${w.at('install')}`, 0, '2026-12-08T10:00:00.000Z'],
     [`remove ${w.at('data')}`, 0, '2026-12-08T10:00:00.000Z'],
+    ['done', 0, '2026-12-08T10:00:00.000Z'],
   ]);
+  assert.deepEqual(lines.at(-1).left, []);
+  assert.deepEqual(w.calls.log, ['ti: removal done: 4 steps, nothing left in the way']);
 });
 
 test('a failing compose down stops before anything is removed', async () => {
@@ -200,7 +204,10 @@ test('a failing compose down stops before anything is removed', async () => {
   assert.deepEqual(r.steps, [{ what: `docker compose down -v of project site in ${join(w.at('install'), 'site')}`, code: 1 }]);
   assert.deepEqual(w.calls.rm, []);
   assert.deepEqual(r.left, ['container site-db-1 belongs to an install under ~/cu-test']);
-  assert.equal(existsSync(join(w.state, 'removals.jsonl')), true);
+  // The record ends with what was still in the way, and the server log says the removal stopped.
+  const last = JSON.parse(readFileSync(join(w.state, 'removals.jsonl'), 'utf8').trim().split('\n').at(-1));
+  assert.deepEqual([last.what, last.code, last.left], ['done', 1, ['container site-db-1 belongs to an install under ~/cu-test']]);
+  assert.deepEqual(w.calls.log, ['ti: removal stopped: 1 step, 1 thing left in the way; see removals.jsonl']);
 });
 
 test('a container added to a listed project after the preview is 409, and nothing runs', async () => {
@@ -452,4 +459,13 @@ test('an explicit DOCKER_CONTEXT wins over DOCKER_HOST, as docker itself decides
     process.env.PATH = saved.PATH;
     for (const k of ['DOCKER_CONTEXT', 'DOCKER_HOST']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
   }
+});
+
+test('a removal that runs every step but leaves something in the way says finished, not done', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  w.deps.inTheWay = async () => ['port 8081 is taken'];
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.ok, false);
+  assert.deepEqual(w.calls.log, ['ti: removal finished: 4 steps, 1 thing left in the way; see removals.jsonl']);
 });

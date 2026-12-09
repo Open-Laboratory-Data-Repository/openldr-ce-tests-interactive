@@ -88,6 +88,7 @@ export function removalDeps(stateDir) {
     dockerTarget,
     listContainers: composeContainers,
     listVolumes: composeVolumes,
+    log: (line) => console.log(line),
     mountedVolumes,
     declaredVolumes,
     fileHash: (f) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return null; } },
@@ -284,5 +285,12 @@ export async function removeInstall(env, token, deps) {
     }
   }
   const left = await deps.inTheWay(env, plan.docker);
-  return { ok: ok && left.length === 0, status: 200, steps, left };
+  const done = ok && left.length === 0;
+  // The record ends with what was still in the way, and the server log says how the removal ended.
+  appendFileSync(join(deps.stateDir, 'removals.jsonl'), `${JSON.stringify({ what: 'done', code: done ? 0 : 1, left, t: deps.now().toISOString() })}\n`, { mode: 0o600 });
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const ran = n(steps.length, 'step', 'steps');
+  const rest = `${n(left.length, 'thing', 'things')} left in the way; see removals.jsonl`;
+  deps.log?.(done ? `ti: removal done: ${ran}, nothing left in the way` : ok ? `ti: removal finished: ${ran}, ${rest}` : `ti: removal stopped: ${ran}, ${rest}`);
+  return { ok: done, status: 200, steps, left };
 }

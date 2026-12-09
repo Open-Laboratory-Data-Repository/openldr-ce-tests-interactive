@@ -251,9 +251,10 @@ On the page, "Runs" has a "Start a run" link. It opens the Start screen:
   while the kit run, any `ti run`, or any lock is going, and while a process works inside a listed
   folder. It is not offered while a lock port is taken by something other than the install's own
   containers, because removing the install would not free it.
-- Each removal step is written to `removals.jsonl` in `--state`, with its time and exit code. What
-  still stands in the way afterwards is shown on the page. If anything is left, the run does not
-  start.
+- Each removal step is written to `removals.jsonl` in `--state`, with its time and exit code. A last
+  "done" line lists what still stands in the way afterwards, and the server log says whether the
+  removal was done, finished with something left, or stopped. What is left is also shown on the page.
+  If anything is left, the run does not start.
 
 ### From the command line
 
