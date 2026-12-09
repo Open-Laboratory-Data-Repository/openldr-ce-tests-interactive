@@ -10,7 +10,10 @@ const RESULT_MAX = 2000;
 const STDERR_MAX = 500;
 
 const NAME = /^[A-Za-z0-9_./-]{1,80}$/;
-const safeName = (n) => (typeof n === 'string' && NAME.test(n) ? n : '[odd]');
+// An ID pairs a tool call with its result, and the agents make them: the name rule only. A name (tool, server,
+// type, field) must also pass the secret check, so a key that fits the name rule is not written.
+const safeId = (n) => (typeof n === 'string' && NAME.test(n) ? n : '[odd]');
+const safeName = (n) => (typeof n === 'string' && NAME.test(n) && secretLines(n).length === 0 ? n : '[odd]');
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const kindOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
 const sizeOf = (v) => (v === undefined ? 0 : (JSON.stringify(v) ?? '').length);
@@ -85,7 +88,7 @@ export function toolLabel(server, tool, args) {
 
 // The arguments are kept as they came, so cleaning can refuse a malformed shape.
 function toolEvent(server, tool, args, id) {
-  return { kind: 'tool', server: server ? safeName(server) : null, tool: safeName(tool), label: toolLabel(server, tool, isObj(args) ? args : {}), args, id: safeName(id) };
+  return { kind: 'tool', server: server ? safeName(server) : null, tool: safeName(tool), label: toolLabel(server, tool, isObj(args) ? args : {}), args, id: safeId(id) };
 }
 
 function splitName(name) {
@@ -125,7 +128,7 @@ function claudeContent(role, content) {
     }
     if (role === 'user' && c.type === 'tool_result') {
       const { text, more } = contentText('user.content.tool_result', c.content);
-      return [{ kind: 'result', id: safeName(c.tool_use_id), text, error: c.is_error === true }, ...more, ...extras('user.content.tool_result', c, K.toolResult)];
+      return [{ kind: 'result', id: safeId(c.tool_use_id), text, error: c.is_error === true }, ...more, ...extras('user.content.tool_result', c, K.toolResult)];
     }
     return [unknown(`${role}.content.${c.type}`, c)];
   });
@@ -280,7 +283,7 @@ const VIA_MAX = 200;
 export function cleanEvent(ev, { secretCommands = [], shown = new Set() } = {}) {
   const kind = ev?.kind;
   if (kind === 'tool') {
-    const id = safeName(ev.id);
+    const id = safeId(ev.id);
     const server = ev.server ? safeName(ev.server) : null;
     const tool = safeName(ev.tool);
     const out = { kind, server, tool, label: cleanBlock(ev.label), id };
@@ -309,7 +312,7 @@ export function cleanEvent(ev, { secretCommands = [], shown = new Set() } = {}) 
     return { ...out, args, more };
   }
   if (kind === 'result') {
-    const id = safeName(ev.id);
+    const id = safeId(ev.id);
     const text = shown.has(id) ? cleanBlock(ev.text).slice(0, RESULT_MAX) : '[hidden]';
     return { kind, id, text, error: ev.error === true };
   }
@@ -367,7 +370,7 @@ export function createEventLog(file, { section, rowOf = () => null, attemptOf = 
         JSON.stringify(safe);
       } catch {
         // Too deep to clean: its result stays hidden.
-        if (ev?.kind === 'tool') shown.delete(safeName(ev.id));
+        if (ev?.kind === 'tool') shown.delete(safeId(ev.id));
         safe = { kind: 'system', text: `A ${safeName(ev?.kind)} event could not be cleaned.` };
       }
       if ((safe.kind === 'tool' || safe.kind === 'result') && typeof safe.id === 'string') safe = { ...safe, id: callNumber(safe.id) };

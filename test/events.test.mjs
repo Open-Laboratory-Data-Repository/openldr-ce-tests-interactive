@@ -245,3 +245,16 @@ test('the log keeps a short call number, not the agent\'s own call ID, and pairs
   assert.deepEqual([t1.id, t2.id, r2.id, r1.id], ['call-1', 'call-2', 'call-2', 'call-1']);
   assert.equal(r1.text, '/home');
 });
+
+// A name that passes the name rule can still look like a key: names go through the secret check too. IDs are
+// left as they are: they pair a tool call with its result, and the agents make them.
+test('a tool, server, type or field name that looks like a secret is written as [odd]; tool IDs are kept', () => {
+  const key = 'sk-FAKE0abcdefghijklmnop';
+  const ev = cleanEvent(tool({ command: 'ls' }, 'toolu_01XFayfSMMLwMJizEkWdGxtW', { tool: key, server: 'ghp_FAKE0abcdefghijkl' }));
+  assert.deepEqual([ev.tool, ev.server, ev.id], ['[odd]', '[odd]', 'toolu_01XFayfSMMLwMJizEkWdGxtW']);
+  const odd = cleanEvent({ kind: 'unknown', type: key, fields: [{ name: key, size: 3, kind: 'string' }] });
+  assert.deepEqual([odd.type, odd.fields[0].name], ['[odd]', '[odd]']);
+  assert.deepEqual(secretLines(JSON.stringify([ev.tool, ev.server, odd])), []);
+  const fine = cleanEvent(tool({ command: 'ls' }, 't9', { tool: 'Bash', server: 'claude-in-chrome' }));
+  assert.deepEqual([fine.tool, fine.server], ['Bash', 'claude-in-chrome']);
+});
