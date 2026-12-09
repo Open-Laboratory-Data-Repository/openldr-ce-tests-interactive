@@ -385,3 +385,37 @@ test('remove checks the agent and model it will start with, before removing anyt
   assert.equal(r.body.error, 'Not removed: the claude probe has not passed for model m9');
   assert.deepEqual(w.state.removed, []);
 });
+
+// A checklist whose settings fail to load is listed with the reason, not dropped, and cannot be previewed or started.
+test('a checklist that cannot be loaded is listed with its reason and cannot be used', async () => {
+  const w = world();
+  const bad = join(w.checklists, 'broken');
+  mkdirSync(bad);
+  writeFileSync(join(bad, 'checklist.md'), 'not a checklist\n');
+  writeFileSync(join(bad, 'settings.json'), '{ "name": "Broken", ');
+  mkdirSync(join(w.checklists, 'notes'));
+  const list = w.starter.list();
+  assert.deepEqual(list.map((c) => c.id), ['broken', 'mini']);
+  assert.equal(list[0].name, 'broken');
+  assert.match(list[0].error, /\S/);
+  assert.equal(list[0].sections, undefined);
+  assert.equal((await w.starter.preview({ checklist: 'broken' })).status, 404);
+  assert.equal((await w.starter.start({ checklist: 'broken', agent: 'claude' }, 'op')).status, 404);
+});
+
+// The reason the page shows never carries a settings value or a path on this computer.
+test('a broken checklist reason quotes no settings value and no local path', async () => {
+  const w = world();
+  for (const [id, text] of [['badjson', '{ "name": "MARKER-SYNTAX-0001'], ['badrun', '{ "name": "MARKER-VALID-0002", "run": { "agents": "MARKER-VALID-0003" } }']]) {
+    const d = join(w.checklists, id);
+    mkdirSync(d);
+    writeFileSync(join(d, 'checklist.md'), CHECKLIST);
+    writeFileSync(join(d, 'settings.json'), text);
+  }
+  const list = w.starter.list();
+  const text = JSON.stringify(list);
+  assert.equal(/MARKER/.test(text), false);
+  assert.equal(text.includes(w.checklists), false);
+  assert.equal(list.find((c) => c.id === 'badjson').error, 'settings.json is not valid JSON');
+  assert.equal(list.find((c) => c.id === 'badrun').error, 'its settings or checklist do not pass the checks; run ti run on it in a terminal to see why');
+});

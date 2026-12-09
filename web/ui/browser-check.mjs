@@ -105,6 +105,8 @@ const startList = [{
 }];
 startList.push({ ...startList[0], id: "smoke", name: "Smoke copy" });
 startList.push({ ...startList[0], id: "app", name: "Desktop app left" });
+// A checklist whose settings do not load: listed first, with its reason, and never chosen.
+startList.unshift({ id: "broken", name: "broken", error: "settings.json is not valid JSON" });
 const APP = "~/.local/bin/openldr-standalone is the desktop app. Remove it with the guide's Remove steps, then check again.";
 const IN_THE_WAY = "Not started: an earlier install is in the way.\n  ~/cu-test exists";
 function startPreview(b, dirty) {
@@ -536,6 +538,10 @@ try {
     await p.goto(base + "/");
     await p.getByRole("link", { name: "Start a run" }).click();
     await p.getByRole("heading", { name: "Start a run" }).waitFor();
+    await p.getByText("broken cannot be used: settings.json is not valid JSON").waitFor();
+    await p.getByRole("combobox", { name: "Checklist" }).click();
+    assert.equal(await p.getByRole("option", { name: "broken" }).count(), 0);
+    await p.keyboard.press("Escape");
     assert(p.url().endsWith("/?start"));
     // Whole checklist: Reuse is not offered, with its reason; Clean shows what it would remove.
     assert(await p.getByRole("radio", { name: /Reuse/ }).isDisabled());

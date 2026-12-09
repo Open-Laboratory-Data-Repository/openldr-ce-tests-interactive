@@ -82,7 +82,8 @@ export function StartScreen({ status = () => {} }) {
       .then((items) => {
         setList(items);
         status("Connected");
-        if (items[0]) choose(items[0]);
+        const first = items.find((x) => !x.error);
+        if (first) choose(first);
       })
       .catch(() => {
         setLoadError(true);
@@ -90,7 +91,15 @@ export function StartScreen({ status = () => {} }) {
       });
   }, []);
 
-  const c = list?.find((x) => x.id === id);
+  const usable = list?.filter((x) => !x.error) ?? [];
+  const broken = list?.filter((x) => x.error) ?? [];
+  const c = usable.find((x) => x.id === id);
+  // Checklists whose settings do not load: named with the reason, never offered.
+  const brokenNote = broken.map((x) => (
+    <p key={x.id} className="meta">
+      {x.id + " cannot be used: " + x.error}
+    </p>
+  ));
   function choose(next) {
     const first = Object.keys(next.agents)[0] ?? "";
     setId(next.id);
@@ -196,11 +205,12 @@ export function StartScreen({ status = () => {} }) {
 
   if (loadError) return <p className="warn">Could not load the checklists.</p>;
   if (!list) return <p>Loading checklists…</p>;
-  if (!list.length)
+  if (!usable.length)
     return (
       <>
         <HeaderBlock title="Start a run" />
         <p className="meta">No checklist on the server can be run.</p>
+        {brokenNote}
       </>
     );
 
@@ -225,9 +235,10 @@ export function StartScreen({ status = () => {} }) {
           <Choice
             label="Checklist"
             value={id}
-            onChange={(v) => choose(list.find((x) => x.id === v))}
-            options={list.map((x) => [x.id, x.name])}
+            onChange={(v) => choose(usable.find((x) => x.id === v))}
+            options={usable.map((x) => [x.id, x.name])}
           />
+          {brokenNote}
         </Field>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field name="Agent">

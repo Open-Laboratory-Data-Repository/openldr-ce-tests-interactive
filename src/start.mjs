@@ -2,7 +2,7 @@
 // shared by its loopback and Tailscale listeners, so one start or one removal happens at a time across both.
 // A start runs `ti run` detached, exactly as the command line would, with --by naming who asked.
 import { spawn as nodeSpawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadChecklistFolder } from './checklist.mjs';
@@ -18,17 +18,26 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/;
 const ROWS_MAX = 500;
 const INSTALLS = ['clean', 'reuse'];
 
-const loadOrNull = (dir) => { try { return loadChecklistFolder(dir); } catch { return null; } };
 
 // The checklists the page can start: each folder of dir with a run block, with its agents' models and rows.
+function brokenReason(e) {
+  return e instanceof SyntaxError ? 'settings.json is not valid JSON' : 'its settings or checklist do not pass the checks; run ti run on it in a terminal to see why';
+}
+
 export function checklistList(dir) {
   let names;
   try { names = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { return []; }
   const out = [];
   for (const id of names) {
     if (!CHECKLIST_ID.test(id)) continue;
-    const f = loadOrNull(join(dir, id));
-    if (!f?.settings.run) continue;
+    let f;
+    try { f = loadChecklistFolder(join(dir, id)); } catch (e) {
+      // A folder with settings that do not load is shown with the reason, so it does not vanish unexplained.
+      // Only a fixed reason: the loader's own message can quote settings values and paths on this computer.
+      if (existsSync(join(dir, id, 'settings.json'))) out.push({ id, name: id, error: brokenReason(e) });
+      continue;
+    }
+    if (!f.settings.run) continue;
     out.push({
       id,
       name: f.settings.name,
@@ -117,7 +126,7 @@ export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, re
   const loadDeps = { ...deps, loadFolder: loadChecklistFolder };
 
   // The checklist folder a request names: only one the list shows.
-  const folderOf = (id) => (typeof id === 'string' && CHECKLIST_ID.test(id) && checklistList(checklistsDir).some((c) => c.id === id) ? join(checklistsDir, id) : null);
+  const folderOf = (id) => (typeof id === 'string' && CHECKLIST_ID.test(id) && checklistList(checklistsDir).some((c) => c.id === id && !c.error) ? join(checklistsDir, id) : null);
   const rowsOk = (rows) => rows === null || rows === undefined || (typeof rows === 'string' && rows.length <= ROWS_MAX);
   const bad = (error) => ({ status: 400, body: { error } });
 
