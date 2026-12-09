@@ -152,6 +152,7 @@ export function startAgent({
   // After an explicit stop or the wall clock, SIGKILL follows the grace even when the leader has
   // already exited, so a worker that ignores SIGTERM does not outlive the stop.
   let killed = null;
+  let killFired = false;
   const killedNow = new Promise((r) => { killed = r; });
   const stop = (reason = 'stopped') => {
     if (finished || stopped) return;
@@ -163,7 +164,7 @@ export function startAgent({
       if (snap.some((m) => known.has(`${m.pid}:${m.start}`))) for (const m of snap) known.add(`${m.pid}:${m.start}`);
     }
     signal('SIGTERM');
-    killTimer = setTimeout(() => { signal('SIGKILL'); killed(); }, graceMs);
+    killTimer = setTimeout(() => { killFired = true; signal('SIGKILL'); killed(); }, graceMs);
   };
   // A raw copy that cannot be written stops the agent through the normal stop; done reports its code.
   // The copy is kept line by line: a line the secret check (secretLines) flags and a line too long to
@@ -240,9 +241,13 @@ export function startAgent({
         rawOut.end();
         rawErr.end();
         if (stopped && sameGroup(pgid, known, procRoot)) {
-          // The stop is not over until the group's SIGKILL; then give the kernel a moment to reap.
-          await killedNow;
-          for (let i = 0; i < 50 && groupMembers(pgid, procRoot).length; i += 1) await new Promise((r) => setTimeout(r, 20));
+          // The stop is over when the group is empty, or at the group's SIGKILL after the grace, whichever is
+          // first; after the SIGKILL, give the kernel a moment to reap.
+          while (!killFired && sameGroup(pgid, known, procRoot)) await new Promise((r) => setTimeout(r, 50));
+          if (killFired) {
+            await killedNow;
+            for (let i = 0; i < 50 && groupMembers(pgid, procRoot).length; i += 1) await new Promise((r) => setTimeout(r, 20));
+          } else clearTimeout(killTimer);
         } else clearTimeout(killTimer);
         report();
       };

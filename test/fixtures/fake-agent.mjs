@@ -4,7 +4,7 @@
 //   stderr:        [text] written to stderr
 //   longLineBytes: n, then a stdout line of n bytes with no newline until the end, then "\n"
 //   child:         true to start a sleeping child in this process group, printing {"child":pid};
-//                  "stubborn" for a child that ignores SIGTERM
+//                  "stubborn" for a child that ignores SIGTERM; "lingering" for one that exits 400 ms after it
 //   hang:          true to keep running until killed (ignores SIGTERM when hang is "stubborn")
 //   exitCode:      the code to exit with (default 0)
 //   echoInput:     true to print each stdin line back as {"type":"echo","text":line}, exiting when stdin closes
@@ -29,7 +29,11 @@ if (spec.hang === 'stubborn') process.on('SIGTERM', () => {});
 
 for (const t of spec.stderr ?? []) process.stderr.write(t);
 if (spec.child) {
-  const code = spec.child === 'stubborn' ? 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 60000)' : 'setTimeout(() => {}, 60000)';
+  const codes = {
+    stubborn: 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 60000)',
+    lingering: 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 400)); setTimeout(() => {}, 60000)',
+  };
+  const code = codes[spec.child] ?? 'setTimeout(() => {}, 60000)';
   const c = spawn(process.execPath, ['-e', code], { stdio: 'ignore' });
   c.unref();
   await write(`${JSON.stringify({ child: c.pid })}\n`);

@@ -111,6 +111,21 @@ test('a stop reaches a worker that ignores SIGTERM after the leader exits on it'
   } finally { reap(child); }
 });
 
+// A worker that ends on its own soon after the stop: the stop is over when the group is empty, not at the grace.
+test('a stop is over as soon as the group is empty, before the grace', async () => {
+  const { a, got } = run({ child: 'lingering', hang: true }, { graceMs: 10000 });
+  await new Promise((r) => setTimeout(r, 300));
+  const child = got.json[0].child;
+  try {
+    const t0 = Date.now();
+    a.stop('operator');
+    const r = await a.done;
+    assert.ok(Date.now() - t0 < 4000, `took ${Date.now() - t0} ms`);
+    assert.deepEqual(r.survivors, []);
+    assert.equal(alive(child), false);
+  } finally { reap(child); }
+});
+
 test('the wall clock also reaches a worker that ignores SIGTERM', async () => {
   const { a, got } = run({ child: 'stubborn', hang: true }, { limitMs: 300 });
   const r = await a.done;
