@@ -458,7 +458,7 @@ test('run --rows A2 --reuse records the scope and passes reuse to the environmen
   w.deps.inTheWay = async (e, o) => { seen.push(o); return []; };
   const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', rows: 'A2', install: 'reuse', by: 'tailscale:x', roots: w.roots, deps: w.deps });
   assert.equal(code, 0);
-  assert.deepEqual(seen, [{ install: 'reuse' }]);
+  assert.deepEqual(seen, [{ install: 'reuse' }, { install: 'reuse' }]);
   const run = readRun(runDirs(w)[0]);
   assert.deepEqual(run.scope, { chosen: ['A2'], setup: ['A1'], install: 'reuse' });
   assert.equal(run.startedBy, 'tailscale:x');
@@ -491,4 +491,34 @@ test('run exits 1 when its locks cannot be written', async () => {
   const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: { ...w.roots, locks: join(file, 'locks') }, deps: w.deps });
   assert.equal(code, 1);
   assert.match(w.text(), /ENOTDIR|not a directory/i);
+});
+
+// The install is checked again once the locks are held: a removal from the page in between (it holds the
+// same locks while it removes) cannot leave a reuse run with no install.
+test('run checks the install again under its locks, and refuses if it changed', async () => {
+  const w = world();
+  let calls = 0;
+  w.deps.inTheWay = async () => { calls += 1; return calls === 1 ? [] : ['nothing to reuse: ~/cu-test does not exist']; };
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', rows: 'A2', install: 'reuse', roots: w.roots, deps: w.deps });
+  assert.equal(code, REFUSED);
+  assert.equal(calls, 2);
+  assert.match(w.text(), /Not started: the install cannot be reused\.\n  nothing to reuse: ~\/cu-test does not exist/);
+  assert.deepEqual(heldKeys(w), []);
+  assert.equal(w.calls.runner.length, 0);
+  const [dir] = runDirs(w);
+  assert.equal(readRun(dir).state, 'failed');
+  assert.match(readRun(dir).failure, /the install changed before the run could start/);
+});
+
+test('run frees its locks and fails its folder when the second install check throws', async () => {
+  const w = world();
+  let calls = 0;
+  w.deps.inTheWay = async () => { calls += 1; if (calls === 2) throw new Error('docker did not answer'); return []; };
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, 1);
+  assert.match(w.text(), /Not started: the install could not be checked again: docker did not answer/);
+  assert.deepEqual(heldKeys(w), []);
+  const [dir] = runDirs(w);
+  assert.equal(readRun(dir).state, 'failed');
+  assert.match(readRun(dir).failure, /the install could not be checked again: docker did not answer/);
 });

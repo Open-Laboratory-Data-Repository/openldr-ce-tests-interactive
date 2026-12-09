@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, readdirSync, readFileSync, statSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { resourceKey, takeLocks, reclaimLocks, listLocks, freeRunLocks, unlockLocks, locksFree } from '../src/locks.mjs';
+import { resourceKey, takeLocks, reclaimLocks, listLocks, freeRunLocks, unlockLocks, locksFree, freeDeadChildLocks } from '../src/locks.mjs';
 import { tmp } from './helpers.mjs';
 
 const ownerA = { pid: 1, bootId: 'b', start: 1 };
@@ -279,4 +279,19 @@ test('unlockLocks asks blocked under the mutex, right before each free', () => {
   assert.match(r.skipped[0].reason, /PID 6000/);
   assert.deepEqual(seen, ['r1', 'r1']);
   assert.equal(listLocks(dir, { alive: aliveOf() }).length, 2);
+});
+
+// A page start stopped after its child took its locks: the server frees them, but only that child's locks of
+// that run, and only once that child is dead.
+test('freeDeadChildLocks frees a dead child\'s locks of its run only', () => {
+  const dir = tmp();
+  const child = { pid: 4242, bootId: 'b', start: 7 };
+  takeLocks(dir, ['folder:/h/cu-test', 'port:8081'], { run: 'r1', owner: child, alive: () => true });
+  assert.equal(freeDeadChildLocks(dir, 'r1', 4242, { alive: () => true }), 0);
+  assert.equal(freeDeadChildLocks(dir, 'r1', 9999, { alive: () => false }), 0);
+  assert.equal(freeDeadChildLocks(dir, 'other', 4242, { alive: () => false }), 0);
+  // The two keys and the run's lock on itself.
+  assert.equal(listLocks(dir, { alive: () => true }).length, 3);
+  assert.equal(freeDeadChildLocks(dir, 'r1', 4242, { alive: () => false }), 3);
+  assert.deepEqual(listLocks(dir, { alive: () => true }), []);
 });

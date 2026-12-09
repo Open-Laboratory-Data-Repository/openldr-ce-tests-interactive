@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, readlinkSync, appendFileSync, e
 import { join } from 'node:path';
 import { createStarter, startRun, checklistList } from '../src/start.mjs';
 import { removalPlan, removeInstall } from '../src/removal.mjs';
-import { takeLocks, reclaimLocks, listLocks, resourceKey } from '../src/locks.mjs';
+import { takeLocks, reclaimLocks, listLocks, resourceKey, freeDeadChildLocks } from '../src/locks.mjs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { expandRoots } from '../src/commands.mjs';
@@ -510,4 +510,25 @@ test('startRun: a stopped start marks its own run folder failed; one past starti
       assert.equal(run.resumable, false);
     }
   }
+});
+
+// The page's own child took its run lock and was stopped before its preflight: once it has exited, its locks
+// are freed (only its own), so the next start is not blocked by a dead run.
+test('startRun: a stopped child that took its locks has them freed once it has exited', async () => {
+  const runsRoot = tmp();
+  const locks = tmp();
+  const dir = join(runsRoot, '2026-12-09-1000-claude');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({ id: '2026-12-09-1000-claude', state: 'starting' }));
+  takeLocks(locks, ['folder:/h/cu-test'], { run: '2026-12-09-1000-claude', owner: { pid: 4242, bootId: 'b', start: 1 }, alive: () => true });
+  let gone = false;
+  const record = [];
+  const r = await startRun({
+    args: [], stateDir: tmp(), spawn: fakeSpawn([dir], { record }), started: () => false, runsRoot, waitMs: 30, stopMs: 50, pollMs: 5,
+    kill: (pid, sig) => { if (sig === 'SIGTERM') setTimeout(() => { gone = true; record[0].child.end(); }, 5); },
+    freeLocks: (id, pid) => freeDeadChildLocks(locks, id, pid, { alive: () => !gone }),
+  });
+  assert.match(r.error, /^The run did not start/);
+  assert.deepEqual(listLocks(locks, { alive: () => true }), []);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')).state, 'failed');
 });

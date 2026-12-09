@@ -174,6 +174,18 @@ export function reclaimLocks(dir, run, { keys, owner, alive = defaultAlive, wait
 
 const sameOwner = (a, b) => isOwner(a) && isOwner(b) && a.pid === b.pid && a.bootId === b.bootId && a.start === b.start;
 
+// The server's cleanup after a page start it stopped: the locks of that run held by that child process, once
+// the child is dead. Any other run's locks, or a live owner's, are left alone. Answers how many were freed.
+export function freeDeadChildLocks(dir, run, pid, { alive = defaultAlive, waitMs } = {}) {
+  return withMutex(dir, () => {
+    let n = 0;
+    for (const e of readAll(dir)) {
+      if (e.lock?.run === run && e.lock.owner?.pid === pid && !alive(e.lock.owner)) { unlinkSync(join(dir, e.file)); n += 1; }
+    }
+    return n;
+  }, { alive, waitMs });
+}
+
 // The runner's own cleanup: only this run's locks held by this owner.
 export function freeRunLocks(dir, run, { owner, alive = defaultAlive, waitMs } = {}) {
   return withMutex(dir, () => {

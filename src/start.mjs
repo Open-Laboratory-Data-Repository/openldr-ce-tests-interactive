@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadChecklistFolder } from './checklist.mjs';
 import { REFUSED, lockKeys, locksText, runPlan, startBlockers, withModel } from './commands.mjs';
-import { freeRunLocks, takeLocks } from './locks.mjs';
+import { freeDeadChildLocks, freeRunLocks, takeLocks } from './locks.mjs';
 import { localStamp } from './preflight.mjs';
 import { readRun, writeRun } from './run-folder.mjs';
 
@@ -60,7 +60,7 @@ let logCount = 0;
 // that ends first answers what it printed. One that has not printed its run folder within cloneMs, or not
 // started within waitMs of that line, is stopped (its process group, SIGTERM, then SIGKILL after stopMs), so it
 // can no longer start once the answer is given.
-export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kill = (pid, sig) => process.kill(pid, sig), runsRoot = null, waitMs = 20000, cloneMs = 300000, stopMs = 5000, pollMs = 100 }) {
+export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kill = (pid, sig) => process.kill(pid, sig), runsRoot = null, freeLocks = null, waitMs = 20000, cloneMs = 300000, stopMs = 5000, pollMs = 100 }) {
   const dir = join(stateDir, 'starts');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   logCount += 1;
@@ -131,6 +131,8 @@ export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kil
   // Only a folder right under the configured runs root, as its real path, is ever written.
   const folder = folderOf(read());
   if (folder && runsRoot && underRoot(folder, runsRoot)) {
+    // The child may have taken its locks before it was stopped: free those it held, now that it is gone.
+    if (freeLocks && pid) { try { freeLocks(basename(folder), pid); } catch { /* ti status shows them as stale */ } }
     try {
       if (readRun(folder).state === 'starting') writeRun(folder, { state: 'failed', failure: 'the start from the page was stopped: it did not take its locks in time', resumable: false });
     } catch { /* no run.json yet: the clone limit stopped it before the folder was whole */ }
@@ -147,7 +149,7 @@ export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, re
   // A run has started once it has written its preflight, which it does only after its locks are all taken.
   // Its run lock alone is not enough: it is written first and is undone if another lock cannot be taken.
   const started = (id) => Boolean((() => { try { return readRun(join(roots.runs, id)).preflight; } catch { return null; } })());
-  const launchRun = launch ?? ((args) => startRun({ args, stateDir, started, runsRoot: roots.runs, ...(spawn ? { spawn, pollMs: 5 } : {}) }));
+  const launchRun = launch ?? ((args) => startRun({ args, stateDir, started, runsRoot: roots.runs, freeLocks: (id, pid) => freeDeadChildLocks(roots.locks, id, pid), ...(spawn ? { spawn, pollMs: 5 } : {}) }));
   const sameRoots = ['--runs', roots.runs, '--operator', roots.operator, ...(kitDir ? ['--kit', kitDir] : [])];
   const loadDeps = { ...deps, loadFolder: loadChecklistFolder };
 

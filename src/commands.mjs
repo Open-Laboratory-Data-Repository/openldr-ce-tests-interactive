@@ -216,8 +216,9 @@ export async function cmdRun({ checklistDir, agent, model, rows = null, install 
     const busy = deps.kitBusy();
     if (busy) return refuseRun(deps, `Not started: the kit run is going: ${busy}`);
   }
+  const inTheWayText = (list) => [install === 'reuse' ? 'Not started: the install cannot be reused.' : 'Not started: an earlier install is in the way.', ...list.map((o) => `  ${o}`)].join('\n');
   const obstacles = await deps.inTheWay(run.environment, { install });
-  if (obstacles.length) return refuseRun(deps, [install === 'reuse' ? 'Not started: the install cannot be reused.' : 'Not started: an earlier install is in the way.', ...obstacles.map((o) => `  ${o}`)].join('\n'));
+  if (obstacles.length) return refuseRun(deps, inTheWayText(obstacles));
   let keys;
   try { keys = lockKeys(run); } catch (e) { return refuseRun(deps, `Not started: ${e.message}`); }
 
@@ -234,6 +235,20 @@ export async function cmdRun({ checklistDir, agent, model, rows = null, install 
   if (!taken.ok) {
     writeRun(made.dir, { state: 'failed', failure: `the locks could not be taken: ${taken.reason}`, resumable: false });
     return thrown ? refuse(deps, locksText(taken)) : refuseRun(deps, locksText(taken));
+  }
+  // Checked again under the locks: a removal from the page holds them while it removes, so what is seen now
+  // stays as it is until the run frees them.
+  let now;
+  try { now = await deps.inTheWay(run.environment, { install }); } catch (e) {
+    const why = `the install could not be checked again: ${String(e.message ?? e).split('\n')[0]}`;
+    try { freeRunLocks(roots.locks, made.id, { owner, alive: deps.alive }); } catch { /* ti status shows them */ }
+    writeRun(made.dir, { state: 'failed', failure: why, resumable: false });
+    return refuse(deps, `Not started: ${why}`);
+  }
+  if (now.length) {
+    try { freeRunLocks(roots.locks, made.id, { owner, alive: deps.alive }); } catch { /* ti status shows them */ }
+    writeRun(made.dir, { state: 'failed', failure: 'the install changed before the run could start', resumable: false });
+    return refuseRun(deps, inTheWayText(now));
   }
   writeRun(made.dir, { owner, preflight: { probe: 'pass', kit: run.environment ? 'idle' : 'not checked', environment: install === 'reuse' ? 'reused' : 'clean', locks: keys } });
   return drive({ dir: made.dir, id: made.id, agent, home, owner, keepRaw, roots, deps });
