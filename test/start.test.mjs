@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, readlinkSync, appendFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, readlinkSync, appendFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createStarter, startRun, checklistList } from '../src/start.mjs';
 import { removalPlan, removeInstall } from '../src/removal.mjs';
@@ -274,7 +274,7 @@ test('startRun: a refusal answers its text; no line in time answers the log path
   const refused = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn(['Not started: the kit run is going: X'], { exitAfter: true, code: 7 }), started: () => false, pollMs: 5 });
   assert.equal(refused.error, 'Not started: the kit run is going: X');
   assert.equal(refused.refused, true);
-  const silent = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn([]), started: () => false, waitMs: 60, pollMs: 5 });
+  const silent = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn([]), started: () => false, waitMs: 60, cloneMs: 60, pollMs: 5 });
   assert.equal(silent.error, `The run did not start. See ${silent.log}.`);
   assert.equal(silent.refused, undefined);
   const crashed = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn(['TypeError: boom'], { exitAfter: true }), started: () => false, pollMs: 5 });
@@ -388,7 +388,7 @@ test('startRun keeps waiting after SIGKILL until the child has really exited', a
   const kills = [];
   let exitedAt = 0;
   const r = await startRun({
-    args: [], stateDir: tmp(), spawn: fakeSpawn([], { record }), started: () => false, waitMs: 20, stopMs: 20, pollMs: 5,
+    args: [], stateDir: tmp(), spawn: fakeSpawn([], { record }), started: () => false, waitMs: 20, cloneMs: 20, stopMs: 20, pollMs: 5,
     kill: (pid, sig) => { kills.push(sig); if (sig === 'SIGKILL') setTimeout(() => { exitedAt = Date.now(); record[0].child.end(); }, 60); },
   });
   assert.deepEqual(kills, ['SIGTERM', 'SIGKILL']);
@@ -459,4 +459,54 @@ test('removal is not offered, and is refused, while a lock port is taken by some
   assert.equal(r.status, 409);
   assert.equal(r.body.error, 'Not removed: port 8081 is taken, and removing the install will not free it');
   assert.deepEqual(w.state.removed, []);
+});
+
+// A fake ti run that prints its run folder only after a slow clone, then holds its locks.
+function slowSpawn(cloneMs, record) {
+  return (cmd, args, o) => {
+    const log = readlinkSync(`/proc/self/fd/${o.stdio[1]}`);
+    const handlers = {};
+    const timer = setTimeout(() => appendFileSync(log, '/runs/2026-12-09-1000-claude\n'), cloneMs);
+    const child = { pid: 4343, on: (ev, fn) => { handlers[ev] = fn; }, unref: () => {}, stop: () => { clearTimeout(timer); record.push('stopped'); handlers.exit?.(null); } };
+    record.push(child);
+    return child;
+  };
+}
+
+// The start limit counts from the end of the clone (the run folder line), not from the launch.
+test('startRun: a clone longer than the start limit still starts; a clone past the clone limit is stopped', async () => {
+  const record = [];
+  const kill = () => record.find((x) => x.stop).stop();
+  let seen = 0;
+  const holds = (id) => { if (id) seen += 1; return id === '2026-12-09-1000-claude' && seen > 1; };
+  const slow = await startRun({ args: [], stateDir: tmp(), spawn: slowSpawn(120, record), started: holds, kill, waitMs: 40, cloneMs: 1000, pollMs: 5 });
+  assert.deepEqual(slow, { id: '2026-12-09-1000-claude' });
+  assert.equal(record.includes('stopped'), false);
+  const hung = [];
+  const r = await startRun({ args: [], stateDir: tmp(), spawn: slowSpawn(5000, hung), started: () => false, kill: () => hung.find((x) => x.stop).stop(), waitMs: 40, cloneMs: 80, pollMs: 5 });
+  assert.match(r.error, /^The run did not start/);
+  assert.ok(hung.includes('stopped'));
+});
+
+// A start stopped after its run folder exists leaves that folder failed, with why, not "starting" for ever.
+test('startRun: a stopped start marks its own run folder failed; one past starting, or outside the runs root, is left alone', async () => {
+  const runsRoot = tmp();
+  for (const [state, expected, root] of [['starting', 'failed', runsRoot], ['running', 'running', runsRoot], ['starting', 'starting', tmp()]]) {
+    const dir = join(root, '2026-12-09-1000-claude');
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'run.json'), JSON.stringify({ id: '2026-12-09-1000-claude', state }));
+    const record = [];
+    const r = await startRun({
+      args: [], stateDir: tmp(), spawn: fakeSpawn([dir], { record }), started: () => false, runsRoot, waitMs: 30, stopMs: 50, pollMs: 5,
+      kill: (pid, sig) => { if (sig === 'SIGTERM') setTimeout(() => record[0].child.end(), 5); },
+    });
+    assert.equal(r.error, `The run did not start. See ${r.log}.`);
+    const run = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'));
+    assert.equal(run.state, expected);
+    if (expected === 'failed') {
+      assert.equal(run.failure, 'the start from the page was stopped: it did not take its locks in time');
+      assert.equal(run.resumable, false);
+    }
+  }
 });

@@ -2,14 +2,14 @@
 // shared by its loopback and Tailscale listeners, so one start or one removal happens at a time across both.
 // A start runs `ti run` detached, exactly as the command line would, with --by naming who asked.
 import { spawn as nodeSpawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
-import { basename, isAbsolute, join } from 'node:path';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadChecklistFolder } from './checklist.mjs';
 import { REFUSED, lockKeys, locksText, runPlan, startBlockers, withModel } from './commands.mjs';
 import { freeRunLocks, takeLocks } from './locks.mjs';
 import { localStamp } from './preflight.mjs';
-import { readRun } from './run-folder.mjs';
+import { readRun, writeRun } from './run-folder.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/ti.mjs', import.meta.url));
 const RUN_ID = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9-]+$/;
@@ -48,14 +48,19 @@ export function checklistList(dir) {
   return out;
 }
 
+function underRoot(dir, root) {
+  try { return dirname(realpathSync(dir)) === realpathSync(root); } catch { return false; }
+}
+
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 let logCount = 0;
 
 // Spawns `ti run <args>` detached, its output in a private log under stateDir/starts. Answers { id } only once
 // started(id) says the run took its locks; a folder line alone proves only that the folder exists. A child
-// that ends first answers what it printed. One that has not started within waitMs is stopped (its process
-// group, SIGTERM, then SIGKILL after stopMs), so it can no longer start once the answer is given.
-export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kill = (pid, sig) => process.kill(pid, sig), waitMs = 20000, stopMs = 5000, pollMs = 100 }) {
+// that ends first answers what it printed. One that has not printed its run folder within cloneMs, or not
+// started within waitMs of that line, is stopped (its process group, SIGTERM, then SIGKILL after stopMs), so it
+// can no longer start once the answer is given.
+export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kill = (pid, sig) => process.kill(pid, sig), runsRoot = null, waitMs = 20000, cloneMs = 300000, stopMs = 5000, pollMs = 100 }) {
   const dir = join(stateDir, 'starts');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   logCount += 1;
@@ -77,16 +82,24 @@ export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kil
     closeSync(fd);
   }
   const read = () => { try { return readFileSync(log, 'utf8'); } catch { return ''; } };
-  const idOf = (text) => {
+  const folderOf = (text) => {
     const nl = text.indexOf('\n');
     const first = nl >= 0 ? text.slice(0, nl).trim() : '';
-    return isAbsolute(first) && RUN_ID.test(basename(first)) ? basename(first) : null;
+    return isAbsolute(first) && RUN_ID.test(basename(first)) ? first : null;
+  };
+  const idOf = (text) => {
+    const f = folderOf(text);
+    return f ? basename(f) : null;
   };
   const said = (text) => text.trim().split('\n').filter((l) => !(isAbsolute(l.trim()) && RUN_ID.test(basename(l.trim())))).slice(0, 20).join('\n');
   const notStarted = { error: `The run did not start. See ${log}.`, log };
-  const deadline = Date.now() + waitMs;
+  // Until the run folder line, ti run is checking and cloning the checkout (cloneMs); the start limit (waitMs)
+  // counts from that line, so a slow clone does not use it up.
+  let deadline = Date.now() + cloneMs;
+  let cloned = false;
   for (;;) {
     const id = idOf(read());
+    if (id && !cloned) { cloned = true; deadline = Date.now() + waitMs; }
     if (id && started(id)) return { id };
     if (ended) {
       // One more look: the run may have taken its locks, or said why not, just before it ended.
@@ -113,6 +126,15 @@ export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kil
   }
   const after = idOf(read());
   if (after && started(after)) return { id: after };
+  // The child is gone and never took its locks. The run folder it printed says starting until told otherwise:
+  // mark it failed, only if it is still starting (nothing else has written it since).
+  // Only a folder right under the configured runs root, as its real path, is ever written.
+  const folder = folderOf(read());
+  if (folder && runsRoot && underRoot(folder, runsRoot)) {
+    try {
+      if (readRun(folder).state === 'starting') writeRun(folder, { state: 'failed', failure: 'the start from the page was stopped: it did not take its locks in time', resumable: false });
+    } catch { /* no run.json yet: the clone limit stopped it before the folder was whole */ }
+  }
   return notStarted;
 }
 
@@ -125,7 +147,7 @@ export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, re
   // A run has started once it has written its preflight, which it does only after its locks are all taken.
   // Its run lock alone is not enough: it is written first and is undone if another lock cannot be taken.
   const started = (id) => Boolean((() => { try { return readRun(join(roots.runs, id)).preflight; } catch { return null; } })());
-  const launchRun = launch ?? ((args) => startRun({ args, stateDir, started, ...(spawn ? { spawn, pollMs: 5 } : {}) }));
+  const launchRun = launch ?? ((args) => startRun({ args, stateDir, started, runsRoot: roots.runs, ...(spawn ? { spawn, pollMs: 5 } : {}) }));
   const sameRoots = ['--runs', roots.runs, '--operator', roots.operator, ...(kitDir ? ['--kit', kitDir] : [])];
   const loadDeps = { ...deps, loadFolder: loadChecklistFolder };
 

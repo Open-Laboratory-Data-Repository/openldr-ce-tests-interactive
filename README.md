@@ -224,7 +224,10 @@ On the page, "Runs" has a "Start a run" link. It opens the Start screen:
   busy, a missing install for Reuse, an install in the way for Clean, or a port taken by something
   else. Start stays disabled until it is gone.
 - **Start run** opens the new run's page as soon as the run has passed its checks. The run carries
-  on if the server stops.
+  on if the server stops. The checks and the checkout clone may take up to 5 minutes; after the
+  clone, the run has 20 seconds to take its locks. A start stopped after its run folder was made
+  leaves that folder failed, with why. One stopped during the clone can leave a half-made folder
+  under the runs folder, with no `run.json`; delete it by hand.
 
 ### Reuse or Clean
 
