@@ -246,7 +246,8 @@ On the page, "Runs" has a "Start a run" link. It opens the Start screen:
 - Never removed: the desktop app, or any path in `environment.manual`. It needs `sudo`, so while it is
   there the page names it and Clean stays blocked until you remove it yourself. Removal also waits
   while the kit run, any `ti run`, or any lock is going, and while a process works inside a listed
-  folder.
+  folder. It is not offered while a lock port is taken by something other than the install's own
+  containers, because removing the install would not free it.
 - Each removal step is written to `removals.jsonl` in `--state`, with its time and exit code. What
   still stands in the way afterwards is shown on the page. If anything is left, the run does not
   start.

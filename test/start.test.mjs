@@ -419,3 +419,18 @@ test('a broken checklist reason quotes no settings value and no local path', asy
   assert.equal(list.find((c) => c.id === 'badjson').error, 'settings.json is not valid JSON');
   assert.equal(list.find((c) => c.id === 'badrun').error, 'its settings or checklist do not pass the checks; run ti run on it in a terminal to see why');
 });
+
+// A lock port held by something other than the install's own containers stays taken after a removal, so the
+// removal is not offered, and a removal asked for anyway is refused before anything goes.
+test('removal is not offered, and is refused, while a lock port is taken by something removal will not free', async () => {
+  const w = world();
+  mkdirSync(w.install, { recursive: true });
+  w.deps.inTheWay = async (env, { install }) => (install === 'reuse' ? ['port 8081 is taken'] : [`${w.install} exists`, 'port 8081 is taken']);
+  const offer = (await w.starter.preview({ checklist: 'mini', install: 'clean' })).body.removal;
+  assert.ok(offer.items.length > 0);
+  assert.deepEqual(offer.blockers, ['port 8081 is taken, and removing the install will not free it']);
+  const r = await w.starter.remove({ checklist: 'mini', token: offer.token, agent: 'claude', model: 'm1' });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'Not removed: port 8081 is taken, and removing the install will not free it');
+  assert.deepEqual(w.state.removed, []);
+});

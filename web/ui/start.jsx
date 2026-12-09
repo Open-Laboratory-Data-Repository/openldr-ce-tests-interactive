@@ -219,7 +219,10 @@ export function StartScreen({ status = () => {} }) {
   const onlyInTheWay = blockers.length === 1 && blockers[0].startsWith(IN_THE_WAY);
   const problem = !agent ? "Pick an agent." : modelProblem(model);
   const ready = !problem && !working;
-  const canRemove = ready && removal && removal.items.length > 0 && removal.blockers.length === 0 && onlyInTheWay;
+  // Remove is offered only when removing the list is all that stands between this preview and a start;
+  // a blank or bad model then only disables it.
+  const offersRemoval = Boolean(removal && removal.items.length > 0 && removal.blockers.length === 0 && onlyInTheWay);
+  const canRemove = ready && offersRemoval;
   const canStart = ready && current && !waiting && blockers.length === 0;
   const reuseOff = scope === "whole";
   // The dialog holds the plan it was opened on; it closes if the screen no longer shows that plan.
@@ -371,7 +374,7 @@ export function StartScreen({ status = () => {} }) {
                 {"Not removed: " + b}
               </p>
             ))}
-            {removal.items.length > 0 && (
+            {offersRemoval && (
               <Button variant="destructive" disabled={!canRemove} onClick={openConfirm}>
                 Remove and start clean
               </Button>

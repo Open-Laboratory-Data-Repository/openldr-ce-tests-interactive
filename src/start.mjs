@@ -130,6 +130,14 @@ export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, re
   const rowsOk = (rows) => rows === null || rows === undefined || (typeof rows === 'string' && rows.length <= ROWS_MAX);
   const bad = (error) => ({ status: 400, body: { error } });
 
+  // Lock ports taken by something other than the install's own containers: the reuse view of the environment
+  // probes only those, so a removal would leave them taken and the start would still be refused.
+  async function notFreed(env) {
+    if (!env) return [];
+    const lines = await deps.inTheWay(env, { install: 'reuse' });
+    return lines.filter((l) => /^port \d+ is taken$/.test(l)).map((l) => `${l}, and removing the install will not free it`);
+  }
+
   async function preview({ checklist, rows = null, install = 'clean' } = {}) {
     const dir = folderOf(checklist);
     if (!dir) return { status: 404, body: { error: 'no such checklist' } };
@@ -141,7 +149,11 @@ export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, re
     if (install === 'reuse' && !scope) blockers.push('Reuse needs some rows.');
     const found = await startBlockers({ run, install, roots, deps });
     blockers.push(...found.blockers);
-    const offer = install === 'clean' && found.obstacles.length ? await removal.plan(run.environment) : null;
+    let offer = install === 'clean' && found.obstacles.length ? await removal.plan(run.environment) : null;
+    if (offer) {
+      const left = await notFreed(run.environment);
+      if (left.length) offer = { ...offer, blockers: [...offer.blockers, ...left] };
+    }
     return { status: 200, body: { chosen: scope ? scope.chosen : [...folder.checklist.ids], setup: scope ? scope.setup : [], blockers, removal: offer } };
   }
 
@@ -161,6 +173,8 @@ export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, re
       if (typeof agent !== 'string' || !Object.hasOwn(run.agents ?? {}, agent)) return bad('not an agent of this checklist');
       const probe = deps.probeOk(agent, withModel(run, agent, model ?? run.agents[agent].model), deps.prepareHome(agent, roots.homes));
       if (probe) return { status: 409, body: { error: `Not removed: ${probe}` } };
+      const left = await notFreed(run.environment);
+      if (left.length) return { status: 409, body: { error: left.map((l) => `Not removed: ${l}`).join('\n') } };
       if (run.environment) {
         const kit = deps.kitBusy();
         if (kit) return { status: 409, body: { error: `Not removed: the kit run is going: ${kit}` } };

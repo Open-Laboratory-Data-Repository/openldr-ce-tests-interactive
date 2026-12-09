@@ -105,6 +105,10 @@ const startList = [{
 }];
 startList.push({ ...startList[0], id: "smoke", name: "Smoke copy" });
 startList.push({ ...startList[0], id: "app", name: "Desktop app left" });
+startList.push({ ...startList[0], id: "port", name: "Port held elsewhere" });
+startList.push({ ...startList[0], id: "kit", name: "Kit run going" });
+const KIT = "Not started: the kit run is going: kit run 2026-12-09T09:00:00 is going";
+const PORT = "port 8081 is taken, and removing the install will not free it";
 // A checklist whose settings do not load: listed first, with its reason, and never chosen.
 startList.unshift({ id: "broken", name: "broken", error: "settings.json is not valid JSON" });
 const APP = "~/.local/bin/openldr-standalone is the desktop app. Remove it with the guide's Remove steps, then check again.";
@@ -121,6 +125,12 @@ function startPreview(b, dirty) {
   // Only the desktop app is left: nothing the tool may remove, so only why Clean stays blocked.
   if (b.checklist === "app")
     return { chosen, setup, blockers: ["Not started: an earlier install is in the way.\n  ~/.local/bin/openldr-standalone is the desktop app: remove it yourself, then check again"], removal: { items: [], blockers: [APP], token: "tok3" } };
+  // An install to remove, but a lock port another program holds: removal would not clear the way.
+  // An install to remove, but the kit run also blocks the start: removing would not let it start.
+  if (b.checklist === "kit")
+    return { chosen, setup, blockers: [KIT, IN_THE_WAY], removal: { items: [{ kind: "path", path: "~/cu-test", id: "1:2" }], blockers: [], token: "tok5" } };
+  if (b.checklist === "port")
+    return { chosen, setup, blockers: [IN_THE_WAY], removal: { items: [{ kind: "path", path: "~/cu-test", id: "1:2" }], blockers: [PORT], token: "tok4" } };
   if (b.checklist === "smoke")
     return { chosen, setup, blockers, removal: blockers.includes(IN_THE_WAY) ? { items: [{ kind: "path", path: "/fixture/second", id: "3:4" }], blockers: [], token: "tok2" } : null };
   const removal = b.install === "clean" && dirty ? {
@@ -580,6 +590,19 @@ try {
     if (process.env.TI_SHOTS) await p.screenshot({ path: process.env.TI_SHOTS + "/start-app-" + width + ".png", fullPage: true });
     assert.equal(await p.getByRole("button", { name: "Remove and start clean" }).count(), 0);
     assert(await p.getByRole("button", { name: "Start run" }).isDisabled());
+    // An install to remove, but a lock port held elsewhere: the list and the reason show, and no Remove.
+    await p.getByRole("combobox", { name: "Checklist" }).click();
+    await p.getByRole("option", { name: "Port held elsewhere" }).click();
+    await p.getByText("Not removed: " + PORT).waitFor();
+    await p.getByText("To start clean, these will be removed:").waitFor();
+    if (process.env.TI_SHOTS) await p.screenshot({ path: process.env.TI_SHOTS + "/start-port-" + width + ".png", fullPage: true });
+    assert.equal(await p.getByRole("button", { name: "Remove and start clean" }).count(), 0);
+    assert(await p.getByRole("button", { name: "Start run" }).isDisabled());
+    // The kit run blocks the start too: the reason shows, and no Remove.
+    await p.getByRole("combobox", { name: "Checklist" }).click();
+    await p.getByRole("option", { name: "Kit run going" }).click();
+    await p.getByText(KIT).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Remove and start clean" }).count(), 0);
     await p.goto(base + "/?start");
     await p.getByText("To start clean, these will be removed:").waitFor();
     // Remove and start clean: the first confirm meets a changed install, the second removes and starts.
