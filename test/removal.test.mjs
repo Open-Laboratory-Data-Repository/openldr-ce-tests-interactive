@@ -72,6 +72,8 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
     stateDir: state,
     now: () => new Date('2026-12-08T10:00:00Z'),
     log: (line) => calls.log.push(line),
+    // The first folder inside a path that this user cannot empty; none by default.
+    cannotEmpty: () => null,
   };
   return { env, deps, at, calls, state, containers, inodes, hashes, envs, proc, target, volumes, mounted, declared };
 }
@@ -468,4 +470,44 @@ test('a removal that runs every step but leaves something in the way says finish
   const r = await removeInstall(w.env, token, w.deps);
   assert.equal(r.ok, false);
   assert.deepEqual(w.calls.log, ['ti: removal finished: 4 steps, 1 thing left in the way; see removals.jsonl']);
+});
+
+// A folder inside a listed path that this user cannot empty (root's, from a container) would stop the removal
+// halfway: the preview names it, and nothing is removed.
+test('a folder this user cannot empty blocks the removal, named, with sudo', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const pg = join(w.at('install'), 'site', 'pgdata');
+  w.deps.cannotEmpty = (p) => (p === w.at('install') ? pg : null);
+  const plan = await removalPlan(w.env, w.deps);
+  assert.ok(plan.blockers.includes(`${pg} cannot be changed by this user, so nothing is removed; fix it with sudo, then check again`));
+  assert.equal((await removeInstall(w.env, plan.token, w.deps)).status, 423);
+  assert.deepEqual([w.calls.rm, w.calls.run], [[], []]);
+});
+
+test('cannotEmpty finds a folder without write access, deep inside, and skips links (real files)', () => {
+  if (process.getuid?.() === 0) return;
+  const top = tmp();
+  const deep = join(top, 'a', 'b');
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, 'f'), 'x');
+  const d = removalDeps(tmp());
+  assert.equal(d.cannotEmpty(top), null);
+  chmodSync(deep, 0o500);
+  try {
+    assert.equal(d.cannotEmpty(top), deep);
+  } finally { chmodSync(deep, 0o700); }
+  const other = tmp();
+  chmodSync(other, 0o500);
+  symlinkSync(other, join(top, 'link'));
+  try { assert.equal(d.cannotEmpty(top), null); } finally { chmodSync(other, 0o700); }
+  // The folder that holds the target must be writable too, for a folder, a file or a link alike.
+  const parent = tmp();
+  const install = join(parent, 'install');
+  mkdirSync(install);
+  writeFileSync(join(parent, 'file'), 'x');
+  symlinkSync(other, join(parent, 'link'));
+  chmodSync(parent, 0o500);
+  try {
+    for (const t of ['install', 'file', 'link']) assert.equal(d.cannotEmpty(join(parent, t)), parent, t);
+  } finally { chmodSync(parent, 0o700); }
 });

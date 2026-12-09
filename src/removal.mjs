@@ -4,9 +4,9 @@
 // token, a hash of what it shows; removal builds the plan again and refuses unless the token still matches,
 // so what is removed is what the operator saw.
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
+import { accessSync, constants, appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expandHome, isInside } from './paths.mjs';
 import { containersUnder, environmentInTheWay, publishedPortsUnder, dockerEnv, dockerTarget } from './preflight.mjs';
 
@@ -78,6 +78,28 @@ export function declaredVolumes(host, { project, dir, configFiles }) {
   });
 }
 
+// The first folder rm -r of path would fail in, null when none: the folder that holds path (for a folder, a file
+// or a link alike), then every folder at or under it that this user cannot list or change. Links are not
+// followed: rm removes a link, never what it points to.
+export function cannotEmpty(path) {
+  const walk = (dir) => {
+    try { accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK); } catch { return dir; }
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return dir; }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      const found = walk(join(dir, e.name));
+      if (found) return found;
+    }
+    return null;
+  };
+  let st;
+  try { st = lstatSync(path); } catch { return null; }
+  const holder = dirname(path);
+  try { accessSync(holder, constants.W_OK | constants.X_OK); } catch { return holder; }
+  return st.isDirectory() ? walk(path) : null;
+}
+
 function aliveNow(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
@@ -89,6 +111,7 @@ export function removalDeps(stateDir) {
     listContainers: composeContainers,
     listVolumes: composeVolumes,
     log: (line) => console.log(line),
+    cannotEmpty,
     mountedVolumes,
     declaredVolumes,
     fileHash: (f) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return null; } },
@@ -235,6 +258,9 @@ export async function removalPlan(env, deps) {
     // The path's identity on disk: a new folder at the same path is a different item.
     const id = deps.stat(real);
     if (!id) { blockers.push(`${p} could not be checked, so it is not removed`); continue; }
+    // Removing a folder empties every folder inside it: one this user cannot write would stop rm halfway.
+    const stuck = deps.cannotEmpty(real);
+    if (stuck) blockers.push(`${stuck} cannot be changed by this user, so nothing is removed; fix it with sudo, then check again`);
     items.push({ kind: 'path', path: p, id: `${id.dev}:${id.ino}` });
   }
   blockers.push(...liveBlockers(env, deps, items));

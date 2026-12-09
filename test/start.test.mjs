@@ -63,6 +63,7 @@ function world({ kit = null, obstacles = [], spawn } = {}) {
     fileHash: () => 'h',
     envHash: () => 'none',
     stat: (p) => (existsSync(p) ? { dev: 1, ino: 2 } : null),
+    cannotEmpty: () => null,
     procRoot: join(base, 'no-proc'),
     x99Lock: join(base, 'no-lock'),
     alive: () => false,

@@ -247,10 +247,12 @@ On the page, "Runs" has a "Start a run" link. It opens the Start screen:
   starts to block removal, the removal stops there. Items already removed stay removed, and the rest
   are left alone.
 - Never removed: the desktop app, or any path in `environment.manual`. It needs `sudo`, so while it is
-  there the page names it and Clean stays blocked until you remove it yourself. Removal also waits
-  while the kit run, any `ti run`, or any lock is going, and while a process works inside a listed
-  folder. It is not offered while a lock port is taken by something other than the install's own
-  containers, because removing the install would not free it.
+  there the page names it and Clean stays blocked until you remove it yourself. A folder that removal
+  would need to change but you cannot, such as one a container left owned by root, or the folder
+  that holds the install, is named the same way, and nothing is removed until you fix it with `sudo`.
+  Removal also waits while the kit run, any `ti run`, or any lock is going, and while a process works
+  inside a listed folder. It is not offered while a lock port is taken by something other than the
+  install's own containers, because removing the install would not free it.
 - Each removal step is written to `removals.jsonl` in `--state`, with its time and exit code. A last
   "done" line lists what still stands in the way afterwards, and the server log says whether the
   removal was done, finished with something left, or stopped. What is left is also shown on the page.
