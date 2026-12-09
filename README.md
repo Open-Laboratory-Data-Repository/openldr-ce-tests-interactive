@@ -251,7 +251,8 @@ On the page, "Runs" has a "Start a run" link. It opens the Start screen:
   would need to change but you cannot, such as one a container left owned by root, or the folder
   that holds the install, is named the same way, and nothing is removed until you fix it with `sudo`.
   Removal also waits while the kit run, any `ti run`, or any lock is going, and while a process works
-  inside a listed folder. It is not offered while a lock port is taken by something other than the
+  inside a listed folder. Only your own processes can be seen: one run by another user, or by root,
+  inside the install is not found. It is not offered while a lock port is taken by something other than the
   install's own containers, because removing the install would not free it.
 - Each removal step is written to `removals.jsonl` in `--state`, with its time and exit code. A last
   "done" line lists what still stands in the way afterwards, and the server log says whether the

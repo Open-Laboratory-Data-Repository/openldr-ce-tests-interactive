@@ -4,7 +4,8 @@
 // token, a hash of what it shows; removal builds the plan again and refuses unless the token still matches,
 // so what is removed is what the operator saw.
 import { createHash } from 'node:crypto';
-import { accessSync, constants, appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
+import { readdir as readdirP, readFile as readFileP, readlink as readlinkP } from 'node:fs/promises';
+import { accessSync, constants, appendFileSync, existsSync, realpathSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { expandHome, isInside } from './paths.mjs';
@@ -112,6 +113,7 @@ export function removalDeps(stateDir) {
     listVolumes: composeVolumes,
     log: (line) => console.log(line),
     cannotEmpty,
+    realPath: (p) => { try { return realpathSync(p); } catch { return p; } },
     mountedVolumes,
     declaredVolumes,
     fileHash: (f) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return null; } },
@@ -142,29 +144,32 @@ export function removalDeps(stateDir) {
   };
 }
 
-const readLink = (p) => { try { return readlinkSync(p); } catch { return null; } };
+const readLink = async (p) => { try { return await readlinkP(p); } catch { return null; } };
 const under = (target, place) => target === place || isInside(target, place);
 
 // Each live process whose working folder or an open file is under one of the places: one line per process.
-function processesUsing(procRoot, places) {
+// /proc gives real paths, so each place is matched by its own path and by its real path. Read without blocking
+// the server. Processes of other users cannot be read and are not seen.
+async function processesUsing(procRoot, places, realPath) {
   const out = [];
+  const spots = places.map((p) => ({ ...p, reals: [...new Set([p.real, realPath(p.real)])] }));
   let pids;
-  try { pids = readdirSync(procRoot).filter((n) => /^\d+$/.test(n)); } catch { return out; }
+  try { pids = (await readdirP(procRoot)).filter((n) => /^\d+$/.test(n)); } catch { return out; }
   for (const pid of pids) {
     const dir = join(procRoot, pid);
-    const targets = [readLink(join(dir, 'cwd'))];
+    const targets = [await readLink(join(dir, 'cwd'))];
     let fds = [];
-    try { fds = readdirSync(join(dir, 'fd')); } catch { fds = []; }
-    for (const fd of fds) targets.push(readLink(join(dir, 'fd', fd)));
+    try { fds = await readdirP(join(dir, 'fd')); } catch { fds = []; }
+    for (const fd of fds) targets.push(await readLink(join(dir, 'fd', fd)));
     let hit = null;
     for (const t of targets) {
       if (!t || !t.startsWith('/')) continue;
-      hit = places.find((p) => under(t, p.real));
+      hit = spots.find((p) => p.reals.some((r) => under(t, r)));
       if (hit) break;
     }
     if (!hit) continue;
     let comm = '?';
-    try { comm = readFileSync(join(dir, 'comm'), 'utf8').trim() || '?'; } catch { comm = '?'; }
+    try { comm = (await readFileP(join(dir, 'comm'), 'utf8')).trim() || '?'; } catch { comm = '?'; }
     out.push(`process ${pid} (${comm}) is using ${hit.shown}`);
   }
   return out;
@@ -234,13 +239,15 @@ async function composeItems(env, deps, blockers, host) {
 
 // What blocks removing these items right now: the desktop app, a process using one of them, the virtual screen.
 // Checked for the preview and again right before each step that removes something.
-function liveBlockers(env, deps, items) {
+async function liveBlockers(env, deps, items) {
+  const places = items.map((i) => (i.kind === 'compose' ? { real: i.dir, shown: i.dir } : { real: expandHome(i.path), shown: i.path }));
+  // The slow /proc scan first, then the quick checks, so nothing that appears while it reads is missed.
+  const using = await processesUsing(deps.procRoot, places, deps.realPath ?? ((p) => p));
   const out = [];
   for (const p of env?.manual ?? []) {
     if (deps.exists(expandHome(p))) out.push(`${p} is the desktop app. Remove it with the guide's Remove steps, then check again.`);
   }
-  const places = items.map((i) => (i.kind === 'compose' ? { real: i.dir, shown: i.dir } : { real: expandHome(i.path), shown: i.path }));
-  out.push(...processesUsing(deps.procRoot, places));
+  out.push(...using);
   let x99 = null;
   try { x99 = Number.parseInt(readFileSync(deps.x99Lock, 'utf8').trim(), 10); } catch { x99 = null; }
   if (Number.isInteger(x99) && x99 > 0 && deps.alive(x99)) out.push(`the virtual screen :99 is running (process ${x99})`);
@@ -263,7 +270,7 @@ export async function removalPlan(env, deps) {
     if (stuck) blockers.push(`${stuck} cannot be changed by this user, so nothing is removed; fix it with sudo, then check again`);
     items.push({ kind: 'path', path: p, id: `${id.dev}:${id.ino}` });
   }
-  blockers.push(...liveBlockers(env, deps, items));
+  blockers.push(...await liveBlockers(env, deps, items));
   const token = createHash('sha256').update(JSON.stringify({ docker, items, blockers })).digest('hex');
   return { docker, items, blockers, token };
 }
@@ -282,8 +289,8 @@ export async function removeInstall(env, token, deps) {
     return code === 0;
   };
   // A blocker that appears during the removal stops it before the next step, which is left untouched.
-  const clear = () => {
-    const now = liveBlockers(env, deps, plan.items);
+  const clear = async () => {
+    const now = await liveBlockers(env, deps, plan.items);
     if (now.length) record(`stopped: ${now[0]}`, 1);
     return now.length === 0;
   };
@@ -293,14 +300,14 @@ export async function removeInstall(env, token, deps) {
     // left alone. The live blockers come after that listing, so nothing that started during it is missed.
     const now = (await composeItems(env, deps, [], plan.docker)).find((i) => i.project === item.project);
     if (JSON.stringify(now) !== JSON.stringify(item)) { ok = record(`docker compose down -v of project ${item.project} in ${item.dir}: it changed since the preview, not run`, 1); break; }
-    if (!clear()) { ok = false; break; }
+    if (!(await clear())) { ok = false; break; }
     const files = item.configFiles.flatMap((f) => ['-f', f]);
     ok = record(`docker compose down -v of project ${item.project} in ${item.dir}`, await deps.run('docker', ['compose', '-p', item.project, ...files, 'down', '-v'], { cwd: item.dir, dockerHost: plan.docker }));
     if (!ok) break;
   }
   if (ok) {
     for (const item of plan.items.filter((i) => i.kind === 'path')) {
-      if (!clear()) { ok = false; break; }
+      if (!(await clear())) { ok = false; break; }
       // Checked again right before it goes: a path that changed since the preview is left alone.
       const now = deps.stat(expandHome(item.path));
       if (!now || `${now.dev}:${now.ino}` !== item.id) { ok = record(`remove ${item.path}: it changed since the preview, not removed`, 1); break; }

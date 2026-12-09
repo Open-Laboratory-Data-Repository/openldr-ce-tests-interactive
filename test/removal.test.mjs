@@ -74,6 +74,8 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
     log: (line) => calls.log.push(line),
     // The first folder inside a path that this user cannot empty; none by default.
     cannotEmpty: () => null,
+    // A path as /proc spells it: links resolved. Each path is its own real path unless a test says otherwise.
+    realPath: (p) => p,
   };
   return { env, deps, at, calls, state, containers, inodes, hashes, envs, proc, target, volumes, mounted, declared };
 }
@@ -510,4 +512,24 @@ test('cannotEmpty finds a folder without write access, deep inside, and skips li
   try {
     for (const t of ['install', 'file', 'link']) assert.equal(d.cannotEmpty(join(parent, t)), parent, t);
   } finally { chmodSync(parent, 0o700); }
+});
+
+// /proc names a process's folder by its real path; a listed path reached through a link is compared by its own.
+test('a process inside a listed path reached through a link is a blocker', async () => {
+  const w = world({ present: ['install'], procs: [{ pid: 555, comm: 'tail', cwd: () => '/real/disk/cu-test/site' }] });
+  w.deps.realPath = (p) => (p === w.at('install') ? '/real/disk/cu-test' : p);
+  const plan = await removalPlan(w.env, w.deps);
+  assert.ok(plan.blockers.includes(`process 555 (tail) is using ${w.at('install')}`), plan.blockers.join('\n'));
+});
+
+// The last check before a removal runs the slow /proc scan first, then the quick ones, so a desktop app that
+// appears while the scan reads is still seen.
+test('a desktop app that appears during the process scan is a blocker', async () => {
+  const w = world({ present: ['install'] });
+  let appeared = false;
+  const exists = w.deps.exists;
+  w.deps.exists = (p) => (p === w.at('app') ? appeared : exists(p));
+  w.deps.realPath = (p) => { appeared = true; return p; };
+  const plan = await removalPlan(w.env, w.deps);
+  assert.ok(plan.blockers.includes(`${w.at('app')} is the desktop app. Remove it with the guide's Remove steps, then check again.`), plan.blockers.join('\n'));
 });
