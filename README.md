@@ -263,6 +263,9 @@ whole checklist. `--reuse` and `--clean` are as above; without either, a run is 
 the command line never removes anything: it refuses when something is in the way. The run folder
 records the scope, the setup rows and the choice, so `ti resume` keeps them.
 
+When one of its checks refuses the start, `ti run` prints why, makes nothing and exits with 1. The
+page shows that text.
+
 A partial run's page shows its scope, groups the setup rows apart, and greys the rows outside it.
 Its scores count only your rows ("of 5 rows"), and a baseline comparison says how many rows it
 covers.

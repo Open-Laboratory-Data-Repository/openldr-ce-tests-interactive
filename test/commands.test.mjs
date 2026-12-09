@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
 import { listLocks, takeLocks, resourceKey } from '../src/locks.mjs';
-import { cmdRun, cmdResume, cmdStop, cmdStatus, cmdUnlock, cmdProbe, cmdAdmit, realDeps } from '../src/commands.mjs';
+import { cmdRun, cmdResume, cmdStop, cmdStatus, cmdUnlock, cmdProbe, cmdAdmit, realDeps, REFUSED } from '../src/commands.mjs';
 import { tmp } from './helpers.mjs';
 import { stoppedAt } from '../src/results.mjs';
 import { readControl } from '../src/control.mjs';
@@ -90,7 +90,7 @@ function madeRun(w, { patch = {} } = {}) {
 test('run refuses without a probe for the current fingerprint', async () => {
   const w = world({ probe: 'the claude configuration check has not passed for this setup' });
   const code = await cmdRun({ checklistDir: checklistDir(), agent: 'claude', roots: w.roots, deps: w.deps });
-  assert.equal(code, 1);
+  assert.equal(code, REFUSED);
   assert.match(w.text(), /configuration check has not passed/);
   assert.equal(runDirs(w).length, 0);
   assert.equal(w.calls.runner.length, 0);
@@ -99,7 +99,7 @@ test('run refuses without a probe for the current fingerprint', async () => {
 test('run refuses while the kit is busy and takes no lock', async () => {
   const w = world({ busy: 'a kit runner process is alive' });
   const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
-  assert.equal(code, 1);
+  assert.equal(code, REFUSED);
   assert.match(w.text(), /the kit run is going: a kit runner process is alive/);
   assert.deepEqual(heldKeys(w), []);
   assert.equal(runDirs(w).length, 0);
@@ -108,7 +108,7 @@ test('run refuses while the kit is busy and takes no lock', async () => {
 test('run refuses with the list of obstacles', async () => {
   const w = world({ obstacles: ['~/cu-test/openldr exists', 'port 8081 is taken'] });
   const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
-  assert.equal(code, 1);
+  assert.equal(code, REFUSED);
   assert.match(w.text(), /~\/cu-test\/openldr exists/);
   assert.match(w.text(), /port 8081 is taken/);
   assert.deepEqual(heldKeys(w), []);
@@ -119,7 +119,7 @@ test('run refuses when a lock is held, and names the holder', async () => {
   const folder = tmp();
   takeLocks(w.roots.locks, [resourceKey({ folder })], { run: 'other-run', owner: { pid: 900, bootId: 'boot', start: 3 }, alive: w.deps.alive });
   const code = await cmdRun({ checklistDir: checklistDir({ environment: env(folder) }), agent: 'claude', roots: w.roots, deps: w.deps });
-  assert.equal(code, 1);
+  assert.equal(code, REFUSED);
   assert.match(w.text(), /held by another run/);
   assert.match(w.text(), /other-run/);
   assert.equal(w.calls.runner.length, 0);
@@ -335,7 +335,7 @@ const onlyDefault = (agent, run) => (run.agents[agent].model === 'claude-sonnet-
 test('a probe pass for the default model does not let a run use another model', async () => {
   const w = world({ probeFor: onlyDefault });
   const code = await cmdRun({ checklistDir: checklistDir(), agent: 'claude', model: 'claude-opus-5-5', roots: w.roots, deps: w.deps });
-  assert.equal(code, 1);
+  assert.equal(code, REFUSED);
   assert.match(w.text(), /not probed for claude-opus-5-5/);
   assert.equal(runDirs(w).length, 0);
   const w2 = world({ probeFor: onlyDefault });
@@ -446,7 +446,7 @@ test('run refuses reuse without rows, both switches, an unknown row and a bad --
   ];
   for (const [o, text] of cases) {
     const w = world();
-    assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', ...o, roots: w.roots, deps: w.deps }), 1);
+    assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', ...o, roots: w.roots, deps: w.deps }), REFUSED);
     assert.equal(w.text(), text);
     assert.deepEqual(runDirs(w), []);
   }
@@ -469,4 +469,26 @@ test('run --rows naming every row is a whole run', async () => {
   const w = world();
   assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', rows: 'A', roots: w.roots, deps: w.deps }), 0);
   assert.equal(readRun(runDirs(w)[0]).scope, 'all');
+});
+
+// ti run exits with REFUSED only for a check it refuses on; a run folder that cannot be made is a failure (1).
+test('run exits REFUSED for a check, and 1 when its run folder cannot be made', async () => {
+  assert.equal(REFUSED, 7);
+  const w = world();
+  w.deps.createRunFolder = () => { throw new Error('EACCES: permission denied, mkdir /runs/x'); };
+  const code = await cmdRun({ checklistDir: checklistDir(), agent: 'claude', roots: w.roots, deps: { ...w.deps, probeOk: () => null } });
+  assert.equal(code, 1);
+  assert.match(w.out.join('\n'), /Not started: EACCES/);
+  assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'nobody', roots: w.roots, deps: w.deps }), REFUSED);
+  assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', install: 'both', roots: w.roots, deps: w.deps }), REFUSED);
+});
+
+// Locks that cannot be written are a failure (1), with the reason; locks another run holds are a refusal.
+test('run exits 1 when its locks cannot be written', async () => {
+  const w = world();
+  const file = join(tmp(), 'not-a-folder');
+  writeFileSync(file, 'x');
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: { ...w.roots, locks: join(file, 'locks') }, deps: w.deps });
+  assert.equal(code, 1);
+  assert.match(w.text(), /ENOTDIR|not a directory/i);
 });

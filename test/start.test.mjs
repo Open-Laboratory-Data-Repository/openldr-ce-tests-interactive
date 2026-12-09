@@ -226,14 +226,22 @@ test('a launch that gives no run answers 500 with its log', async () => {
   assert.deepEqual([r.status, r.body], [500, { error: 'The run did not start. See /x/starts/a.log.', log: '/x/starts/a.log' }]);
 });
 
+// ti run's own refusal is a conflict with what is going on, as the server's own refusals are: 409, not 500.
+test('a launch that ti run refuses answers 409 with its text', async () => {
+  const w = world();
+  w.state.launchResult = { error: 'Not started: the kit run is going: X', log: '/x/starts/b.log', refused: true };
+  const r = await w.starter.start({ checklist: 'mini', agent: 'claude', rows: null, install: 'clean' }, 'local');
+  assert.deepEqual([r.status, r.body], [409, { error: 'Not started: the kit run is going: X' }]);
+});
+
 // A fake spawn: writes what the run would print to the log behind its stdout descriptor.
-function fakeSpawn(lines, { exitAfter = false, record = [] } = {}) {
+function fakeSpawn(lines, { exitAfter = false, code = 1, record = [] } = {}) {
   return (cmd, args, o) => {
     const log = readlinkSync(`/proc/self/fd/${o.stdio[1]}`);
     const handlers = {};
     setTimeout(() => {
       for (const l of lines) appendFileSync(log, `${l}\n`);
-      if (exitAfter) handlers.exit?.(1);
+      if (exitAfter) handlers.exit?.(code);
     }, 5);
     const child = { pid: 4242, on: (ev, fn) => { handlers[ev] = fn; }, unref: () => record.push('unref'), end: () => handlers.exit?.(null) };
     record.push({ cmd, args, o, child });
@@ -254,6 +262,8 @@ test('startRun spawns ti run detached into a private log and answers the run ID 
   assert.match(record[0].args[0], /bin\/ti\.mjs$/);
   assert.deepEqual(record[0].args.slice(1), ['run', 'x']);
   assert.equal(record[0].o.detached, true);
+  // Only a start from the page asks ti run to keep its refusal code; a terminal ti run exits 1 as before.
+  assert.equal(record[0].o.env.TI_KEEP_REFUSED, '1');
   assert.ok(record.includes('unref'));
   const log = join(stateDir, 'starts', readdirSync(join(stateDir, 'starts'))[0]);
   assert.equal(statSync(log).mode & 0o777, 0o600);
@@ -261,10 +271,20 @@ test('startRun spawns ti run detached into a private log and answers the run ID 
 });
 
 test('startRun: a refusal answers its text; no line in time answers the log path', async () => {
-  const refused = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn(['Not started: the kit run is going: X'], { exitAfter: true }), started: () => false, pollMs: 5 });
+  const refused = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn(['Not started: the kit run is going: X'], { exitAfter: true, code: 7 }), started: () => false, pollMs: 5 });
   assert.equal(refused.error, 'Not started: the kit run is going: X');
+  assert.equal(refused.refused, true);
   const silent = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn([]), started: () => false, waitMs: 60, pollMs: 5 });
   assert.equal(silent.error, `The run did not start. See ${silent.log}.`);
+  assert.equal(silent.refused, undefined);
+  const crashed = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn(['TypeError: boom'], { exitAfter: true }), started: () => false, pollMs: 5 });
+  assert.deepEqual([crashed.error, crashed.refused], ['TypeError: boom', undefined]);
+  // ti run says "Not started:" when its run folder cannot be made too, but exits 1: a failure, not a refusal.
+  const failed = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn(['Not started: EACCES: permission denied'], { exitAfter: true, code: 1 }), started: () => false, pollMs: 5 });
+  assert.deepEqual([failed.error, failed.refused], ['Not started: EACCES: permission denied', undefined]);
+  // A refusal without the prefix still counts, by its exit code.
+  const plain = await startRun({ args: [], stateDir: tmp(), spawn: fakeSpawn(['nobody is not an agent of this checklist.'], { exitAfter: true, code: 7 }), started: () => false, pollMs: 5 });
+  assert.equal(plain.refused, true);
   assert.match(silent.log, /\/starts\/[^/]+\.log$/);
 });
 
@@ -342,6 +362,12 @@ test('ti run takes --runs, --operator and --kit; a root left out keeps its defau
   } catch (e) { out = e.stdout; code = e.status; }
   assert.equal(code, 1);
   assert.match(out, /no run block/);
+  // The same refusal launched as the page launches it keeps its own code, so the page can answer 409.
+  let kept = 0;
+  try {
+    execFileSync(process.execPath, [bin, 'run', join(w.checklists, 'plain'), '--agent', 'claude', '--runs', w.roots.runs], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, TI_KEEP_REFUSED: '1' } });
+  } catch (e) { kept = e.status; }
+  assert.equal(kept, 7);
   assert.equal(expandRoots({ runs: '/x/runs', operator: undefined }).runs, '/x/runs');
   assert.match(expandRoots({ runs: '/x/runs', operator: undefined }).operator, /tests-interactive\/operator$/);
 });

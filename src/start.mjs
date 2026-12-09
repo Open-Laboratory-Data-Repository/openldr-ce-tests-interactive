@@ -6,7 +6,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync }
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadChecklistFolder } from './checklist.mjs';
-import { lockKeys, locksText, runPlan, startBlockers, withModel } from './commands.mjs';
+import { REFUSED, lockKeys, locksText, runPlan, startBlockers, withModel } from './commands.mjs';
 import { freeRunLocks, takeLocks } from './locks.mjs';
 import { localStamp } from './preflight.mjs';
 import { readRun } from './run-folder.mjs';
@@ -62,11 +62,13 @@ export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kil
   const log = join(dir, `${localStamp()}-${process.pid}-${logCount}.log`);
   const fd = openSync(log, 'wx', 0o600);
   let ended = false;
+  let exitCode = null;
   let pid = null;
   try {
-    const child = spawn(process.execPath, [BIN, ...args], { detached: true, stdio: ['ignore', fd, fd] });
+    // TI_KEEP_REFUSED: ti run exits REFUSED for a refusal, so the answer can be 409; a terminal ti run exits 1.
+    const child = spawn(process.execPath, [BIN, ...args], { detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, TI_KEEP_REFUSED: '1' } });
     pid = child.pid ?? null;
-    child.on('exit', () => { ended = true; });
+    child.on('exit', (code) => { exitCode = code; ended = true; });
     child.on('error', () => { ended = true; });
     child.unref();
   } catch {
@@ -91,7 +93,9 @@ export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kil
       const text = read();
       const last = idOf(text);
       if (last && started(last)) return { id: last };
-      return said(text) ? { error: said(text), log } : notStarted;
+      const words = said(text);
+      if (!words) return notStarted;
+      return exitCode === REFUSED ? { error: words, log, refused: true } : { error: words, log };
     }
     if (Date.now() >= deadline) break;
     await sleep(pollMs);
@@ -217,7 +221,9 @@ export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, re
       if (rows !== null && rows !== undefined) args.push('--rows', rows);
       args.push(install === 'reuse' ? '--reuse' : '--clean', '--by', by, ...sameRoots);
       const r = await launchRun(args);
-      return r.id ? { status: 201, body: { id: r.id } } : { status: 500, body: { error: r.error, log: r.log } };
+      if (r.id) return { status: 201, body: { id: r.id } };
+      // ti run refused on its own check (a race with another start, the kit run): a conflict, as the server's own.
+      return r.refused ? { status: 409, body: { error: r.error } } : { status: 500, body: { error: r.error, log: r.log } };
     } finally {
       busy = null;
     }

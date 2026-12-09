@@ -106,5 +106,7 @@ if (command === 'serve') {
     console.error(`ti: ${String(e.message ?? e).split('\n')[0]}`);
     code = 1;
   }
+  // A refusal exits 1, as it always has; only the page's own launch keeps REFUSED, to answer 409.
+  if (code === c.REFUSED && process.env.TI_KEEP_REFUSED !== '1') code = 1;
   process.exit(code);
 }

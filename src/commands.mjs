@@ -190,28 +190,36 @@ function refuse(deps, text) {
   return 1;
 }
 
+// ti run's exit code when one of its checks refuses the start (nothing was made); the page's start answers 409
+// for it. A failure to make the run folder stays 1.
+export const REFUSED = 7;
+function refuseRun(deps, text) {
+  deps.out(text);
+  return REFUSED;
+}
+
 // rows: "B, C2" or null for the whole checklist. install: clean, reuse, or both (both switches given, refused).
 // by: who started it, "local" or "tailscale:<name>".
 export async function cmdRun({ checklistDir, agent, model, rows = null, install = 'clean', by = 'local', keepRaw = false, roots, deps }) {
-  if (install === 'both') return refuse(deps, 'Choose --reuse or --clean, not both.');
-  if (by !== 'local' && !/^tailscale:\S+$/.test(by)) return refuse(deps, 'Not started: --by must be local or tailscale:<name>.');
+  if (install === 'both') return refuseRun(deps, 'Choose --reuse or --clean, not both.');
+  if (by !== 'local' && !/^tailscale:\S+$/.test(by)) return refuseRun(deps, 'Not started: --by must be local or tailscale:<name>.');
   const plan = runPlan({ checklistDir, rows, install, deps });
-  if (plan.error) return refuse(deps, plan.error);
+  if (plan.error) return refuseRun(deps, plan.error);
   const { folder, run, scope } = plan;
-  if (!Object.hasOwn(run.agents ?? {}, agent)) return refuse(deps, `${agent} is not an agent of this checklist.`);
-  if (install === 'reuse' && !scope) return refuse(deps, 'Reuse needs some rows; the whole checklist runs clean.');
+  if (!Object.hasOwn(run.agents ?? {}, agent)) return refuseRun(deps, `${agent} is not an agent of this checklist.`);
+  if (install === 'reuse' && !scope) return refuseRun(deps, 'Reuse needs some rows; the whole checklist runs clean.');
   const effective = model ?? run.agents[agent].model;
   const home = deps.prepareHome(agent, roots.homes);
   const probe = deps.probeOk(agent, withModel(run, agent, effective), home);
-  if (probe) return refuse(deps, `Not started: ${probe}`);
+  if (probe) return refuseRun(deps, `Not started: ${probe}`);
   if (run.environment) {
     const busy = deps.kitBusy();
-    if (busy) return refuse(deps, `Not started: the kit run is going: ${busy}`);
+    if (busy) return refuseRun(deps, `Not started: the kit run is going: ${busy}`);
   }
   const obstacles = await deps.inTheWay(run.environment, { install });
-  if (obstacles.length) return refuse(deps, [install === 'reuse' ? 'Not started: the install cannot be reused.' : 'Not started: an earlier install is in the way.', ...obstacles.map((o) => `  ${o}`)].join('\n'));
+  if (obstacles.length) return refuseRun(deps, [install === 'reuse' ? 'Not started: the install cannot be reused.' : 'Not started: an earlier install is in the way.', ...obstacles.map((o) => `  ${o}`)].join('\n'));
   let keys;
-  try { keys = lockKeys(run); } catch (e) { return refuse(deps, `Not started: ${e.message}`); }
+  try { keys = lockKeys(run); } catch (e) { return refuseRun(deps, `Not started: ${e.message}`); }
 
   let made;
   try {
@@ -220,10 +228,12 @@ export async function cmdRun({ checklistDir, agent, model, rows = null, install 
   deps.out(made.dir);
   const owner = deps.owner();
   let taken;
-  try { taken = takeLocks(roots.locks, keys, { run: made.id, owner, alive: deps.alive }); } catch (e) { taken = { ok: false, reason: e.message, held: [] }; }
+  // Locks another run holds are a refusal; locks that cannot be written at all are a failure.
+  let thrown = false;
+  try { taken = takeLocks(roots.locks, keys, { run: made.id, owner, alive: deps.alive }); } catch (e) { thrown = true; taken = { ok: false, reason: e.message, held: [] }; }
   if (!taken.ok) {
     writeRun(made.dir, { state: 'failed', failure: `the locks could not be taken: ${taken.reason}`, resumable: false });
-    return refuse(deps, locksText(taken));
+    return thrown ? refuse(deps, locksText(taken)) : refuseRun(deps, locksText(taken));
   }
   writeRun(made.dir, { owner, preflight: { probe: 'pass', kit: run.environment ? 'idle' : 'not checked', environment: install === 'reuse' ? 'reused' : 'clean', locks: keys } });
   return drive({ dir: made.dir, id: made.id, agent, home, owner, keepRaw, roots, deps });
