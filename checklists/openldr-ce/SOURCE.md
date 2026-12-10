@@ -1,7 +1,7 @@
 # Where this checklist comes from
 
 `checklist.md` is a copy of `docs/testing/computer-use-checklist.md` in the openldr_ce repo, at
-commit `cc5160760`, taken on 2026-12-08 with `git show`. This repo never writes back to openldr_ce.
+commit `35824c385`, taken on 2026-12-11 with `git show` (first taken at `cc5160760` on 2026-12-08). This repo never writes back to openldr_ce.
 To take a newer copy, run the same `git show` at the new commit and update the commit here.
 
 `settings.json` is this repo's own:
