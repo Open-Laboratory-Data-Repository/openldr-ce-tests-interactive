@@ -5,7 +5,7 @@
 // so what is removed is what the operator saw.
 import { createHash } from 'node:crypto';
 import { readdir as readdirP, readFile as readFileP, readlink as readlinkP } from 'node:fs/promises';
-import { accessSync, constants, appendFileSync, existsSync, realpathSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, appendFileSync, existsSync, realpathSync, lstatSync, statSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { expandHome, isInside } from './paths.mjs';
@@ -80,25 +80,43 @@ export function declaredVolumes(host, { project, dir, configFiles }) {
 }
 
 // The first folder rm -r of path would fail in, null when none: the folder that holds path (for a folder, a file
-// or a link alike), then every folder at or under it that this user cannot list or change. Links are not
-// followed: rm removes a link, never what it points to.
-export function cannotEmpty(path) {
-  const walk = (dir) => {
-    try { accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK); } catch { return dir; }
+// or a link alike), then every folder at or under it. rm must list a folder (read and search), and change it
+// (write) only when something is in it. In a sticky folder (like /tmp) an entry goes only if this user owns it or
+// the folder. Links are not followed: rm removes a link, never what it points to. The holder is read through
+// links, as the kernel does; uid, lstat and stat are for tests. A permission check only: it cannot foresee a
+// change made after it, or every other limit a filesystem may set (a read-only mount, an immutable file).
+export function cannotEmpty(path, { uid = process.getuid?.() ?? -1, lstat = lstatSync, stat = statSync } = {}) {
+  const mayDelete = (folder, entry) => uid === 0 || (folder.mode & 0o1000) === 0 || folder.uid === uid || entry.uid === uid;
+  const walk = (dir, dirSt) => {
     let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return dir; }
-    for (const e of entries) {
-      if (!e.isDirectory()) continue;
-      const found = walk(join(dir, e.name));
-      if (found) return found;
+    try {
+      accessSync(dir, constants.R_OK | constants.X_OK);
+      entries = readdirSync(dir);
+    } catch { return dir; }
+    if (entries.length === 0) return null;
+    try { accessSync(dir, constants.W_OK); } catch { return dir; }
+    for (const name of entries) {
+      const p = join(dir, name);
+      let st;
+      try { st = lstat(p); } catch { return dir; }
+      if (!mayDelete(dirSt, st)) return dir;
+      if (st.isDirectory()) {
+        const found = walk(p, st);
+        if (found) return found;
+      }
     }
     return null;
   };
   let st;
-  try { st = lstatSync(path); } catch { return null; }
+  try { st = lstat(path); } catch { return null; }
   const holder = dirname(path);
-  try { accessSync(holder, constants.W_OK | constants.X_OK); } catch { return holder; }
-  return st.isDirectory() ? walk(path) : null;
+  let holderSt;
+  try {
+    accessSync(holder, constants.W_OK | constants.X_OK);
+    holderSt = stat(holder);
+  } catch { return holder; }
+  if (!mayDelete(holderSt, st)) return holder;
+  return st.isDirectory() ? walk(path, st) : null;
 }
 
 function aliveNow(pid) {

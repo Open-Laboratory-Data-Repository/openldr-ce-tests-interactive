@@ -1,9 +1,9 @@
 // The removal plan for Clean: fakes only. Nothing here touches Docker, ~/cu-test or the real /proc.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, symlinkSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, symlinkSync, readFileSync, existsSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { removalPlan, removeInstall, parseComposeListing, removalDeps } from '../src/removal.mjs';
+import { removalPlan, removeInstall, parseComposeListing, removalDeps, cannotEmpty } from '../src/removal.mjs';
 import { chmodSync } from 'node:fs';
 import { tmp } from './helpers.mjs';
 
@@ -512,6 +512,55 @@ test('cannotEmpty finds a folder without write access, deep inside, and skips li
   try {
     for (const t of ['install', 'file', 'link']) assert.equal(d.cannotEmpty(join(parent, t)), parent, t);
   } finally { chmodSync(parent, 0o700); }
+});
+
+// rm needs write access to a folder only to delete what is in it: an empty folder it cannot write still goes.
+test('cannotEmpty passes an empty folder this user cannot write, and stops at one with entries (real files)', () => {
+  if (process.getuid?.() === 0) return;
+  const top = tmp();
+  const locked = join(top, 'locked');
+  mkdirSync(locked);
+  chmodSync(locked, 0o555);
+  try {
+    assert.equal(cannotEmpty(top), null);
+    chmodSync(locked, 0o755);
+    writeFileSync(join(locked, 'f'), 'x');
+    chmodSync(locked, 0o555);
+    assert.equal(cannotEmpty(top), locked);
+  } finally { chmodSync(locked, 0o755); }
+});
+
+// In a sticky folder (like /tmp) only the owner of an entry, or of the folder, may delete the entry.
+test('cannotEmpty stops at a sticky folder that holds an entry of another user', () => {
+  const top = tmp();
+  const sticky = join(top, 'shared');
+  mkdirSync(sticky);
+  writeFileSync(join(sticky, 'theirs'), 'x');
+  const me = 1000;
+  const other = 2000;
+  // The test cannot make a file of another user, so ownership and the sticky bit are told through lstat.
+  const lstat = (p) => {
+    const st = lstatSync(p);
+    const fake = { isDirectory: () => st.isDirectory(), mode: st.mode & ~0o1000, uid: me };
+    if (p === sticky) { fake.mode |= 0o1000; fake.uid = other; }
+    if (p === join(sticky, 'theirs')) fake.uid = other;
+    return fake;
+  };
+  assert.equal(cannotEmpty(top, { uid: me, lstat, stat: lstat }), sticky);
+  // The folder's owner may delete anything in it.
+  assert.equal(cannotEmpty(top, { uid: other, lstat, stat: lstat }), null);
+  // Only the entry of this user: it goes.
+  const mine = (p) => { const f = lstat(p); if (p === join(sticky, 'theirs')) f.uid = me; return f; };
+  assert.equal(cannotEmpty(top, { uid: me, lstat: mine, stat: mine }), null);
+  // The same rule for the target itself, when the folder that holds it is sticky.
+  const holderSticky = (p) => {
+    const st = lstatSync(p);
+    const fake = { isDirectory: () => st.isDirectory(), mode: st.mode & ~0o1000, uid: me };
+    if (p === top) { fake.mode |= 0o1000; fake.uid = other; }
+    if (p === sticky) fake.uid = other;
+    return fake;
+  };
+  assert.equal(cannotEmpty(sticky, { uid: me, lstat: holderSticky, stat: holderSticky }), top);
 });
 
 // /proc names a process's folder by its real path; a listed path reached through a link is compared by its own.
