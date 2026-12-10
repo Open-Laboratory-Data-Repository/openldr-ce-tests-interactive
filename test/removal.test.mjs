@@ -162,6 +162,7 @@ test('a stale token is 409 and nothing runs', async () => {
   assert.equal(r.status, 409);
   assert.equal(r.ok, false);
   assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+  assert.deepEqual(w.calls.log, ['ti: removal not run: what it would remove changed since it was shown']);
 });
 
 test('blockers are 423 and nothing is removed, even with the right token', async () => {
@@ -170,6 +171,16 @@ test('blockers are 423 and nothing is removed, even with the right token', async
   const r = await removeInstall(w.env, token, w.deps);
   assert.equal(r.status, 423);
   assert.deepEqual([w.calls.run, w.calls.rm], [[], []]);
+  assert.deepEqual(w.calls.log, [`ti: removal not run: ${r.left[0]}`]);
+});
+
+test('a removal that throws writes a log line and throws again', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const { token } = await removalPlan(w.env, w.deps);
+  w.deps.stateDir = join(tmp(), 'gone', 'state');
+  await assert.rejects(removeInstall(w.env, token, w.deps), /ENOENT/);
+  assert.equal(w.calls.log.length, 1);
+  assert.match(w.calls.log[0], /^ti: removal failed: ENOENT/);
 });
 
 test('a fresh token takes compose down in each project, then removes each path, and records each step', async () => {

@@ -296,10 +296,26 @@ export async function removalPlan(env, deps) {
 // 409 when the plan changed since the operator saw it, 423 while something blocks; nothing runs in either.
 // Otherwise compose down in each project, stopping at the first that fails, then each path. left: what
 // still stands in the way of a clean start afterwards.
+// Every ending writes one server log line, so a removal that did not run is seen there too.
 export async function removeInstall(env, token, deps) {
+  try {
+    return await removeChecked(env, token, deps);
+  } catch (e) {
+    deps.log?.(`ti: removal failed: ${String(e?.message ?? e).split('\n')[0].slice(0, 300)}`);
+    throw e;
+  }
+}
+
+async function removeChecked(env, token, deps) {
   const plan = await removalPlan(env, deps);
-  if (plan.token !== token) return { ok: false, status: 409, steps: [], left: [] };
-  if (plan.blockers.length) return { ok: false, status: 423, steps: [], left: plan.blockers };
+  if (plan.token !== token) {
+    deps.log?.('ti: removal not run: what it would remove changed since it was shown');
+    return { ok: false, status: 409, steps: [], left: [] };
+  }
+  if (plan.blockers.length) {
+    deps.log?.(`ti: removal not run: ${plan.blockers[0]}`);
+    return { ok: false, status: 423, steps: [], left: plan.blockers };
+  }
   const steps = [];
   const record = (what, code) => {
     steps.push({ what, code });
