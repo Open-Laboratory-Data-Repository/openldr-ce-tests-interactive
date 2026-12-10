@@ -1,5 +1,10 @@
 // Small pure helpers for the page, shared with the tests.
 
+// How long ti run may take to check and clone before it prints its run folder. The server's start limit and
+// the page's wait text both read it, so they cannot disagree.
+export const CLONE_MS = 300000;
+export const CLONE_MINUTES = CLONE_MS / 60000;
+
 const SPOKEN = {
   pass: 'passed',
   fail: 'failed',

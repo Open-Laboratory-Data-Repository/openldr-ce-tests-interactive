@@ -10,6 +10,7 @@ import { REFUSED, lockKeys, locksText, runPlan, startBlockers, withModel } from 
 import { freeDeadChildLocks, freeRunLocks, takeLocks } from './locks.mjs';
 import { localStamp } from './preflight.mjs';
 import { readRun, writeRun } from './run-folder.mjs';
+import { CLONE_MS, CLONE_MINUTES } from '../web/view.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/ti.mjs', import.meta.url));
 const RUN_ID = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9-]+$/;
@@ -60,7 +61,7 @@ let logCount = 0;
 // that ends first answers what it printed. One that has not printed its run folder within cloneMs, or not
 // started within waitMs of that line, is stopped (its process group, SIGTERM, then SIGKILL after stopMs), so it
 // can no longer start once the answer is given.
-export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kill = (pid, sig) => process.kill(pid, sig), runsRoot = null, freeLocks = null, waitMs = 20000, cloneMs = 300000, stopMs = 5000, pollMs = 100 }) {
+export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kill = (pid, sig) => process.kill(pid, sig), runsRoot = null, freeLocks = null, waitMs = 20000, cloneMs = CLONE_MS, stopMs = 5000, pollMs = 100 }) {
   const dir = join(stateDir, 'starts');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   logCount += 1;
@@ -145,7 +146,7 @@ export async function startRun({ args, stateDir, spawn = nodeSpawn, started, kil
 // kitDir and roots are the server's own; the run it starts is given the same, so the page can show it.
 export function createStarter({ checklistsDir, stateDir, kitDir, roots, deps, removal, launch, spawn }) {
   let busy = null;
-  const busyText = () => (busy === 'start' ? 'A run is starting.' : 'An install is being removed.');
+  const busyText = () => (busy === 'start' ? `A run is starting. Copying its checkout can take up to ${CLONE_MINUTES} minutes.` : 'An install is being removed.');
   // A run has started once it has written its preflight, which it does only after its locks are all taken.
   // Its run lock alone is not enough: it is written first and is undone if another lock cannot be taken.
   const started = (id) => Boolean((() => { try { return readRun(join(roots.runs, id)).preflight; } catch { return null; } })());

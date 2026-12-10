@@ -171,9 +171,9 @@ test('two starts at once launch one run; the second is told a run is starting', 
   const first = w.starter.start({ checklist: 'mini', agent: 'claude', rows: 'C1', install: 'clean' }, 'local');
   while (!w.state.launched.length) await new Promise((r) => setImmediate(r));
   const second = await w.starter.start({ checklist: 'mini', agent: 'claude', rows: 'C1', install: 'clean' }, 'local');
-  assert.deepEqual([second.status, second.body], [409, { error: 'A run is starting.' }]);
+  assert.deepEqual([second.status, second.body], [409, { error: 'A run is starting. Copying its checkout can take up to 5 minutes.' }]);
   const blocked = await w.starter.remove({ checklist: 'mini', token: 'x', agent: 'claude', model: 'm1' });
-  assert.deepEqual([blocked.status, blocked.body], [409, { error: 'A run is starting.' }]);
+  assert.deepEqual([blocked.status, blocked.body], [409, { error: 'A run is starting. Copying its checkout can take up to 5 minutes.' }]);
   w.releaseLaunch();
   assert.deepEqual(await first, { status: 201, body: { id: '2026-12-09-1000-claude' } });
   assert.equal(w.state.launched.length, 1);

@@ -195,6 +195,8 @@ try {
       }
       if (path === "/api/start") {
         starts.push(req.postDataJSON());
+        // Answers after a moment, so the wait text can be seen.
+        await new Promise((r) => setTimeout(r, 800));
         return route.fulfill({ status: 201, json: { id: "example" } });
       }
       if (path.endsWith("/review/pictures") && req.method() === "POST") {
@@ -640,6 +642,9 @@ try {
     const startButton = p.getByRole("button", { name: "Start run" });
     await p.waitForFunction(() => !document.querySelector(".start-run")?.disabled);
     await startButton.click();
+    // While the start waits, the screen says why it can take minutes.
+    await p.getByText("Starting. Copying the checkout can take up to 5 minutes.").waitFor();
+    if (process.env.TI_SHOTS) await p.screenshot({ path: process.env.TI_SHOTS + "/start-waiting-" + width + ".png", fullPage: true });
     await p.waitForURL(/\?run=example$/);
     assert.deepEqual(starts.at(-1), { checklist: "openldr-ce", agent: "claude", model: "claude-sonnet-5-5", rows: "C", install: "reuse" });
     // Single rows of an opened section; a blocker shows its text and holds Start back.

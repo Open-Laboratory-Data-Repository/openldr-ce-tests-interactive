@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Button, Choice, HeaderBlock, Modal, runLink } from "./shared";
+import { CLONE_MINUTES } from "../view.mjs";
 import { Input } from "./components/input";
 import { Label } from "./components/label";
 import { RadioGroup, RadioGroupItem } from "./components/radio-group";
@@ -155,7 +156,7 @@ export function StartScreen({ status = () => {} }) {
   }
 
   async function start(inputs = { checklist: c.id, agent, model: model.trim(), rows, install }) {
-    setWorking(true);
+    setWorking("start");
     setMessage("");
     try {
       const r = await post("/api/start", inputs);
@@ -177,7 +178,7 @@ export function StartScreen({ status = () => {} }) {
     const plan = confirm;
     setConfirm(null);
     if (!plan) return;
-    setWorking(true);
+    setWorking("remove");
     setMessage("");
     try {
       const r = await post("/api/start/remove", { checklist: plan.start.checklist, token: plan.token, agent: plan.start.agent, model: plan.start.model });
@@ -395,6 +396,10 @@ export function StartScreen({ status = () => {} }) {
         <Button className="start-run justify-self-start" disabled={!canStart} onClick={() => start()}>
           Start run
         </Button>
+        {/* Always present, so a screen reader announces the text when a start begins. */}
+        <p role="status" className="start-waiting meta">
+          {working === "start" ? `Starting. Copying the checkout can take up to ${CLONE_MINUTES} minutes.` : ""}
+        </p>
       </div>
       {confirm && !confirmStale && (
         <Modal
