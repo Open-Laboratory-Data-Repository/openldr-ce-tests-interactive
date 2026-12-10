@@ -344,7 +344,7 @@ test('admit tells the agent to finish an admitted row that still needs its score
   w.deps.admit = () => ({ ok: false, reason: 'A2 is not the next row: A1 is', next: { row: 'A1', admitted: true } });
   await cmdAdmit({ row: 'A2', deps: w.deps });
   assert.match(w.text(), /refused: A2 is not the next row: A1 is/);
-  assert.match(w.text(), /Finish A1 first: score it and write its END line, then ask again/);
+  assert.match(w.text(), /Finish A1 first: record its score and its END line if either is missing, then ask again/);
   assert.doesNotMatch(w.text(), /Stop now/);
 });
 
@@ -354,7 +354,7 @@ test('admit tells the agent to ask for the next row when it was never admitted',
   w.deps.admit = () => ({ ok: false, reason: 'A2 is not the next row: A1 is', next: { row: 'A1', admitted: false } });
   await cmdAdmit({ row: 'A2', deps: w.deps });
   assert.match(w.text(), /Ask for A1 first: it is the next row/);
-  assert.doesNotMatch(w.text(), /score it|Stop now/);
+  assert.doesNotMatch(w.text(), /Finish|Stop now/);
 });
 
 test('admit tells the agent to leave a skipped row unscored and go on', async () => {
