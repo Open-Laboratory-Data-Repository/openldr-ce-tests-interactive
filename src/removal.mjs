@@ -301,7 +301,8 @@ async function composeItems(env, deps, blockers, host) {
 
 // What blocks removing these items right now: the desktop app, a process using one of them, the virtual screen.
 // Checked for the preview and again right before each step that removes something.
-async function liveBlockers(env, deps, items, host) {
+// exemptPlanned: the containers compose down will stop are left out; false once compose down has run.
+async function liveBlockers(env, deps, items, host, { exemptPlanned = true } = {}) {
   const places = items.map((i) => (i.kind === 'compose' ? { real: i.dir, shown: i.dir } : { real: expandHome(i.path), shown: i.path }));
   const realPath = deps.realPath ?? ((p) => p);
   // Running containers that bind-mount a path of the install and are not stopped by this removal.
@@ -311,15 +312,17 @@ async function liveBlockers(env, deps, items, host) {
     try {
       const planned = new Set(items.filter((i) => i.kind === 'compose').flatMap((i) => i.containers.map((c) => c.split(' ')[0])));
       for (const c of await deps.bindMounts(host)) {
-        if (planned.has(c.id)) continue;
+        if (exemptPlanned && planned.has(c.id)) continue;
+        const why = planned.has(c.id) ? 'still runs after docker compose down and' : null;
         for (const src of c.sources) {
           // A mount inside a place, or one that holds a place: either way the container reaches the install.
           const srcs = [...new Set([src, realPath(src)])];
           const reals = (p) => [p.real, realPath(p.real)];
           const inside = places.find((p) => reals(p).some((r) => srcs.some((x) => under(x, r))));
           const holds = inside ? null : places.find((p) => reals(p).some((r) => srcs.some((x) => under(r, x))));
-          if (inside) bound.push(`container ${c.name} mounts ${src}, inside ${inside.shown}, and is not part of the removal`);
-          else if (holds) bound.push(`container ${c.name} mounts ${src}, which holds ${holds.shown}, and is not part of the removal`);
+          const where = inside ? `inside ${inside.shown}` : holds ? `which holds ${holds.shown}` : null;
+          if (where && why) bound.push(`container ${c.name} ${why} mounts ${src}, ${where}`);
+          else if (where) bound.push(`container ${c.name} mounts ${src}, ${where}, and is not part of the removal`);
         }
       }
       bindsChecked = true;
@@ -392,8 +395,8 @@ async function removeChecked(env, token, deps) {
     return code === 0;
   };
   // A blocker that appears during the removal stops it before the next step, which is left untouched.
-  const clear = async () => {
-    const now = await liveBlockers(env, deps, plan.items, plan.docker);
+  const clear = async ({ exemptPlanned = true } = {}) => {
+    const now = await liveBlockers(env, deps, plan.items, plan.docker, { exemptPlanned });
     if (now.length) record(`stopped: ${now[0]}`, 1);
     return now.length === 0;
   };
@@ -410,7 +413,8 @@ async function removeChecked(env, token, deps) {
   }
   if (ok) {
     for (const item of plan.items.filter((i) => i.kind === 'path')) {
-      if (!(await clear())) { ok = false; break; }
+      // compose down has run: every running container counts now, the planned ones too.
+      if (!(await clear({ exemptPlanned: false }))) { ok = false; break; }
       // Checked again right before it goes: a path that changed since the preview is left alone.
       const now = deps.stat(expandHome(item.path));
       if (!now || `${now.dev}:${now.ino}` !== item.id) { ok = record(`remove ${item.path}: it changed since the preview, not removed`, 1); break; }

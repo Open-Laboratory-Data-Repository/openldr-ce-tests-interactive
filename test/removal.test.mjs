@@ -286,6 +286,19 @@ test('a fresh token takes compose down in each project, then removes each path, 
   assert.deepEqual(w.calls.log, ['ti: removal done: 4 steps, nothing left in the way']);
 });
 
+test('a planned container still running after a successful compose down stops the removal before any path goes', async () => {
+  const w = world({ present: ['install', 'data'] });
+  const data = join(w.at('install'), 'site', 'data');
+  w.deps.bindMounts = async () => [{ id: 'aaa', name: 'site-db-1', sources: [data] }];
+  const { token, blockers } = await removalPlan(w.env, w.deps);
+  assert.deepEqual(blockers, []);
+  const r = await removeInstall(w.env, token, w.deps);
+  assert.equal(r.ok, false);
+  assert.equal(w.calls.run.length, 2);
+  assert.deepEqual(w.calls.rm, []);
+  assert.deepEqual(r.steps.at(-1), { what: `stopped: container site-db-1 still runs after docker compose down and mounts ${data}, inside ${join(w.at('install'), 'site')}`, code: 1 });
+});
+
 test('a failing compose down stops before anything is removed', async () => {
   const w = world({ present: ['install', 'data'], composeCode: 1 });
   w.deps.inTheWay = async () => ['container site-db-1 belongs to an install under ~/cu-test'];
