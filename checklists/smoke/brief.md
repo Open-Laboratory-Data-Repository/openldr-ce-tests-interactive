@@ -11,7 +11,9 @@ disagree, the section prompt wins.
   start and writes its START line to your log. If it answers "Ask for <row> first", ask for that row
   instead. If it answers "Finish <row> first", record that row's score and its END line if either is
   missing, keeping a score already there, then ask again. If it answers "Fix the line for <row>", that row's line in the results file is broken: make it
-  one line of five cells ending with " |", keep the score already there, then ask again. If it says the operator skipped the row, leave it unscored and ask
+  one line of five cells ending with " |", keep the score already there, then ask again. If it answers
+  "Rewrite the score for <row>", write that score again from what you saw, starting with PASS, FAIL, BUG
+  or BLOCKED, then ask again. If it says the operator skipped the row, leave it unscored and ask
   for the next one. If it prints "Stop now", stop at once: do not start the row and do not score it.
 - When you finish a row, add `<time> END <row> <PASS|FAIL|BUG|BLOCKED>` to `{{LOG}}`, with the time
   from `date +%Y-%m-%dT%H:%M:%S`.

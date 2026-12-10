@@ -370,11 +370,20 @@ test('admit tells the agent to leave a skipped row unscored and go on', async ()
 test('admit tells the agent to fix a broken results line and ask again', async () => {
   const w = world();
   w.deps.env = { TI_RUN: '/runs/x', TI_ATTEMPT: 'A-1' };
-  w.deps.admit = () => ({ ok: false, reason: 'the results are broken: A1: line not finished', fix: ['A1'] });
+  w.deps.admit = () => ({ ok: false, reason: 'the results are broken: A1: line not finished', fix: { lines: ['A1'], scores: [] } });
   await cmdAdmit({ row: 'A2', deps: w.deps });
   assert.match(w.text(), /refused: the results are broken: A1: line not finished/);
-  assert.match(w.text(), /Fix the line for A1 in the results file: one line, five cells, ending with " \|"\. Keep the score already there, then ask again/);
-  assert.doesNotMatch(w.text(), /Stop now/);
+  assert.match(w.text(), /Fix the line for A1 in the results file: one line, five cells, ending with " \|"\. Keep the score already there\. Then ask again/);
+  assert.doesNotMatch(w.text(), /Rewrite the score|Stop now/);
+});
+
+test('admit tells the agent to rewrite an unknown score from what it saw', async () => {
+  const w = world();
+  w.deps.env = { TI_RUN: '/runs/x', TI_ATTEMPT: 'A-1' };
+  w.deps.admit = () => ({ ok: false, reason: 'the results are broken: A1: unknown score', fix: { lines: [], scores: ['A1'] } });
+  await cmdAdmit({ row: 'A2', deps: w.deps });
+  assert.match(w.text(), /Rewrite the score for A1 from what you saw: it must start with PASS, FAIL, BUG or BLOCKED\. Then ask again/);
+  assert.doesNotMatch(w.text(), /Keep the score|Stop now/);
 });
 
 test('admit tells the agent to stop after any other refusal', async () => {

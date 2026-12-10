@@ -403,7 +403,11 @@ export async function cmdAdmit({ row, deps }) {
   if (!runDir || !attempt) return refuse(deps, 'ti admit works only inside a run: TI_RUN and TI_ATTEMPT are not set.');
   const r = deps.admit({ runDir, attempt, row, kitBusy: deps.kitBusy });
   if (r.ok) { deps.out(`admitted ${row}`); return 0; }
-  if (r.fix) return refuse(deps, `refused: ${r.reason}. Fix the line for ${r.fix.join(', ')} in the results file: one line, five cells, ending with " |". Keep the score already there, then ask again.`);
+  if (r.fix) {
+    const lines = r.fix.lines.length ? ` Fix the line for ${r.fix.lines.join(', ')} in the results file: one line, five cells, ending with " |". Keep the score already there.` : '';
+    const scores = r.fix.scores.length ? ` Rewrite the score for ${r.fix.scores.join(', ')} from what you saw: it must start with PASS, FAIL, BUG or BLOCKED.` : '';
+    return refuse(deps, `refused: ${r.reason}.${lines}${scores} Then ask again.`);
+  }
   if (r.next?.admitted) return refuse(deps, `refused: ${r.reason}. Finish ${r.next.row} first: record its score and its END line if either is missing, then ask again.`);
   if (r.next) return refuse(deps, `refused: ${r.reason}. Ask for ${r.next.row} first: it is the next row.`);
   const skipped = /^the operator skipped (\S+)$/.exec(r.reason);

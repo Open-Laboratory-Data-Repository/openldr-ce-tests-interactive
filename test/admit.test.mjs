@@ -78,8 +78,17 @@ test('a broken line in the open rows names the rows to fix', () => {
   const r = admit({ runDir: dir, attempt: 'A-1', row: 'A2', kitBusy: idle, now });
   assert.equal(r.ok, false);
   assert.match(r.reason, /^the results are broken: A1: line not finished$/);
-  assert.deepEqual(r.fix, ['A1']);
+  assert.deepEqual(r.fix, { lines: ['A1'], scores: [] });
   assert.equal(r.next, undefined);
+});
+
+test('an unknown score in the open rows is named as a score to rewrite, not a line to fix', () => {
+  const dir = runDir();
+  writeFileSync(join(dir, 'results.md'), score(buildResults(parseChecklist(checklist)), 'A1', 'MAYBE'));
+  const r = admit({ runDir: dir, attempt: 'A-1', row: 'A2', kitBusy: idle, now });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /^the results are broken: A1: unknown score$/);
+  assert.deepEqual(r.fix, { lines: [], scores: ['A1'] });
 });
 
 test('other refusals name no next row', () => {

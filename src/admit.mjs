@@ -115,8 +115,12 @@ export function admit({ runDir, attempt, row, kitBusy, now = new Date() }) {
     if (reason) {
       record({ row, ok: false, reason, t });
       // For a row-order refusal, the row to deal with first and whether this attempt admitted it already.
-      const fix = brokenRows(reason);
-      if (fix) return { ok: false, reason, fix };
+      // A bad line and an unknown score need different repairs: lines to reshape, scores to rewrite.
+      if (brokenRows(reason)) {
+        const found = reason.replace(/^the results are broken: /, '').split('; ').map((p) => p.split(': '));
+        const rows = (bad) => [...new Set(found.filter(([, what]) => (what === 'unknown score') === bad).map(([id]) => id))];
+        return { ok: false, reason, fix: { lines: rows(false), scores: rows(true) } };
+      }
       const first = orderRefusal(reason);
       if (!first) return { ok: false, reason };
       return { ok: false, reason, next: { row: first, admitted: records.some((r) => r.ok === true && r.row === first) } };
