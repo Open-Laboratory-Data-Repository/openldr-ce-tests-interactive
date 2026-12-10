@@ -65,6 +65,9 @@ function exitOf(done) {
   return done.signal ? 128 + (constants.signals[done.signal] ?? 0) : 1;
 }
 
+// The row a results problem names.
+const rowOf = (problem) => problem.split(':')[0];
+
 // Row-order refusals one try may have before it ends.
 const ORDER_REFUSALS = 3;
 // Refusals for broken lines in the try's own rows one try may have before it ends.
@@ -108,7 +111,7 @@ export async function runChecklist({
   // The kit's checks, in its order: problems, root stop, Stopped at.
   // own: the rows the open try is working on. While it runs, admit answers for those, so the agent can fix them.
   const check = (md, own = []) => {
-    const p = problems(md, checklist.ids).filter((x) => !own.includes(x.split(':')[0]));
+    const p = problems(md, checklist.ids).filter((x) => !own.includes(rowOf(x)));
     if (p.length) return { code: 1, reason: `results file problems: ${p.join('; ')} (fix those lines in ${resultsPath}, then run again)` };
     const root = rootStop(md, checklist.roots);
     if (root) return { code: 3, reason: `root row ${root}` };
@@ -247,10 +250,15 @@ export async function runChecklist({
     for (;;) {
       if (signal?.aborted) return finish(2, OPERATOR);
       const md = readOrEmpty(resultsPath);
-      const c = check(md);
+      // A repair try: the rows the last try scored but left with results problems, while they still have them.
+      const repair = carry?.section === L && carry.repair
+        ? problems(md, checklist.ids).filter((p) => carry.repair.includes(rowOf(p))) : [];
+      const repairRows = repair.map(rowOf);
+      const c = check(md, repairRows);
       if (c) return finish(c.code, c.reason);
       const skipped = skippedRows();
-      const todo = unscoredIds(md, section.ids).filter((id) => !skipped.includes(id) && inScope(id));
+      const unscored = unscoredIds(md, section.ids);
+      const todo = section.ids.filter((id) => (unscored.includes(id) || repairRows.includes(id)) && !skipped.includes(id) && inScope(id));
       if (carry && (carry.section !== L || todo.length === 0)) {
         if (carry.note) { status(carry.note.id, 'not delivered'); clearControl(carry.note.id); }
         carry = null;
@@ -258,7 +266,7 @@ export async function runChecklist({
       if (todo.length === 0) break;
       const st = sections[L] ?? fresh();
       sections[L] = st;
-      if (st.tries >= 2) return finish(1, `section ${L} unfinished after 2 tries`);
+      if (st.tries >= 2) return finish(1, repair.length ? check(md).reason : `section ${L} unfinished after 2 tries`);
       const busy = busyNow();
       if (busy) return finish(5, `the kit run is going: ${busy}`);
 
@@ -273,7 +281,7 @@ export async function runChecklist({
       const prompt = sectionPrompt({
         dir, template, checklistMd, notes: run.notes, letter: L, resultsMd: md, tried,
         skippedRows: skipped, skipped: carry?.skipped, note: carry?.note?.text,
-        scope: sc ? record.scope : null, reuseNote: run.notes.reuse ?? '',
+        scope: sc ? record.scope : null, reuseNote: run.notes.reuse ?? '', repair,
       });
       const resume = carry?.resume ?? null;
       // A Codex note given in this prompt marks the first row this attempt starts.
@@ -620,8 +628,11 @@ export async function runChecklist({
       }
       if (fired?.kind === 'note') carry = { section: L, resume: fired.session, note: { id: fired.id, text: fired.text } };
       if (stopInfo && stopInfo.code !== 'refused' && stopInfo.code !== 'control') return finish(stopInfo.code, stopInfo.reason, log);
-      const v = check(after);
+      // Problems in this try's own rows get one repair try, in the same session, within the section's 2 tries.
+      const v = check(after, todo);
       if (v) return finish(v.code, v.reason, log);
+      const own = [...new Set(problems(after, checklist.ids).map(rowOf).filter((id) => todo.includes(id)))];
+      if (own.length) carry = { ...(carry ?? { section: L, resume: sessions[0] ?? null }), repair: own };
     }
   }
   if (carry?.note) { status(carry.note.id, 'not delivered'); clearControl(carry.note.id); }

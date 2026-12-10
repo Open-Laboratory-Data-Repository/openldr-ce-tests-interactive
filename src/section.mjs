@@ -29,13 +29,16 @@ export function sectionRows(md, letter) {
 // scope: a partial run's { chosen, setup, install } as arrays (the run record's field), or null for a whole run.
 // Only its rows are to do; its setup rows are named, with the reuse rule when the install is reused. reuseNote
 // replaces the start note of the run's first section when the install is reused.
-export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, resultsMd, tried, skippedRows = [], skipped, note: operatorNote, scope = null, reuseNote = '' }) {
+export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, resultsMd, tried, skippedRows = [], skipped, note: operatorNote, scope = null, reuseNote = '', repair = [] }) {
   const checklist = parseChecklist(checklistMd);
   const section = checklist.sections.find((s) => s.letter === letter);
   if (!section) throw new Error(`no section ${letter} in the checklist`);
   const inScope = scope ? new Set([...scope.chosen, ...(scope.setup ?? [])]) : null;
   const rowsHere = inScope ? section.ids.filter((id) => inScope.has(id)) : section.ids;
-  const todo = unscoredIds(resultsMd, rowsHere).filter((id) => !skippedRows.includes(id));
+  // repair: results problems in rows an earlier try scored. Those rows are to do again, to fix their lines.
+  const repairRows = repair.map((p) => p.split(':')[0]);
+  const unscored = unscoredIds(resultsMd, rowsHere);
+  const todo = rowsHere.filter((id) => (unscored.includes(id) || repairRows.includes(id)) && !skippedRows.includes(id));
   const resumed = todo.length > 0 && (todo.length < rowsHere.length || tried);
   const reuse = scope?.install === 'reuse';
   const firstSection = inScope ? checklist.ids.find((id) => inScope.has(id)) : null;
@@ -52,6 +55,7 @@ export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, 
     setupLine,
     ...(skipped ? [`The operator skipped ${skipped}. Leave it and go on with the next row.`] : []),
     ...(operatorNote ? [`A note from the operator: ${operatorNote}`] : []),
+    ...(repair.length ? [`The results file has problems in rows you scored: ${repair.join('; ')}. Fix each line: one line of five cells ending with " |", keeping a valid score; rewrite an unknown score from what you saw, starting with PASS, FAIL, BUG or BLOCKED. Do not redo a row's work to fix its line. Then go on with any other rows listed.`] : []),
   ];
   const note = [resumed
     ? fill(notes.resume ?? '', { FIRST: todo[0] }) + resumeExtra

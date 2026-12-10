@@ -50,6 +50,16 @@ test('a half-done section resumes at its first unscored row, with the resume not
   assert.match(p, /If "Where a run is" shows no preflight result/);
 });
 
+test('a repair try lists the broken rows to do and says how to fix them', () => {
+  const md = scoreRows(fresh, { B1: 'PASS', B2: 'PASS', B3: 'PASS', B4: 'PASS', B5: 'PASS', B6: 'PASS' })
+    .replace('| B6 | | PASS | MCP | |', '| B6 | | PASS | MCP');
+  const p = sectionPrompt({ dir: RUN, template, checklistMd, notes, letter: 'B', resultsMd: md, tried: true, repair: ['B6: line not finished'] });
+  assert.match(p, /these rows, in order: B6\./);
+  assert.match(p, /The results file has problems in rows you scored: B6: line not finished\./);
+  assert.match(p, /Fix each line: one line of five cells ending with " \|", keeping a valid score/);
+  assert.match(p, /Do not redo a row's work to fix its line/);
+});
+
 test('a resume lists only the unscored rows, not the scored ones after a gap', () => {
   const md = scoreRows(fresh, { B1: 'PASS', B3: 'PASS', B4: 'PASS', B5: 'PASS', B6: 'PASS' });
   assert.match(prompt('B', { resultsMd: md }), /these rows, in order: B2\./);

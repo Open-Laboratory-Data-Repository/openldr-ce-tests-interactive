@@ -281,12 +281,44 @@ test('a third broken-results refusal in one try ends that try, not the run', asy
   assert.equal(readRun(dir).sections.A.tries, 2);
 });
 
-test('a broken line in the try\'s own rows left at the end of the try stops with code 1', async () => {
+test('a broken line in the try\'s own rows left at the end of the try gets a repair try in the same session', async () => {
   const dir = makeRun();
-  const a = fakeAgent([async (c) => { c.log('START A1'); c.score('A1', 'PASS'); c.unfinish('A1'); c.log('END A1 PASS'); }]);
+  const a = fakeAgent([
+    async (c) => { c.session(SESS); await passAll(['A1', 'A2'])(c); c.unfinish('A2'); },
+    async (c) => { c.score('A2', 'PASS'); },
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 3);
+  const second = a.calls[1];
+  assert.deepEqual(second.args.slice(second.args.indexOf('--resume'), second.args.indexOf('--resume') + 2), ['--resume', SESS]);
+  const text = JSON.parse(second.input).message.content[0].text;
+  assert.match(text, /Rows: A2\./);
+  assert.match(text, /The results file has problems in rows you scored: A2: line not finished\./);
+  assert.equal(readRun(dir).sections.A.tries, 2);
+  assert.match(runnerText(dir), /section A try 2 start: A2\n/);
+});
+
+test('a repair try that leaves the line broken stops with code 1 and names the problem', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    async (c) => { c.session(SESS); await passAll(['A1', 'A2'])(c); c.unfinish('A2'); },
+    async () => {},
+  ]);
   const r = await go(dir, a);
   assert.equal(r.code, 1);
-  assert.match(runnerText(dir), /stopped: results file problems: A1: line not finished/);
+  assert.equal(a.calls.length, 2);
+  assert.match(runnerText(dir), /stopped: results file problems: A2: line not finished/);
+});
+
+test('a broken line outside the try\'s rows at the end of a try still stops at once', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.breakRow('B1'); }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 1);
+  assert.equal(a.calls.length, 1);
+  assert.match(runnerText(dir), /stopped: results file problems: B1: no line/);
 });
 
 test('a bad score is reported by row and kind, not by its text', async () => {
