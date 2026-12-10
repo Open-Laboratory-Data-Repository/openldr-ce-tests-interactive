@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, symlinkSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, symlinkSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -87,6 +87,18 @@ export async function fixtureRunFolder({ runsRoot, operatorRoot, agent = 'claude
   const made = createRunFolder({ folder: loadChecklistFolder(src), agent, model, runsRoot, operatorRoot, now, clone: () => 'abc' });
   writeRun(made.dir, { state: 'running', resumable: true, owner: { pid: 111, bootId: 'boot', start: 1 }, ...record });
   if (lines.length) writeFileSync(join(made.dir, 'events.jsonl'), lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n');
-  for (const [name, bytes] of Object.entries(evidence)) writeFileSync(join(made.dir, 'evidence', name), bytes);
+  // Dated 1 minute back, so the files are past the evidence quiet time.
+  const past = new Date(Date.now() - 60000);
+  for (const [name, bytes] of Object.entries(evidence)) {
+    writeFileSync(join(made.dir, 'evidence', name), bytes);
+    utimesSync(join(made.dir, 'evidence', name), past, past);
+  }
   return made;
+}
+
+// Writes an evidence file dated 1 minute back, past the evidence quiet time.
+export function writeEvidence(path, bytes) {
+  writeFileSync(path, bytes);
+  const past = new Date(Date.now() - 60000);
+  utimesSync(path, past, past);
 }

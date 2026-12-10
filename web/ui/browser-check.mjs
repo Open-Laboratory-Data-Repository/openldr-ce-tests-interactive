@@ -17,7 +17,7 @@ const row = {
   score: "",
   note: "",
   via: "",
-  evidence: [{ ref: "A1-ref", label: "Text evidence 1" }],
+  evidence: [{ ref: "A1-ref", label: "Text evidence 1" }, { ref: "A1-grow", label: "Text evidence 2" }],
 };
 const current = {
   ...row,
@@ -219,6 +219,8 @@ try {
         if (releases === 1) version = "v2";
         return route.fulfill({ status: releases === 1 ? 409 : 204 });
       }
+      // A file still being written: the server says so.
+      if (path.includes("/evidence/A1-grow")) return route.fulfill({ status: 409, json: { error: "still being written" } });
       if (path.includes("/evidence/"))
         return releases < 2
           ? route.fulfill({
@@ -316,6 +318,9 @@ try {
     assert.equal(releases, 1);
     await p.getByRole("button", { name: "Release", exact: true }).click();
     await p.getByText("Cleaned evidence").waitFor();
+    await p.keyboard.press("Escape");
+    await p.getByText("Text evidence 2", { exact: true }).click();
+    await p.getByText("This file is still being written. Open it again in a moment.").waitFor();
     await p.keyboard.press("Escape");
     // The operator's controls: each sends exactly one request for the open row.
     const sent = async (n) => {

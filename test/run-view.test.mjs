@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { appendFileSync, writeFileSync, symlinkSync, mkdirSync, rmSync, readFileSync, statSync, readdirSync } from 'node:fs';
+import { appendFileSync, writeFileSync, symlinkSync, mkdirSync, rmSync, readFileSync, statSync, readdirSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { loadKitRun } from '../src/kit-run.mjs';
@@ -529,4 +529,25 @@ test('a partial run counts CLI-only and reviewed rows over its chosen rows, and 
   assert.equal(v.scores.baseline.total, 2);
   assert.equal(compareWithBaseline(v).pair.total, 2);
   assert.equal(v.rows.find((r) => r.id === 'A1').review.verdict, 'FAIL');
+});
+
+// A link in the evidence folder is never served, so it is not listed either.
+test('a link inside the evidence folder is not listed', async () => {
+  const made = await fixtureRunFolder({ ...roots(), evidence: { 'A1-shot.png': 'own' } });
+  const outside = join(tmp(), 'A1-elsewhere.png');
+  writeFileSync(outside, 'zz');
+  symlinkSync(outside, join(made.dir, 'evidence', 'A1-link.png'));
+  assert.deepEqual(load(made).rows[0].evidence.map((e) => e.label), ['Screenshot 1']);
+});
+
+// The agent may pause while it writes a file: a file is listed, and served, only once it has not changed
+// for 2 seconds (the operator's choice).
+test('an evidence file changed in the last 2 seconds is not listed yet', async () => {
+  const made = await fixtureRunFolder({ ...roots() });
+  const file = join(made.dir, 'evidence', 'A1-shot.png');
+  writeFileSync(file, 'half');
+  assert.deepEqual(load(made).rows[0].evidence, []);
+  const past = new Date(Date.now() - 3000);
+  utimesSync(file, past, past);
+  assert.deepEqual(load(made).rows[0].evidence.map((e) => e.label), ['Screenshot 1']);
 });

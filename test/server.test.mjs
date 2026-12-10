@@ -9,7 +9,7 @@ import { loadChecklistFolder } from '../src/checklist.mjs';
 import { resolveEvidence } from '../src/evidence.mjs';
 import { createServer, startupLine } from '../src/server.mjs';
 import { originAllowed, sameTailnetOwner } from '../src/access.mjs';
-import { fixtureFolder, fixtureRunFolder, tmp } from './helpers.mjs';
+import { fixtureFolder, fixtureRunFolder, tmp, writeEvidence } from './helpers.mjs';
 
 const fixture = fileURLToPath(new URL('./fixtures/kit-run', import.meta.url));
 const folder = loadChecklistFolder(fixtureFolder({}));
@@ -118,8 +118,8 @@ test('held evidence answers 423 until released for its version', async () => {
 
 test('text evidence is served cleaned', async () => {
   const d = join(tmp(), 'run');
-  cpSync(fixture, d, { recursive: true });
-  writeFileSync(join(d, 'evidence', 'A1-host.txt'), 'token: abc123secret\n');
+  cpSync(fixture, d, { recursive: true, preserveTimestamps: true });
+  writeEvidence(join(d, 'evidence', 'A1-host.txt'), 'token: abc123secret\n');
   const srv = await start({ kitDir: d, evidenceMode: 'open' });
   const ref = (await request(srv, 'GET', '/api/runs/kit')).json().rows.find((r) => r.id === 'A1').evidence[0].ref;
   const res = await request(srv, 'GET', `/api/runs/kit/evidence/${ref}`);
@@ -128,9 +128,22 @@ test('text evidence is served cleaned', async () => {
   assert.doesNotMatch(res.text, /abc123secret/);
 });
 
+// A file that grows while the server reads it is still being written: 409, not served.
+test('a file that grows while it is read answers 409 still being written', async () => {
+  const d = join(tmp(), 'run');
+  cpSync(fixture, d, { recursive: true, preserveTimestamps: true });
+  writeEvidence(join(d, 'evidence', 'A1-host.txt'), 'some text\n');
+  const srv = await start({ kitDir: d, evidenceMode: 'open', resolve: (root, name) => ({ growing: true, name }) });
+  const ref = (await request(srv, 'GET', '/api/runs/kit')).json().rows.find((r) => r.id === 'A1').evidence[0].ref;
+  const res = await request(srv, 'GET', `/api/runs/kit/evidence/${ref}`);
+  srv.server.close();
+  assert.equal(res.status, 409);
+  assert.equal(res.json().error, 'still being written');
+});
+
 test('a run without an identity cannot be released', async () => {
   const d = join(tmp(), 'run');
-  cpSync(fixture, d, { recursive: true });
+  cpSync(fixture, d, { recursive: true, preserveTimestamps: true });
   const md = readFileSync(join(d, 'results.md'), 'utf8').replace('| Model (exact ID) | claude-sonnet-5-5 |', '| Model (exact ID) | |');
   writeFileSync(join(d, 'results.md'), md);
   const srv = await start({ kitDir: d, evidenceMode: 'held' });
@@ -204,7 +217,7 @@ test('sameTailnetOwner needs both ends to be the same person', async () => {
 
 test('an approval for one run does not carry to the next run with the same file', async () => {
   const d = join(tmp(), 'run');
-  cpSync(fixture, d, { recursive: true });
+  cpSync(fixture, d, { recursive: true, preserveTimestamps: true });
   const srv = await start({ kitDir: d, evidenceMode: 'held' });
   const ref = (await request(srv, 'GET', '/api/runs/kit')).json().rows.find((r) => r.id === 'A2').evidence[0].ref;
   const card = (await request(srv, 'GET', `/api/runs/kit/evidence/${ref}`)).json();
@@ -218,7 +231,7 @@ test('an approval for one run does not carry to the next run with the same file'
 
 test('the run identity uses the full Model line, not the cut display value', async () => {
   const d = join(tmp(), 'run');
-  cpSync(fixture, d, { recursive: true });
+  cpSync(fixture, d, { recursive: true, preserveTimestamps: true });
   const long = 'm'.repeat(70);
   const set = (tail) => writeFileSync(join(d, 'results.md'), readFileSync(join(fixture, 'results.md'), 'utf8').replace('| Model (exact ID) | claude-sonnet-5-5 |', `| Model (exact ID) | ${long}${tail} |`));
   const srv = await start({ kitDir: d, evidenceMode: 'held' });
@@ -233,7 +246,7 @@ test('the run identity uses the full Model line, not the cut display value', asy
 
 test('a state folder inside the kit folder is refused before anything is made', () => {
   const d = tmp();
-  cpSync(fixture, d, { recursive: true });
+  cpSync(fixture, d, { recursive: true, preserveTimestamps: true });
   const before = readdirSync(d).sort();
   assert.throws(() => createServer({ kitDir: d, folder, stateDir: join(d, 'state'), identify, allowedOrigins: [] }), /--state/);
   assert.throws(() => createServer({ kitDir: d, folder, stateDir: d, identify, allowedOrigins: [] }), /--state/);
@@ -341,7 +354,7 @@ test('a run folder whose evidence folder is a link serves no evidence from it', 
   const sibling = tmp();
   writeFileSync(join(sibling, 'A1-shot.png'), 'zz-sibling');
   const { rmSync } = await import('node:fs');
-  rmSync(join(w.older.dir, 'evidence'), { recursive: true });
+  rmSync(join(w.older.dir, 'evidence'), { recursive: true, preserveTimestamps: true });
   symlinkSync(sibling, join(w.older.dir, 'evidence'));
   assert.equal((await w.get(`/api/runs/${w.older.id}/evidence/${ref}`)).status, 404);
   assert.deepEqual((await w.get(`/api/runs/${w.older.id}`)).json().rows.find((r) => r.id === 'A1').evidence, []);
@@ -360,7 +373,7 @@ test('an open stream never follows a run folder swapped for a link', async () =>
   const w = await withFolders();
   const { renameSync, cpSync: copy } = await import('node:fs');
   const sibling = join(tmp(), 'swap');
-  copy(w.newer.dir, sibling, { recursive: true });
+  copy(w.newer.dir, sibling, { recursive: true, preserveTimestamps: true });
   const runFile = join(sibling, 'run.json');
   writeFileSync(runFile, JSON.stringify({ ...JSON.parse(readFileSync(runFile, 'utf8')), state: 'paused', stoppedReason: 'zz-swapped-in' }));
   const text = await new Promise((resolve, reject) => {
@@ -656,7 +669,7 @@ async function reviewWorld({ alive = false } = {}) {
   const runsRoot = join(root, 'runs');
   const operatorRoot = join(root, 'operator');
   const kitDir = join(root, 'kit');
-  cpSync(fixture, kitDir, { recursive: true });
+  cpSync(fixture, kitDir, { recursive: true, preserveTimestamps: true });
   const made = await fixtureRunFolder({ runsRoot, operatorRoot, record: { open: { attempt: 'A-1', section: 'A', rows: ['A1', 'A2'] } } });
   const stateDir = join(root, 'state');
   const srv = await start({ kitDir, runsRoot, operatorRoot, stateDir, runAlive: () => alive });

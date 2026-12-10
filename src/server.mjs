@@ -68,7 +68,7 @@ function readBytes(req, max) {
   });
 }
 
-export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot, evidenceMode, identify, allowedOrigins, pollMs = 2000, alive, runAlive, starter = null }) {
+export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot, evidenceMode, identify, allowedOrigins, pollMs = 2000, alive, runAlive, starter = null, resolve = resolveEvidence }) {
   // Checked before the state folder is made or its mode changed: the kit folder is never written.
   if (stateOverlapsKit(stateDir, kitDir)) throw new Error('--state must be outside --kit, which is read only');
   const releases = createReleases(stateDir);
@@ -88,7 +88,7 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     identity: () => kitRunIdentity(kitDir),
     evidenceFile: (ref) => {
       const name = evidenceName(kitDir, ref, kitIds);
-      const file = name && withEvidence(kitDir, (root) => resolveEvidence(root, name, { anchored: true }));
+      const file = name && withEvidence(kitDir, (root) => resolve(root, name, { anchored: true }));
       return file ? { ...file, row: rowOf(name) } : null;
     },
     tool: () => null,
@@ -140,7 +140,7 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
       identity: () => `run:${id}`,
       evidenceFile: (ref) => inRun(id, (dir) => {
         const name = evidenceName(dir, ref, ids);
-        const file = name && withEvidence(dir, (root) => resolveEvidence(root, name, { anchored: true }));
+        const file = name && withEvidence(dir, (root) => resolve(root, name, { anchored: true }));
         return file ? { ...file, row: rowOf(name) } : null;
       }),
       tool: (eventId) => inRun(id, (dir) => toolDetail(dir, eventId)),
@@ -159,6 +159,7 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
   function evidence(res, h, ref) {
     const file = h.evidenceFile(ref);
     if (!file) return send(res, 404, { error: 'no such evidence' });
+    if (file.growing) return send(res, 409, { error: 'still being written' });
     const run = h.identity();
     const decision = evidenceDecision({
       mode: h.mode, heldRows: h.heldRows, row: file.row, name: file.name, version: file.version,

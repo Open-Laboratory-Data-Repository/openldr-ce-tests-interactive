@@ -1,6 +1,6 @@
 // The run view the page shows, built the same way for the kit's own run (kit-run.mjs) and for a run folder
 // made by ti run (loadRunFolder here). Read only.
-import { readdirSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
+import { readdirSync, openSync, fstatSync, lstatSync, readSync, closeSync, constants } from 'node:fs';
 import { join, extname, basename } from 'node:path';
 import { createHmac, randomBytes } from 'node:crypto';
 import { parseChecklist } from './checklist.mjs';
@@ -97,9 +97,15 @@ function labelled(id, names) {
   });
 }
 
-function evidenceByRow(dir, ids) {
+// The agent may pause while it writes a file, so a file is listed, and served, only once it has not changed
+// for this long (the operator's choice). A writer that pauses longer can still show a partial file.
+export const EVIDENCE_QUIET_MS = 2000;
+
+function evidenceByRow(dir, ids, now = Date.now()) {
   let names = [];
-  try { names = withEvidence(dir, (p) => readdirSync(p).filter((n) => SAFE_NAME.test(n)).sort()) ?? []; } catch { /* none yet */ }
+  // Plain files only: a link is never served, so it is not listed.
+  const quiet = (p, name) => { try { return now - lstatSync(join(p, name)).mtimeMs >= EVIDENCE_QUIET_MS; } catch { return false; } };
+  try { names = withEvidence(dir, (p) => readdirSync(p, { withFileTypes: true }).filter((d) => d.isFile() && SAFE_NAME.test(d.name) && quiet(p, d.name)).map((d) => d.name).sort()) ?? []; } catch { /* none yet */ }
   const out = new Map();
   for (const id of ids) out.set(id, names.filter((f) => f.startsWith(`${id}-`) || f.startsWith(`${id}.`)));
   return out;

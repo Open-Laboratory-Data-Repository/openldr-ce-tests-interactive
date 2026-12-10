@@ -5,13 +5,13 @@ import { cpSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { loadKitRun, kitAlive, evidenceName, kitRunIdentity } from '../src/kit-run.mjs';
-import { fixtureFolder, fakeProc, tmp } from './helpers.mjs';
+import { fixtureFolder, fakeProc, tmp, writeEvidence } from './helpers.mjs';
 
 const folder = loadChecklistFolder(fixtureFolder({}));
 const dir = fileURLToPath(new URL('./fixtures/kit-run', import.meta.url));
 const now = new Date('2026-12-08T12:50:00');
 const view = (over = {}) => loadKitRun({ dir, folder, now, alive: false, ...over });
-const copy = () => { const d = join(tmp(), 'run'); cpSync(dir, d, { recursive: true }); return d; };
+const copy = () => { const d = join(tmp(), 'run'); cpSync(dir, d, { recursive: true, preserveTimestamps: true }); return d; };
 
 test('the open row carries its exact words and its limit', () => {
   const v = view();
@@ -173,8 +173,8 @@ test('a long section output is cut', () => {
 
 test('evidence is listed by an opaque reference and a generic label, never by name', () => {
   const d = copy();
-  writeFileSync(join(d, 'evidence', 'A2-a1b2c3d4e5f6g7h8i9j0.txt'), 'x');
-  writeFileSync(join(d, 'evidence', 'A2 bad name.txt'), 'x');
+  writeEvidence(join(d, 'evidence', 'A2-a1b2c3d4e5f6g7h8i9j0.txt'), 'x');
+  writeEvidence(join(d, 'evidence', 'A2 bad name.txt'), 'x');
   const a2 = loadKitRun({ dir: d, folder, now, alive: false }).rows.find((r) => r.id === 'A2');
   assert.deepEqual(a2.evidence.map((e) => e.label), ['Text evidence 1', 'Screenshot 1']);
   // Hex never holds g, h, s or t, so a name leaking into a ref would show here.
@@ -185,7 +185,7 @@ test('a new earlier file cannot retarget a reference already shown', () => {
   const d = copy();
   const ids = folder.checklist.ids;
   const before = loadKitRun({ dir: d, folder, now, alive: false }).rows.find((r) => r.id === 'A2').evidence[0].ref;
-  writeFileSync(join(d, 'evidence', 'A2-0early.png'), 'x');
+  writeEvidence(join(d, 'evidence', 'A2-0early.png'), 'x');
   const after = loadKitRun({ dir: d, folder, now, alive: false }).rows.find((r) => r.id === 'A2').evidence;
   assert.ok(after.some((e) => e.ref === before));
   assert.equal(evidenceName(d, before, ids), 'A2-shot.png');

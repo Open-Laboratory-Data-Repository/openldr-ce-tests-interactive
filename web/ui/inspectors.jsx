@@ -32,7 +32,9 @@ export function Inspector({ api, choice, close }) {
             error:
               res.status === 404
                 ? "This item is no longer available."
-                : "The server answered " + res.status + ".",
+                : res.status === 409
+                  ? "This file is still being written. Open it again in a moment."
+                  : "The server answered " + res.status + ".",
           };
         else if (tool) next = { detail: await res.json() };
         else if (res.headers.get("content-type")?.startsWith("image/")) {

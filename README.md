@@ -317,6 +317,12 @@ results of calls it could not show whole, stay hidden.
 The kit saves screenshots and text files for each row in `~/cli-run/evidence`. The page lists them as
 "Screenshot 1", "Text evidence 1" and so on, never by file name. A file opens only when you tap it.
 
+Nothing tells the page when the agent has finished writing a file. So a file is listed only once it
+has not changed for 2 seconds, and a file that grows while it is opened says "This file is still
+being written". Both are guesses: an agent that pauses for more than 2 seconds in the middle of a
+file can still show a partial file. Open it again later to see the rest. A link in the evidence
+folder is never listed.
+
 Text is cleaned before it is shown: passwords, tokens and keys it recognises are hidden. The cleaning
 is a best guess, not a guarantee, so a secret in an unusual form can still show.
 

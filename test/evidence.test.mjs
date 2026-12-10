@@ -119,3 +119,14 @@ test('a state folder equal to or inside the kit folder is caught, through links 
   assert.equal(stateOverlapsKit(join(d, 'kit2'), kit), false);
   assert.equal(stateOverlapsKit(d, kit), false);
 });
+
+
+// A file that grew while it was read is still being written: said so, not "not found".
+test('a file that grows while it is read is reported as still being written', () => {
+  const root = tmp();
+  writeFileSync(join(root, 'A1-shot.png'), 'abcdef');
+  const real = (fd) => statSync(join(root, 'A1-shot.png'));
+  const smaller = () => ({ ...real(), size: 3, isFile: () => true });
+  assert.deepEqual(resolveEvidence(root, 'A1-shot.png', { fstat: smaller }), { growing: true, name: 'A1-shot.png' });
+  assert.equal(resolveEvidence(root, 'A1-shot.png').size, 6);
+});
