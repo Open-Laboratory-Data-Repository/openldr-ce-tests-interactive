@@ -153,7 +153,8 @@ const shownReview = (e) => ({
 });
 
 // The view from what a run's files say. checklist: the operator's full checklist; theirs: the copy the
-// agent read; state and ended: the caller's reading of the run; feed: its events, each source in written order.
+// agent read; state and ended: the caller's reading of the run; feed: its events, each source in written order,
+// one source after another.
 // scope: the run record's scope field; a partial run's rows are chosen, setup or out, and only chosen rows count.
 export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt, marks = [], reviews = [], scope = null }) {
   const part = scopeOf({ scope });
@@ -276,8 +277,10 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     };
   }
 
-  // Newest first. Each source lists its events in the order they were written, so events in the same second
-  // keep that order: the one written later is on top.
+  // Newest first. Within one source, events in the same second keep their written order: the one written later
+  // is on top. Across sources (the kit's progress log, runner log and section outputs) the logs carry no finer
+  // time than the second, so same-second events follow the order the sources are read in, not the order they
+  // were written in: a source read later is placed above one read earlier.
   const placed = feed.map((e, i) => ({ e, i }));
   placed.sort((a, b) => (a.e.t < b.e.t ? 1 : a.e.t > b.e.t ? -1 : b.i - a.i));
 
