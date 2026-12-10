@@ -552,6 +552,16 @@ test('an evidence file changed in the last 2 seconds is not listed yet', async (
   assert.deepEqual(load(made).rows[0].evidence.map((e) => e.label), ['Screenshot 1']);
 });
 
+// A file dated ahead of the clock is not being written now (a write sets its time to now), so it is listed.
+test('an evidence file dated in the future is listed', async () => {
+  const made = await fixtureRunFolder({ ...roots() });
+  const file = join(made.dir, 'evidence', 'A1-shot.png');
+  writeFileSync(file, 'whole');
+  const ahead = new Date(Date.now() + 3600 * 1000);
+  utimesSync(file, ahead, ahead);
+  assert.deepEqual(load(made).rows[0].evidence.map((e) => e.label), ['Screenshot 1']);
+});
+
 // The feed is newest first; events in the same second keep their written order, so the last written is on top.
 test('events in the same second keep the order they were written in', async () => {
   const made = await fixtureRunFolder({

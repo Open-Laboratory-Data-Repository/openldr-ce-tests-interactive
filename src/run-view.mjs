@@ -98,13 +98,15 @@ function labelled(id, names) {
 }
 
 // The agent may pause while it writes a file, so a file is listed, and served, only once it has not changed
-// for this long (the operator's choice). A writer that pauses longer can still show a partial file.
+// for this long (the operator's choice). A writer that pauses longer can still show a partial file. A write
+// sets the file's time to now, so a file dated at least this far ahead of the clock is taken as not being
+// written, and listed, so a copied time does not hide it. A guess: a clock change mid-write can fool it.
 export const EVIDENCE_QUIET_MS = 2000;
 
 function evidenceByRow(dir, ids, now = Date.now()) {
   let names = [];
   // Plain files only: a link is never served, so it is not listed.
-  const quiet = (p, name) => { try { return now - lstatSync(join(p, name)).mtimeMs >= EVIDENCE_QUIET_MS; } catch { return false; } };
+  const quiet = (p, name) => { try { return Math.abs(now - lstatSync(join(p, name)).mtimeMs) >= EVIDENCE_QUIET_MS; } catch { return false; } };
   try { names = withEvidence(dir, (p) => readdirSync(p, { withFileTypes: true }).filter((d) => d.isFile() && SAFE_NAME.test(d.name) && quiet(p, d.name)).map((d) => d.name).sort()) ?? []; } catch { /* none yet */ }
   const out = new Map();
   for (const id of ids) out.set(id, names.filter((f) => f.startsWith(`${id}-`) || f.startsWith(`${id}.`)));

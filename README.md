@@ -324,8 +324,10 @@ The kit saves screenshots and text files for each row in `~/cli-run/evidence`. T
 Nothing tells the page when the agent has finished writing a file. So a file is listed only once it
 has not changed for 2 seconds, and a file that grows while it is opened says "This file is still
 being written". Both are guesses: an agent that pauses for more than 2 seconds in the middle of a
-file can still show a partial file. Open it again later to see the rest. A link in the evidence
-folder is never listed.
+file can still show a partial file. Open it again later to see the rest. A file dated at least 2
+seconds ahead of this computer's clock is listed at once, since a write sets its time to now. This is
+a guess too: a clock change during a write can make an unfinished file look old or far ahead.
+A link in the evidence folder is never listed.
 
 Text is cleaned before it is shown: passwords, tokens and keys it recognises are hidden. The cleaning
 is a best guess, not a guarantee, so a secret in an unusual form can still show.
