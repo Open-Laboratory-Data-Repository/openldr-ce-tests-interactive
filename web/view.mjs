@@ -13,7 +13,6 @@ const SPOKEN = {
   out: 'not in this run',
 };
 
-// What a screen reader says for a row: its state, then the operator's verdict or the chain it is under.
 // What the operator's own verdict adds to a row, as spoken text. Empty when it adds nothing.
 export function reviewSpoken(review = null, blocked = false) {
   return review?.verdict ? `reviewed, now ${review.verdict}` : blocked ? 'blocked by your verdict' : '';
