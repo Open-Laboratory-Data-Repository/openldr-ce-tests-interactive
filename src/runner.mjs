@@ -122,7 +122,9 @@ export async function runChecklist({
     return null;
   };
   const finish = (code, reason, log = runLog, extra = {}) => {
-    say(code === 0 ? 'run finished' : `stopped: ${reason}`, log);
+    // runner.txt gets the line first; the event copy may fail when the event log is what broke, and the
+    // run record must still be saved.
+    try { say(code === 0 ? 'run finished' : `stopped: ${reason}`, log); } catch { /* run.json below still says why */ }
     save({ ...STATES[code], stoppedReason: code === 0 ? null : reason, open: null, ...extra });
     // No request can run once this runner ends: each one still open gets its final outcome, except a page
     // Stop that ti resume will finish once a surviving process is gone.

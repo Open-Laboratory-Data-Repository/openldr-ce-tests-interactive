@@ -829,6 +829,26 @@ test('a failed write of the exit-wait event still stops the agent and fails the 
   assert.equal(run.open, null);
 });
 
+test('a failed write of the exit-wait event with a survivor still saves the survivor and stops with code 6', async () => {
+  const { rmSync } = await import('node:fs');
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => {
+    await passAll(['A1', 'A2'])(c);
+    c.result();
+    await c.wait(60);
+    rmSync(join(dir, 'events.jsonl'));
+    mkdirSync(join(dir, 'events.jsonl'));
+    await c.stopped;
+    return { survivors: [{ pid: process.pid, start: startTime(process.pid) }] };
+  }]);
+  const r = await go(dir, a, { exitWaitMs: 120 });
+  assert.equal(r.code, 6);
+  const run = readRun(dir);
+  assert.equal(run.survivors.length, 1);
+  assert.equal(run.survivors[0].pid, process.pid);
+  assert.match(runnerText(dir), /stopped: a process outlived the agent\n/);
+});
+
 test('a Claude agent that exits after its result is not stopped', async () => {
   const dir = makeRun();
   const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.result(); }, passAll(['B1', 'B2'])]);
