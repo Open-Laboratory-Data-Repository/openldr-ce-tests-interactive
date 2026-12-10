@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { loadChecklistFolder } from './checklist.mjs';
 import { loadKitRun, kitAlive, evidenceName, kitRunIdentity } from './kit-run.mjs';
 import { loadRunFolder, toolDetail, runSummary, withEvidence, readRegular, rowEvents, withDir } from './run-view.mjs';
-import { PICTURE_MAX, REVIEW_BODY_MAX, pictureKind, savePicture, hasPicture, checkReview, appendReview, readReviews, pictureFile } from './reviews.mjs';
+import { PICTURE_MAX, REVIEW_BODY_MAX, pictureKind, pictureTypeAllowed, savePicture, hasPicture, checkReview, appendReview, readReviews, pictureFile } from './reviews.mjs';
 import { parseChecklist } from './checklist.mjs';
 import { resolveEvidence, evidenceDecision, rowOf } from './evidence.mjs';
 import { createReleases, stateOverlapsKit } from './releases.mjs';
@@ -245,6 +245,8 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     if (!h.ids().includes(row)) return send(res, 400, { error: 'unknown row' }, JSON_TYPE, { connection: 'close' });
     const target = reviewTarget(h, run);
     if (target.refuse) return send(res, ...target.refuse, JSON_TYPE, { connection: 'close' });
+    // A wrong declared type is refused before the upload is read; the first bytes are checked after.
+    if (!pictureTypeAllowed(req.headers['content-type'])) return send(res, 415, { error: 'send a PNG, JPEG or WebP picture' }, JSON_TYPE, { connection: 'close' });
     let bytes;
     try { bytes = await readBytes(req, PICTURE_MAX); } catch (e) {
       return send(res, e.status ?? 400, { error: e.status ? 'the picture is over 10 MB' : 'bad upload' }, JSON_TYPE, { connection: 'close' });

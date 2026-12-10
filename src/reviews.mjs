@@ -27,8 +27,12 @@ const no = (reason) => ({ ok: false, reason });
 const startsWith = (bytes, sig, at = 0) => bytes.length >= at + sig.length && bytes.subarray(at, at + sig.length).equals(sig);
 
 // The picture's kind from its declared type, only when its first bytes are that type.
+// The declared type alone, so a wrong one is refused before the upload is read.
+export const pictureTypeOf = (contentType) => String(contentType ?? '').split(';')[0].trim().toLowerCase();
+export const pictureTypeAllowed = (contentType) => ['image/png', 'image/jpeg', 'image/webp'].includes(pictureTypeOf(contentType));
+
 export function pictureKind(contentType, bytes) {
-  const type = String(contentType ?? '').split(';')[0].trim().toLowerCase();
+  const type = pictureTypeOf(contentType);
   if (type === 'image/png' && startsWith(bytes, PNG_SIG)) return 'png';
   if (type === 'image/jpeg' && startsWith(bytes, Buffer.from([0xff, 0xd8, 0xff]))) return 'jpg';
   if (type === 'image/webp' && startsWith(bytes, Buffer.from('RIFF')) && startsWith(bytes, Buffer.from('WEBP'), 8)) return 'webp';

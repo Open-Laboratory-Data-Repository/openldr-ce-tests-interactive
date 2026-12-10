@@ -782,6 +782,25 @@ test('a bad verdict is refused with 400, the wrong origin with 403, and nothing 
   assert.equal(existsSync(join(w.operatorRoot, id, 'review.jsonl')), false);
 });
 
+// A wrong type is refused from the headers: the server does not wait for, or read, the upload.
+test('a picture upload with a wrong type is refused before its body is read', async () => {
+  const w = await reviewWorld();
+  const run = encodeURIComponent((await w.view(w.made.id)).reviewRun);
+  const status = await new Promise((resolve, reject) => {
+    let timer = null;
+    const req = http.request({
+      host: '127.0.0.1', port: w.srv.port, method: 'POST', path: `/api/runs/${w.made.id}/review/pictures?row=A1&run=${run}`,
+      headers: { host: `127.0.0.1:${w.srv.port}`, origin: w.srv.origin, 'content-type': 'text/plain', 'content-length': '5000000' },
+    }, (res) => { clearTimeout(timer); res.resume(); resolve(res.statusCode); req.destroy(); });
+    // The server closes the connection after its answer; only an error before the answer fails the test.
+    req.on('error', (e) => { clearTimeout(timer); reject(e); });
+    // Only the first bytes are sent; the rest never comes.
+    req.write('x'.repeat(1000));
+    timer = setTimeout(() => { req.destroy(); reject(new Error('no answer before the body ended')); }, 3000);
+  });
+  assert.equal(status, 415);
+});
+
 test('a 2000-character CJK remark with three pictures is accepted', async () => {
   const w = await reviewWorld();
   const id = w.made.id;
