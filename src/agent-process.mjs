@@ -240,10 +240,13 @@ export function startAgent({
         err.end();
         rawOut.end();
         rawErr.end();
-        if (stopped && sameGroup(pgid, known, procRoot)) {
+        // Any member counts: the leader has just exited, so a member now is one of the agent's own.
+        if (stopped && groupMembers(pgid, procRoot).length > 0) {
           // The stop is over when the group is empty, or at the group's SIGKILL after the grace, whichever is
-          // first; after the SIGKILL, give the kernel a moment to reap.
-          while (!killFired && sameGroup(pgid, known, procRoot)) await new Promise((r) => setTimeout(r, 50));
+          // first; after the SIGKILL, give the kernel a moment to reap. Empty means no member at all, so a
+          // process the agent starts only on SIGTERM is waited for too. A group ID is not reused while any
+          // member lives, and the grace caps the wait in any case.
+          while (!killFired && groupMembers(pgid, procRoot).length > 0) await new Promise((r) => setTimeout(r, 50));
           if (killFired) {
             await killedNow;
             for (let i = 0; i < 50 && groupMembers(pgid, procRoot).length; i += 1) await new Promise((r) => setTimeout(r, 20));

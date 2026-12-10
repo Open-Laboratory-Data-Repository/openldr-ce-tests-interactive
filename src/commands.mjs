@@ -190,8 +190,9 @@ function refuse(deps, text) {
   return 1;
 }
 
-// ti run's exit code when one of its checks refuses the start (nothing was made); the page's start answers 409
-// for it. A failure to make the run folder stays 1.
+// ti run's exit code when one of its checks refuses the start; the page's start answers 409 for it. Most
+// refusals make nothing; refusals after the run folder is created leave it marked failed. A failure to make
+// the run folder stays 1.
 export const REFUSED = 7;
 function refuseRun(deps, text) {
   deps.out(text);
@@ -244,6 +245,13 @@ export async function cmdRun({ checklistDir, agent, model, rows = null, install 
     try { freeRunLocks(roots.locks, made.id, { owner, alive: deps.alive }); } catch { /* ti status shows them */ }
     writeRun(made.dir, { state: 'failed', failure: why, resumable: false });
     return refuse(deps, `Not started: ${why}`);
+  }
+  // The clone can take minutes before the locks, so the kit run is checked again too.
+  const kitNow = run.environment ? deps.kitBusy() : null;
+  if (kitNow) {
+    try { freeRunLocks(roots.locks, made.id, { owner, alive: deps.alive }); } catch { /* ti status shows them */ }
+    writeRun(made.dir, { state: 'failed', failure: 'the kit run started before the run could start', resumable: false });
+    return refuseRun(deps, `Not started: the kit run is going: ${kitNow}`);
   }
   if (now.length) {
     try { freeRunLocks(roots.locks, made.id, { owner, alive: deps.alive }); } catch { /* ti status shows them */ }

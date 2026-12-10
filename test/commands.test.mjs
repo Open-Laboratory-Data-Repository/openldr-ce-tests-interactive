@@ -510,6 +510,21 @@ test('run checks the install again under its locks, and refuses if it changed', 
   assert.match(readRun(dir).failure, /the install changed before the run could start/);
 });
 
+// The clone may take minutes before the locks: a kit run started meanwhile is caught under the locks.
+test('run refuses, frees its locks and fails its folder when the kit run starts before the locks', async () => {
+  const w = world();
+  let calls = 0;
+  w.deps.kitBusy = () => { calls += 1; return calls === 2 ? 'pid 4242' : null; };
+  const code = await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(code, REFUSED);
+  assert.match(w.text(), /Not started: the kit run is going: pid 4242/);
+  assert.deepEqual(heldKeys(w), []);
+  assert.equal(w.calls.runner.length, 0);
+  const [dir] = runDirs(w);
+  assert.equal(readRun(dir).state, 'failed');
+  assert.match(readRun(dir).failure, /the kit run started before the run could start/);
+});
+
 test('run frees its locks and fails its folder when the second install check throws', async () => {
   const w = world();
   let calls = 0;

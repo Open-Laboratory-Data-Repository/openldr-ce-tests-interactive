@@ -126,6 +126,21 @@ test('a stop is over as soon as the group is empty, before the grace', async () 
   } finally { reap(child); }
 });
 
+// A process the agent starts only when it is stopped was never seen before the stop: the stop still waits
+// for it, so it is not reported as a survivor.
+test('a cleanup process started on SIGTERM is waited for, not reported as a survivor', async () => {
+  const { a, got } = run({ hang: 'cleanup' }, { graceMs: 10000 });
+  await new Promise((r) => setTimeout(r, 300));
+  a.stop('operator');
+  const r = await a.done;
+  const cleanup = got.json.find((o) => o.cleanup)?.cleanup;
+  try {
+    assert.ok(cleanup, 'the cleanup process was started');
+    assert.deepEqual(r.survivors, []);
+    assert.equal(alive(cleanup), false);
+  } finally { if (cleanup) reap(cleanup); }
+});
+
 test('the wall clock also reaches a worker that ignores SIGTERM', async () => {
   const { a, got } = run({ child: 'stubborn', hang: true }, { limitMs: 300 });
   const r = await a.done;

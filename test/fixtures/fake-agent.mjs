@@ -5,7 +5,8 @@
 //   longLineBytes: n, then a stdout line of n bytes with no newline until the end, then "\n"
 //   child:         true to start a sleeping child in this process group, printing {"child":pid};
 //                  "stubborn" for a child that ignores SIGTERM; "lingering" for one that exits 400 ms after it
-//   hang:          true to keep running until killed (ignores SIGTERM when hang is "stubborn")
+//   hang:          true to keep running until killed (ignores SIGTERM when hang is "stubborn"; when it is
+//                  "cleanup", SIGTERM starts a cleanup process in the group that lives 500 ms, then exits)
 //   exitCode:      the code to exit with (default 0)
 //   echoInput:     true to print each stdin line back as {"type":"echo","text":line}, exiting when stdin closes
 import { spawn } from 'node:child_process';
@@ -26,6 +27,13 @@ if (spec.echoInput) {
   process.stdin.on('end', () => process.exit(spec.exitCode ?? 0));
 } else process.stdin.on('data', () => {});
 if (spec.hang === 'stubborn') process.on('SIGTERM', () => {});
+if (spec.hang === 'cleanup') {
+  process.on('SIGTERM', () => {
+    const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 500)'], { stdio: 'ignore' });
+    c.unref();
+    process.stdout.write(`${JSON.stringify({ cleanup: c.pid })}\n`, () => process.exit(0));
+  });
+}
 
 for (const t of spec.stderr ?? []) process.stderr.write(t);
 if (spec.child) {
