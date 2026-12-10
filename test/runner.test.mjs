@@ -797,6 +797,25 @@ test('the Claude input closes after a result event', async () => {
   assert.equal(open, false);
 });
 
+test('a Claude agent that finished but does not exit is stopped, and the run goes on', async () => {
+  const dir = makeRun();
+  let reason = null;
+  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.result(); await c.stopped; reason = 'stopped'; }, passAll(['B1', 'B2'])]);
+  const r = await go(dir, a, { exitWaitMs: 30 });
+  assert.equal(r.code, 0);
+  assert.equal(reason, 'stopped');
+  assert.equal(readRun(dir).sections.A.tries, 1);
+  assert.ok(events(dir).some((e) => e.kind === 'system' && /finished but did not exit/.test(e.text)));
+});
+
+test('a Claude agent that exits after its result is not stopped', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.result(); }, passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a, { exitWaitMs: 30 })).code, 0);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(!events(dir).some((e) => e.kind === 'system' && /finished but did not exit/.test(e.text)));
+});
+
 test('a Codex note waits for the row to close and marks the next row that starts', async () => {
   const dir = makeRun({ agent: 'codex' });
   let nid;
