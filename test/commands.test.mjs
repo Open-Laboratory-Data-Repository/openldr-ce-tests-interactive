@@ -338,6 +338,24 @@ test('admit uses the run and attempt the runner gave the agent', async () => {
   assert.match(w.text(), /not the next row/);
 });
 
+test('admit tells the agent to finish the named row and ask again after a row-order refusal', async () => {
+  const w = world();
+  w.deps.env = { TI_RUN: '/runs/x', TI_ATTEMPT: 'A-1' };
+  await cmdAdmit({ row: 'A1', deps: w.deps });
+  assert.match(w.text(), /refused: A1 is not the next row: A2 is/);
+  assert.match(w.text(), /Finish A2 first/);
+  assert.doesNotMatch(w.text(), /Stop now/);
+});
+
+test('admit tells the agent to stop after any other refusal', async () => {
+  const w = world();
+  w.deps.env = { TI_RUN: '/runs/x', TI_ATTEMPT: 'A-1' };
+  w.deps.admit = () => ({ ok: false, reason: 'root row A1 scored FAIL or BUG' });
+  await cmdAdmit({ row: 'A2', deps: w.deps });
+  assert.match(w.text(), /refused: root row A1 scored FAIL or BUG/);
+  assert.match(w.text(), /Stop now/);
+});
+
 // The fake probe passed only for the default model.
 const onlyDefault = (agent, run) => (run.agents[agent].model === 'claude-sonnet-5-5' ? null : `not probed for ${run.agents[agent].model}`);
 

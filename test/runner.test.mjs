@@ -279,6 +279,32 @@ test('an admit refusal for the kit stops the agent and returns code 5', async ()
   assert.equal(run.sections.A.interrupted, 1);
 });
 
+test('an admit refusal for row order does not end the try', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    async (c) => { c.refuse('A2', 'A2 is not the next row: A1 is'); c.refuse('A2', 'A1 has no END yet'); await c.wait(50); await passAll(['A1', 'A2'])(c); },
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 2);
+  assert.equal(readRun(dir).sections.A.tries, 1);
+  assert.match(runnerText(dir), /section A try 1 end, exit 0\n/);
+});
+
+test('a third row-order refusal in one try ends that try', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    async (c) => { for (let i = 0; i < 3; i += 1) c.refuse('A2', 'A2 is not the next row: A1 is'); await c.stopped; },
+    passAll(['A1', 'A2']),
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 3);
+  assert.equal(readRun(dir).sections.A.tries, 2);
+});
+
 test('an admit refusal for a root verdict returns code 3', async () => {
   const dir = makeRun();
   const a = fakeAgent([async (c) => { c.refuse('A2', 'root row A1 scored FAIL or BUG'); await c.stopped; }]);

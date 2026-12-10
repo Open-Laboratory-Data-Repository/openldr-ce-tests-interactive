@@ -85,6 +85,13 @@ function refusal({ runDir, attempt, row, kitBusy, records, logText }) {
   return null;
 }
 
+// A refusal about row order: the agent asked before the row before was scored and ended. It can finish that
+// row and ask again, so the try goes on. The row it must finish first, or null for any other refusal.
+export function orderRefusal(reason) {
+  const m = /^\S+ is not the next row: (\S+) is$/.exec(reason) ?? /^(\S+) has no END yet$/.exec(reason);
+  return m && m[1] !== 'none' ? m[1] : null;
+}
+
 export function admit({ runDir, attempt, row, kitBusy, now = new Date() }) {
   if (typeof row !== 'string' || !ROW_ID.test(row)) return { ok: false, reason: `${JSON.stringify(row)} is not a row ID` };
   if (typeof attempt !== 'string' || !ATTEMPT.test(attempt)) return { ok: false, reason: `${JSON.stringify(attempt)} is not an attempt` };

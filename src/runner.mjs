@@ -14,6 +14,7 @@ import { parseChecklist } from './checklist.mjs';
 import { readScores, scoreKind, problems, rootStop, stoppedAt, unscoredIds, writeStoppedAt } from './results.mjs';
 import { readControl, writeApplied, writeMark, TERMINAL } from './control.mjs';
 import { parseProgress } from './progress.mjs';
+import { orderRefusal } from './admit.mjs';
 import { readRun, writeRun, fill } from './run-folder.mjs';
 import { sectionPrompt, sectionMinutes, mcpConfig } from './section.mjs';
 import { scopeOf } from './scope.mjs';
@@ -63,6 +64,9 @@ function exitOf(done) {
   if (Number.isInteger(done.code)) return done.code;
   return done.signal ? 128 + (constants.signals[done.signal] ?? 0) : 1;
 }
+
+// Row-order refusals one try may have before it ends.
+const ORDER_REFUSALS = 3;
 
 // What an admit refusal means for the run: its exit code, or null when only this try ends.
 function refusalCode(reason) {
@@ -313,6 +317,8 @@ export async function runChecklist({
       let lastScores = readScores(md);
       let pendingProblem = null;
       let admitSeen = 0;
+      // Row-order refusals in this try. The agent finishes the row it was told and asks again; the third ends the try.
+      let orderRefusals = 0;
       const admitsFile = join(dir, 'admits', `${attempt}.jsonl`);
 
       // The operator's requests for this attempt. fired: the transition reserved in run.json.
@@ -444,6 +450,12 @@ export async function runChecklist({
             // Admit and the runner take the same first request in file order; only one is ever pending.
             if (r.reason === 'the operator paused the run' || r.reason === 'a note from the operator is waiting') { firePause(); fireNote(); continue; }
             if (r.reason.startsWith('the operator skipped ')) continue;
+            if (orderRefusal(r.reason)) {
+              orderRefusals += 1;
+              if (orderRefusals < ORDER_REFUSALS) continue;
+              stopWith('refused', `admit refused the row order ${ORDER_REFUSALS} times: ${r.reason}`);
+              continue;
+            }
             const code = refusalCode(r.reason);
             stopWith(code ?? 'refused', code === 4 ? `the tester wrote "Stopped at" in ${resultsPath}; read the reason there` : r.reason);
           }

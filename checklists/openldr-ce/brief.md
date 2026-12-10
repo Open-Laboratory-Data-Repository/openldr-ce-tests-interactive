@@ -126,8 +126,9 @@ Rules for the screen:
 ## 7. Each row, and never wait blindly
 
 - **Start each row with `{{ADMIT}} <row>`**, for example `{{ADMIT}} C4`. It checks that the row may
-  start and writes its START line to your log. If it prints "Stop now", stop at once: do not start
-  the row and do not score it.
+  start and writes its START line to your log. If it answers "Finish <row> first", that row is not
+  scored and ended yet: score it, write its END line, then ask again. If it prints "Stop now", stop
+  at once: do not start the row and do not score it.
 - Add one line to `{{LOG}}` per event, oldest first, each starting with the time from
   `date +%Y-%m-%dT%H:%M:%S`:
   - `<time> WAIT <row> <what you wait for> (<how you checked it is alive>)` at least every

@@ -14,7 +14,7 @@ import { ownerNow, ownerAlive } from './owner.mjs';
 import { prepareHome } from './agent-home.mjs';
 import { probeAgent, probeCommand, probeFingerprint, probePassed, PROBE_PROMPT } from './probe.mjs';
 import { runWorkers } from './agent-process.mjs';
-import { admit } from './admit.mjs';
+import { admit, orderRefusal } from './admit.mjs';
 import { unscoredIds, stoppedAt, writeStoppedAt } from './results.mjs';
 import { writeApplied } from './control.mjs';
 import { expandHome } from './paths.mjs';
@@ -403,5 +403,7 @@ export async function cmdAdmit({ row, deps }) {
   if (!runDir || !attempt) return refuse(deps, 'ti admit works only inside a run: TI_RUN and TI_ATTEMPT are not set.');
   const r = deps.admit({ runDir, attempt, row, kitBusy: deps.kitBusy });
   if (r.ok) { deps.out(`admitted ${row}`); return 0; }
-  return refuse(deps, `refused: ${r.reason}`);
+  const first = orderRefusal(r.reason);
+  if (first) return refuse(deps, `refused: ${r.reason}. Finish ${first} first: score it and write its END line, then ask again.`);
+  return refuse(deps, `refused: ${r.reason}. Stop now.`);
 }

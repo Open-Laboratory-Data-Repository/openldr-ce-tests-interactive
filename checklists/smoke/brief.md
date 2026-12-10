@@ -8,8 +8,9 @@ disagree, the section prompt wins.
   nothing.
 - Your checklist is `{{RUN}}/checklist.md`. Your results file is `{{RUN}}/results.md`.
 - **Start each row with `{{ADMIT}} <row>`**, for example `{{ADMIT}} A1`. It checks that the row may
-  start and writes its START line to your log. If it prints "Stop now", stop at once: do not start
-  the row and do not score it.
+  start and writes its START line to your log. If it answers "Finish <row> first", that row is not
+  scored and ended yet: score it, write its END line, then ask again. If it prints "Stop now", stop
+  at once: do not start the row and do not score it.
 - When you finish a row, add `<time> END <row> <PASS|FAIL|BUG|BLOCKED>` to `{{LOG}}`, with the time
   from `date +%Y-%m-%dT%H:%M:%S`.
 - Score each row in the `CLI run` cell of `{{RUN}}/results.md`: `PASS`, `FAIL: ...`, `BUG: ...` or
