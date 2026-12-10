@@ -501,8 +501,17 @@ export async function runChecklist({
       const closeInput = () => {
         proc.endInput?.();
         exitTimer ??= setTimeout(() => {
-          log.add({ kind: 'system', text: `The agent finished but did not exit after ${Math.round(exitWaitMs / 1000)} seconds; the runner stopped it.` });
           proc.stop('the agent finished but did not exit');
+          // A failed write ends the run like any other event log failure, once the agent is gone.
+          try {
+            log.add({ kind: 'system', text: `The agent finished but did not exit after ${Math.round(exitWaitMs / 1000)} seconds; the runner stopped it.` });
+          } catch (e) {
+            if (!pollError) {
+              failure = 'the events could not be written';
+              pollError = Object.assign(new Error(failure), { code: e?.code });
+              stopWith('error', failure);
+            }
+          }
         }, exitWaitMs);
       };
       proc = startAgent({
@@ -591,7 +600,8 @@ export async function runChecklist({
       if (pollError) {
         st.interrupted += 1;
         const why = /^[A-Z0-9_]+$/.test(pollError?.code ?? '') ? pollError.code : 'error';
-        say(`stopped: ${failure} (${why})`, log);
+        // runner.txt gets the line first; the event copy may fail when the event log is what broke.
+        try { say(`stopped: ${failure} (${why})`, log); } catch { /* the run record below still says why */ }
         if (alive.length) return finish(6, 'a process outlived the agent', log, { survivors: alive });
         save({ state: 'failed', failure: `${failure} (${why})`, resumable: true, open: null });
         throw pollError;

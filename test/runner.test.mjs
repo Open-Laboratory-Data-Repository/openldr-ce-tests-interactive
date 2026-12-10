@@ -808,6 +808,27 @@ test('a Claude agent that finished but does not exit is stopped, and the run goe
   assert.ok(events(dir).some((e) => e.kind === 'system' && /finished but did not exit/.test(e.text)));
 });
 
+test('a failed write of the exit-wait event still stops the agent and fails the run', async () => {
+  const { rmSync } = await import('node:fs');
+  const dir = makeRun();
+  let sawStop = false;
+  const a = fakeAgent([async (c) => {
+    await passAll(['A1', 'A2'])(c);
+    c.result();
+    await c.wait(60);
+    rmSync(join(dir, 'events.jsonl'));
+    mkdirSync(join(dir, 'events.jsonl'));
+    await c.stopped;
+    sawStop = true;
+  }]);
+  await assert.rejects(go(dir, a, { exitWaitMs: 120 }), /events could not be written/);
+  assert.equal(sawStop, true);
+  const run = readRun(dir);
+  assert.equal(run.state, 'failed');
+  assert.equal(run.failure, 'the events could not be written (EISDIR)');
+  assert.equal(run.open, null);
+});
+
 test('a Claude agent that exits after its result is not stopped', async () => {
   const dir = makeRun();
   const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.result(); }, passAll(['B1', 'B2'])]);
