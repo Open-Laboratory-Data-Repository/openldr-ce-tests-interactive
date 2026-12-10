@@ -3,12 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, symlinkSync, readFileSync, existsSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { removalPlan, removeInstall, parseComposeListing, removalDeps, cannotEmpty } from '../src/removal.mjs';
+import { removalPlan, removeInstall, parseComposeListing, parseBindMounts, removalDeps, cannotEmpty } from '../src/removal.mjs';
 import { chmodSync } from 'node:fs';
 import { tmp } from './helpers.mjs';
 
 // A world with an install folder holding two compose projects, a data folder, an app folder and a fake /proc.
-function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, liveX99 = false, composeCode = 0 } = {}) {
+function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, liveX99 = false, composeCode = 0, binds = [] } = {}) {
   const root = tmp();
   const at = (n) => join(root, n);
   const env = {
@@ -60,6 +60,8 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
     mountedVolumes: async (host, ids) => { calls.hosts.push(host); return ids.flatMap((id) => mounted.get(id) ?? []); },
     // The non-external named volumes the project's config declares, by their resolved names.
     declaredVolumes: async (host, item) => { calls.hosts.push(host); return declared.get(item.project) ?? []; },
+    // Running containers and the host paths they bind-mount, as docker inspect gives them.
+    bindMounts: async (host) => { calls.hosts.push(host); if (binds instanceof Error) throw binds; return binds; },
     // A config file's content hash; a test changes one to stand for an edited compose.yml.
     fileHash: (f) => hashes.get(f) ?? null,
     // The project's .env: 'none' when there is none, null when it cannot be read.
@@ -137,16 +139,58 @@ test('the volumes shown are every one down -v can remove: labelled, attached ano
   assert.deepEqual(v.calls.run.concat(u.calls.run), []);
 });
 
+const sharing = (fd, cwd = () => '/') => ({ pid: 7292, comm: 'virtiofsd', exe: '/opt/docker-desktop/bin/virtiofsd', cwd, fds: [fd] });
+
 test('Docker Desktop file sharing holding files under a listed path is not a blocker', async () => {
   const w = world({
     present: ['install'],
     procs: [
-      { pid: 7292, comm: 'virtiofsd', exe: '/opt/docker-desktop/bin/virtiofsd', cwd: () => '/', fds: [(at) => join(at('install'), 'site', 'config')] },
+      sharing((at) => join(at('install'), 'site', 'config')),
       { pid: 8000, comm: 'virtiofsd', exe: '/usr/local/bin/virtiofsd', cwd: () => '/', fds: [(at) => join(at('install'), 'site')] },
     ],
   });
   const plan = await removalPlan(w.env, w.deps);
   assert.deepEqual(plan.blockers, [`process 8000 (virtiofsd) is using ${join(w.at('install'), 'site')}`]);
+});
+
+test('a running container outside the removal that bind-mounts a path in the install is a blocker', async () => {
+  const w = world({ present: ['install'], procs: [sharing((at) => join(at('install'), 'site', 'config'))] });
+  const config = join(w.at('install'), 'site', 'config');
+  w.deps.bindMounts = async () => [{ id: 'zzz', name: 'other-1', sources: [config] }];
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, [`container other-1 mounts ${config}, inside ${join(w.at('install'), 'site')}, and is not part of the removal`]);
+});
+
+test('docker inspect lines become bind mounts without the /host_mnt prefix', () => {
+  assert.deepEqual(parseBindMounts('abc\t/site-api-1\t/host_mnt/home/u/cu-test/site/config\t/home/u/cu-test/site/data\nxyz\t/plain\n'), [
+    { id: 'abc', name: 'site-api-1', sources: ['/home/u/cu-test/site/config', '/home/u/cu-test/site/data'] },
+    { id: 'xyz', name: 'plain', sources: [] },
+  ]);
+});
+
+test('bind mounts of the containers the removal stops are not blockers', async () => {
+  const w = world({ present: ['install'] });
+  w.deps.bindMounts = async () => [
+    { id: 'aaa', name: 'site-db-1', sources: [join(w.at('install'), 'site', 'data')] },
+    { id: 'yyy', name: 'elsewhere-1', sources: ['/srv/data'] },
+  ];
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, []);
+});
+
+test('Docker Desktop file sharing whose working folder is in the install is still a blocker', async () => {
+  const w = world({ present: ['install'], procs: [sharing(() => '/', (at) => join(at('install'), 'site'))] });
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, [`process 7292 (virtiofsd) is using ${join(w.at('install'), 'site')}`]);
+});
+
+test('when bind mounts cannot be listed, Docker Desktop file sharing still blocks', async () => {
+  const w = world({ present: ['install'], procs: [sharing((at) => join(at('install'), 'site', 'config'))], binds: new Error('daemon gone') });
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, [
+    `process 7292 (virtiofsd) is using ${join(w.at('install'), 'site')}`,
+    'the running containers\' bind mounts could not be listed: daemon gone',
+  ]);
 });
 
 test('a process whose folder or open file is under a listed path is a blocker', async () => {

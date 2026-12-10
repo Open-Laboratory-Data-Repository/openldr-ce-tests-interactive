@@ -60,6 +60,30 @@ export function mountedVolumes(host, ids) {
   });
 }
 
+// Each running container and the host paths it bind-mounts, on the pinned connection. Docker Desktop may spell a
+// host path with a /host_mnt prefix; it is given without it.
+export function bindMounts(host) {
+  const run = (args) => new Promise((done, fail) => {
+    execFile('docker', args, { timeout: 15000, env: dockerEnv(host), maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
+      done(stdout);
+    });
+  });
+  return run(['ps', '-q', '--no-trunc']).then(async (out) => {
+    const ids = out.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!ids.length) return [];
+    const format = '{{.Id}}\t{{.Name}}{{range .Mounts}}{{if eq .Type "bind"}}\t{{.Source}}{{end}}{{end}}';
+    return parseBindMounts(await run(['inspect', '--format', format, ...ids]));
+  });
+}
+
+export function parseBindMounts(text) {
+  return text.split('\n').filter((l) => l.trim()).map((l) => {
+    const [id, name, ...sources] = l.split('\t');
+    return { id, name: name.replace(/^\//, ''), sources: sources.filter(Boolean).map((p) => p.replace(/^\/host_mnt(?=\/)/, '')) };
+  });
+}
+
 // The non-external named volumes the project's config declares, by the names compose resolves for them. Read only:
 // docker compose config prints the resolved config and changes nothing.
 export function declaredVolumes(host, { project, dir, configFiles }) {
@@ -134,6 +158,7 @@ export function removalDeps(stateDir) {
     realPath: (p) => { try { return realpathSync(p); } catch { return p; } },
     mountedVolumes,
     declaredVolumes,
+    bindMounts,
     fileHash: (f) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return null; } },
     // The default .env compose reads from the project folder: its hash only, never its values.
     envHash: (dir) => {
@@ -164,26 +189,27 @@ export function removalDeps(stateDir) {
 
 const readLink = async (p) => { try { return await readlinkP(p); } catch { return null; } };
 // Docker Desktop's file sharing shares all of /home with its VM and keeps files open after the containers that
-// used them are gone, until Docker Desktop restarts. Removing a folder it holds still works, so it never blocks.
-// Matched by its exact program, never by its name.
+// used them are gone, until Docker Desktop restarts. Removing a folder it holds still works. Matched by its exact
+// program, never by its name; its working folder is still checked.
 const DOCKER_FILE_SHARING = '/opt/docker-desktop/bin/virtiofsd';
 const under = (target, place) => target === place || isInside(target, place);
 
-// Each live process whose working folder or an open file is under one of the places, other than Docker Desktop's
-// file sharing: one line per process.
+// Each live process whose working folder or an open file is under one of the places: one line per process.
 // /proc gives real paths, so each place is matched by its own path and by its real path. Read without blocking
 // the server. Processes of other users cannot be read and are not seen.
-async function processesUsing(procRoot, places, realPath) {
+async function processesUsing(procRoot, places, realPath, { skipSharingFiles = false } = {}) {
   const out = [];
   const spots = places.map((p) => ({ ...p, reals: [...new Set([p.real, realPath(p.real)])] }));
   let pids;
   try { pids = (await readdirP(procRoot)).filter((n) => /^\d+$/.test(n)); } catch { return out; }
   for (const pid of pids) {
     const dir = join(procRoot, pid);
-    if (await readLink(join(dir, 'exe')) === DOCKER_FILE_SHARING) continue;
     const targets = [await readLink(join(dir, 'cwd'))];
+    // Docker Desktop's file sharing: its open files are left out only once the running containers' bind mounts
+    // have been checked, since a container still at work reaches the install through those same files.
+    const sharing = skipSharingFiles && await readLink(join(dir, 'exe')) === DOCKER_FILE_SHARING;
     let fds = [];
-    try { fds = await readdirP(join(dir, 'fd')); } catch { fds = []; }
+    if (!sharing) { try { fds = await readdirP(join(dir, 'fd')); } catch { fds = []; } }
     for (const fd of fds) targets.push(await readLink(join(dir, 'fd', fd)));
     let hit = null;
     for (const t of targets) {
@@ -263,15 +289,34 @@ async function composeItems(env, deps, blockers, host) {
 
 // What blocks removing these items right now: the desktop app, a process using one of them, the virtual screen.
 // Checked for the preview and again right before each step that removes something.
-async function liveBlockers(env, deps, items) {
+async function liveBlockers(env, deps, items, host) {
   const places = items.map((i) => (i.kind === 'compose' ? { real: i.dir, shown: i.dir } : { real: expandHome(i.path), shown: i.path }));
+  const realPath = deps.realPath ?? ((p) => p);
+  // Running containers that bind-mount a path of the install and are not stopped by this removal.
+  const bound = [];
+  let bindsChecked = false;
+  if (host) {
+    try {
+      const planned = new Set(items.filter((i) => i.kind === 'compose').flatMap((i) => i.containers.map((c) => c.split(' ')[0])));
+      for (const c of await deps.bindMounts(host)) {
+        if (planned.has(c.id)) continue;
+        for (const src of c.sources) {
+          const place = places.find((p) => [p.real, realPath(p.real)].some((r) => under(src, r)));
+          if (place) bound.push(`container ${c.name} mounts ${src}, inside ${place.shown}, and is not part of the removal`);
+        }
+      }
+      bindsChecked = true;
+    } catch (e) {
+      bound.push(`the running containers' bind mounts could not be listed: ${e.message}`);
+    }
+  }
   // The slow /proc scan first, then the quick checks, so nothing that appears while it reads is missed.
-  const using = await processesUsing(deps.procRoot, places, deps.realPath ?? ((p) => p));
+  const using = await processesUsing(deps.procRoot, places, realPath, { skipSharingFiles: bindsChecked });
   const out = [];
   for (const p of env?.manual ?? []) {
     if (deps.exists(expandHome(p))) out.push(`${p} is the desktop app. Remove it with the guide's Remove steps, then check again.`);
   }
-  out.push(...using);
+  out.push(...using, ...bound);
   let x99 = null;
   try { x99 = Number.parseInt(readFileSync(deps.x99Lock, 'utf8').trim(), 10); } catch { x99 = null; }
   if (Number.isInteger(x99) && x99 > 0 && deps.alive(x99)) out.push(`the virtual screen :99 is running (process ${x99})`);
@@ -294,7 +339,7 @@ export async function removalPlan(env, deps) {
     if (stuck) blockers.push(`${stuck} cannot be changed by this user, so nothing is removed; fix it with sudo, then check again`);
     items.push({ kind: 'path', path: p, id: `${id.dev}:${id.ino}` });
   }
-  blockers.push(...await liveBlockers(env, deps, items));
+  blockers.push(...await liveBlockers(env, deps, items, docker));
   const token = createHash('sha256').update(JSON.stringify({ docker, items, blockers })).digest('hex');
   return { docker, items, blockers, token };
 }
@@ -330,7 +375,7 @@ async function removeChecked(env, token, deps) {
   };
   // A blocker that appears during the removal stops it before the next step, which is left untouched.
   const clear = async () => {
-    const now = await liveBlockers(env, deps, plan.items);
+    const now = await liveBlockers(env, deps, plan.items, plan.docker);
     if (now.length) record(`stopped: ${now[0]}`, 1);
     return now.length === 0;
   };

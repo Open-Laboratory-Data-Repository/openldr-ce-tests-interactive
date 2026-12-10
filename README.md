@@ -252,8 +252,10 @@ On the page, "Runs" has a "Start a run" link. It opens the Start screen:
   that holds the install, is named the same way, and nothing is removed until you fix it with `sudo`.
   Removal also waits while the kit run, any `ti run`, or any lock is going, and while a process works
   inside a listed folder. Only your own processes can be seen: one run by another user, or by root,
-  inside the install is not found. Docker Desktop's file sharing (`/opt/docker-desktop/bin/virtiofsd`) is not counted:
-  it keeps files of the install open until Docker Desktop restarts, and removal works anyway. It is not offered while a lock port is taken by something other than the
+  inside the install is not found. The open files of Docker Desktop's file sharing (`/opt/docker-desktop/bin/virtiofsd`)
+  are not counted, since it keeps them open until Docker Desktop restarts and removal works anyway.
+  Instead, a running container outside the removal that bind-mounts a path of the install blocks it.
+  When those bind mounts cannot be listed, the file sharing's open files count as usual. It is not offered while a lock port is taken by something other than the
   install's own containers, because removing the install would not free it.
 - Each removal step is written to `removals.jsonl` in `--state`, with its time and exit code. A last
   "done" line lists what still stands in the way afterwards, and the server log says whether the
