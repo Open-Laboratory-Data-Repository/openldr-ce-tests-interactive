@@ -72,6 +72,8 @@ const rowOf = (problem) => problem.split(':')[0];
 const ORDER_REFUSALS = 3;
 // Refusals for broken lines in the try's own rows one try may have before it ends.
 const FIX_REFUSALS = 3;
+// How long a Claude agent may stay up after its result before the runner stops it.
+const EXIT_WAIT_MS = 5 * 60000;
 
 // What an admit refusal means for the run: its exit code, or null when only this try ends.
 function refusalCode(reason) {
@@ -82,7 +84,7 @@ function refusalCode(reason) {
 }
 
 export async function runChecklist({
-  dir, agent, home, startAgent = realStartAgent, kitBusy = () => null, signal, pollMs = 2000,
+  dir, agent, home, startAgent = realStartAgent, kitBusy = () => null, signal, pollMs = 2000, exitWaitMs = EXIT_WAIT_MS,
   now = () => new Date(), base = process.env, keepRaw = false,
 }) {
   const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
@@ -120,7 +122,9 @@ export async function runChecklist({
     return null;
   };
   const finish = (code, reason, log = runLog, extra = {}) => {
-    say(code === 0 ? 'run finished' : `stopped: ${reason}`, log);
+    // runner.txt gets the line first; the event copy may fail when the event log is what broke, and the
+    // run record must still be saved.
+    try { say(code === 0 ? 'run finished' : `stopped: ${reason}`, log); } catch { /* run.json below still says why */ }
     save({ ...STATES[code], stoppedReason: code === 0 ? null : reason, open: null, ...extra });
     // No request can run once this runner ends: each one still open gets its final outcome, except a page
     // Stop that ti resume will finish once a surviving process is gone.
@@ -493,6 +497,25 @@ export async function runChecklist({
         raw.rawStdout = join(dir, 'raw', `${attempt}.jsonl`);
         raw.rawStderr = join(dir, 'raw', `${attempt}.stderr`);
       }
+      // A finished Claude agent whose process stays up (a background shell it left running) is stopped
+      // after exitWaitMs, so the run goes on. The try ends as usual and its rows are read as written.
+      let exitTimer = null;
+      const closeInput = () => {
+        proc.endInput?.();
+        exitTimer ??= setTimeout(() => {
+          proc.stop('the agent finished but did not exit');
+          // A failed write ends the run like any other event log failure, once the agent is gone.
+          try {
+            log.add({ kind: 'system', text: `The agent finished but did not exit after ${Math.round(exitWaitMs / 1000)} seconds; the runner stopped it.` });
+          } catch (e) {
+            if (!pollError) {
+              failure = 'the events could not be written';
+              pollError = Object.assign(new Error(failure), { code: e?.code });
+              stopWith('error', failure);
+            }
+          }
+        }, exitWaitMs);
+      };
       proc = startAgent({
         bin: cmd.bin, args: cmd.args, env, cwd: dir, input: cmd.input, keepInput: agent === 'claude', limitMs: minutes * 60000, ...raw,
         onJson: (o, size) => {
@@ -507,13 +530,13 @@ export async function runChecklist({
           // Claude keeps its input open for notes; after a result with no note being written, it is closed
           // so the agent can end.
           if (agent === 'claude' && o?.type === 'result' && sending === 0) {
-            if (proc) proc.endInput?.(); else endAfterStart = true;
+            if (proc) closeInput(); else endAfterStart = true;
           }
         },
         onUnreadable: (size) => log.unreadable(size),
         onStderr: (line, size) => log.stderr(line, size),
       });
-      if (endAfterStart) proc.endInput?.();
+      if (endAfterStart) closeInput();
       // The leader's identity, for a later runner to check while this attempt is open.
       // A check that throws stops the agent; the run is then left failed, not running.
       let pollError = null;
@@ -551,6 +574,7 @@ export async function runChecklist({
         throw e;
       } finally {
         clearInterval(timer);
+        clearTimeout(exitTimer);
         signal?.removeEventListener('abort', onAbort);
       }
       safePoll();
@@ -578,7 +602,8 @@ export async function runChecklist({
       if (pollError) {
         st.interrupted += 1;
         const why = /^[A-Z0-9_]+$/.test(pollError?.code ?? '') ? pollError.code : 'error';
-        say(`stopped: ${failure} (${why})`, log);
+        // runner.txt gets the line first; the event copy may fail when the event log is what broke.
+        try { say(`stopped: ${failure} (${why})`, log); } catch { /* the run record below still says why */ }
         if (alive.length) return finish(6, 'a process outlived the agent', log, { survivors: alive });
         save({ state: 'failed', failure: `${failure} (${why})`, resumable: true, open: null });
         throw pollError;

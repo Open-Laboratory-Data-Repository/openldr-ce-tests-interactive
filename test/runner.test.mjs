@@ -797,6 +797,66 @@ test('the Claude input closes after a result event', async () => {
   assert.equal(open, false);
 });
 
+test('a Claude agent that finished but does not exit is stopped, and the run goes on', async () => {
+  const dir = makeRun();
+  let reason = null;
+  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.result(); await c.stopped; reason = 'stopped'; }, passAll(['B1', 'B2'])]);
+  const r = await go(dir, a, { exitWaitMs: 30 });
+  assert.equal(r.code, 0);
+  assert.equal(reason, 'stopped');
+  assert.equal(readRun(dir).sections.A.tries, 1);
+  assert.ok(events(dir).some((e) => e.kind === 'system' && /finished but did not exit/.test(e.text)));
+});
+
+test('a failed write of the exit-wait event still stops the agent and fails the run', async () => {
+  const { rmSync } = await import('node:fs');
+  const dir = makeRun();
+  let sawStop = false;
+  const a = fakeAgent([async (c) => {
+    await passAll(['A1', 'A2'])(c);
+    c.result();
+    await c.wait(60);
+    rmSync(join(dir, 'events.jsonl'));
+    mkdirSync(join(dir, 'events.jsonl'));
+    await c.stopped;
+    sawStop = true;
+  }]);
+  await assert.rejects(go(dir, a, { exitWaitMs: 120 }), /events could not be written/);
+  assert.equal(sawStop, true);
+  const run = readRun(dir);
+  assert.equal(run.state, 'failed');
+  assert.equal(run.failure, 'the events could not be written (EISDIR)');
+  assert.equal(run.open, null);
+});
+
+test('a failed write of the exit-wait event with a survivor still saves the survivor and stops with code 6', async () => {
+  const { rmSync } = await import('node:fs');
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => {
+    await passAll(['A1', 'A2'])(c);
+    c.result();
+    await c.wait(60);
+    rmSync(join(dir, 'events.jsonl'));
+    mkdirSync(join(dir, 'events.jsonl'));
+    await c.stopped;
+    return { survivors: [{ pid: process.pid, start: startTime(process.pid) }] };
+  }]);
+  const r = await go(dir, a, { exitWaitMs: 120 });
+  assert.equal(r.code, 6);
+  const run = readRun(dir);
+  assert.equal(run.survivors.length, 1);
+  assert.equal(run.survivors[0].pid, process.pid);
+  assert.match(runnerText(dir), /stopped: a process outlived the agent\n/);
+});
+
+test('a Claude agent that exits after its result is not stopped', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.result(); }, passAll(['B1', 'B2'])]);
+  assert.equal((await go(dir, a, { exitWaitMs: 30 })).code, 0);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(!events(dir).some((e) => e.kind === 'system' && /finished but did not exit/.test(e.text)));
+});
+
 test('a Codex note waits for the row to close and marks the next row that starts', async () => {
   const dir = makeRun({ agent: 'codex' });
   let nid;
