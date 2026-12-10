@@ -388,6 +388,8 @@ function feedItem(stored, offset, secretCommands = []) {
 function folderState(record, runnerAlive) {
   const s = typeof record.state === 'string' && /^[a-z]{1,20}$/.test(record.state) ? record.state : 'unknown';
   if ((s === 'running' || s === 'starting') && !runnerAlive) return { state: 'stopped', banner: 'The runner is gone. Use ti resume to go on.' };
+  // Its setup is made before the run is: a setup whose process is gone never finished.
+  if (s === 'preparing' && !runnerAlive) return { state: 'failed', banner: 'The run failed: its setup stopped before it finished.' };
   const reason = (v) => (typeof v === 'string' && v.trim() ? bounded(v) : 'no reason given');
   if (s === 'paused') return { state: s, banner: `The run is paused: ${reason(record.stoppedReason)}${runnerAlive ? '' : '. The runner is gone. Use ti resume to go on.'}` };
   if (s === 'failed') return { state: s, banner: `The run failed: ${reason(record.failure)}` };
@@ -530,8 +532,9 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
     runnerAlive,
     controls: { target, stop: stopAim, requests, canControl: runnerAlive && (state === 'running' || state === 'paused') },
     marks,
-    // The run a verdict form belongs to: a run folder's id never names another run.
-    reviewRun: `run:${id}`,
+    // The run a verdict form belongs to: a run folder's id never names another run. A run whose setup has not
+    // finished, alive or not, takes no verdict.
+    reviewRun: record.state === 'preparing' ? null : `run:${id}`,
   };
 }
 

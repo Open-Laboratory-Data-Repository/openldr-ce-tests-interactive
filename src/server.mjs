@@ -125,13 +125,17 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
     });
     if (!fixed) return null;
     const { settings, ids } = fixed;
+    const preparing = () => inRun(id, (dir) => {
+      try { return JSON.parse(readRegular(join(dir, 'run.json')))?.state === 'preparing'; } catch { return false; }
+    }) ?? true;
     const live = runAlive ? { alive: runAlive } : {};
     return {
       id,
       ids: () => ids,
       // The run's verdicts live in its operator folder, beside the full checklist: never in the run folder,
       // which is the agent's own.
-      reviewDirOf: () => (operatorRoot && existsSync(join(operatorRoot, id)) ? join(operatorRoot, id) : null),
+      // A run whose setup has not finished (run.json says preparing) has none yet, even if its folder exists.
+      reviewDirOf: () => (operatorRoot && existsSync(join(operatorRoot, id)) && !preparing() ? join(operatorRoot, id) : null),
       view: () => inRun(id, (dir) => loadRunFolder({ dir, id, operatorDir: join(operatorRoot ?? '', id), ...live })) ?? gone(),
       summary: () => inRun(id, (dir) => runSummary({ dir, id, ...live })) ?? gone(),
       mode: evidenceMode ?? settings.evidence,

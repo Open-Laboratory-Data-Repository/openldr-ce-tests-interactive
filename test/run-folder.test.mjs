@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync, mkdirSync, statSync, writeFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRunFolder, readRun, writeRun, fill, gitClone } from '../src/run-folder.mjs';
 import { loadChecklistFolder } from '../src/checklist.mjs';
@@ -129,6 +129,20 @@ test('the run is made from the folder as it was loaded, even if the source chang
   assert.equal(readFileSync(join(made.dir, 'settings.json'), 'utf8'), settingsThen);
   assert.equal(readRun(made.dir).checklistSource, 'cc5160760');
   assert.equal(readFileSync(join(made.dir, 'section-prompt.md'), 'utf8'), `Do {{ROWS_TO_DO}} in ${made.dir} as m.\n`);
+});
+
+// The clone can take minutes. Until the folder is whole, run.json says preparing, with the process that makes
+// it, so a setup killed halfway shows as failed rather than as a folder with no run.json.
+test('run.json says preparing, with its owner and not resumable, while the checkout is cloned', () => {
+  const owner = { pid: 4242, bootId: 'b', start: 7 };
+  let seen = null;
+  const { made } = make({
+    run: { checkout: { repo: '/x/repo', commit: 'cc5160760' } },
+    clone: (repo, commit, target) => { seen = readRun(dirname(target)); return 'abc123'; },
+    extra: { owner },
+  });
+  assert.deepEqual([seen.state, seen.owner, seen.resumable], ['preparing', owner, false]);
+  assert.equal(readRun(made.dir).state, 'starting');
 });
 
 test('an operator root inside the runs root, or around it, is refused before anything is made', () => {

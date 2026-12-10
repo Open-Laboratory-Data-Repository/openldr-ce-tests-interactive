@@ -138,6 +138,15 @@ test('run prints the run folder first and records the owner before the runner st
   assert.equal(seen.preflight.kit, 'idle');
 });
 
+test('run gives the run folder its owner while it is set up', async () => {
+  const w = world();
+  let given;
+  const made = w.deps.createRunFolder;
+  w.deps.createRunFolder = (o) => { given = o.owner; return made(o); };
+  await cmdRun({ checklistDir: checklistDir({ environment: env(tmp()) }), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.deepEqual(given, ME);
+});
+
 test('run frees its locks on codes 0, 1, 3 and 4, and keeps them on 5 and 6', async () => {
   for (const [c, kept] of [[0, false], [1, false], [3, false], [4, false], [5, true], [6, true]]) {
     const w = world({ code: c });

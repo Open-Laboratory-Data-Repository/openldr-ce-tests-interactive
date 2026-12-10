@@ -50,7 +50,9 @@ export function writeRun(dir, patch) {
 // Makes the run folder from the folder as loadChecklistFolder read it: its texts, never the files again.
 // run.json says starting only once everything is in place; a startup that fails leaves it failed, with why.
 // scope is null for a whole run, or { chosen, setup, install } from resolveScope; by is "local" or the Tailscale name.
-export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, now = new Date(), clone = gitClone, admitCommand: admit = admitCommand(), scope = null, by = 'local' }) {
+// Until then run.json says preparing, with owner (the process making it), so a setup killed halfway, such as
+// during a long clone, shows as failed and is never offered for resume.
+export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, now = new Date(), clone = gitClone, admitCommand: admit = admitCommand(), scope = null, by = 'local', owner = null }) {
   const run = folder.settings.run;
   if (!run) throw new Error('this checklist has no run block, so it cannot be run');
   if (!Object.hasOwn(run.agents, agent)) throw new Error(`${agent} is not an agent of this checklist`);
@@ -86,11 +88,14 @@ export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, 
     open: null,
   };
   try {
+    // The page lists a run folder only once its checklist and settings are there, so they come first, then
+    // the preparing record, before anything slow.
+    writeFileSync(join(dir, 'checklist.md'), stripChecklist(folder.checklistText, folder.stripColumns));
+    writeFileSync(join(dir, 'settings.json'), folder.settingsText);
+    writeJson(join(dir, 'run.json'), { ...record, state: 'preparing', resumable: false, owner });
     mkdirSync(operatorDir, { mode: 0o700 });
     chmodSync(operatorDir, 0o700);
     writeFileSync(join(operatorDir, 'checklist.md'), folder.checklistText, { mode: 0o600 });
-    writeFileSync(join(dir, 'checklist.md'), stripChecklist(folder.checklistText, folder.stripColumns));
-    writeFileSync(join(dir, 'settings.json'), folder.settingsText);
     writeFileSync(join(dir, 'results.md'), buildResults(folder.checklist));
     mkdirSync(join(dir, 'evidence'));
     const values = { RUN: dir, LOG: join(dir, 'progress.log'), MODEL: model, ADMIT: admit };

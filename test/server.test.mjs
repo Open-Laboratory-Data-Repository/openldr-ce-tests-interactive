@@ -4,7 +4,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, mkdirSync, appendFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { resolveEvidence } from '../src/evidence.mjs';
 import { createServer, startupLine } from '../src/server.mjs';
@@ -293,6 +293,49 @@ test('a run with no operator folder offers no verdicts and says why', async () =
   assert.equal(v.reviewRun, null);
   assert.match(v.reviewOff, /no operator folder/);
   assert.equal((await w.get(`/api/runs/${w.older.id}`)).json().reviewOff, undefined);
+});
+
+// A setup stopped right after its preparing record: only checklist.md, settings.json and run.json, no operator
+// folder. It is listed and opens as failed, with no controls and no verdicts.
+test('a run whose setup stopped early is listed and opens as failed, with no controls or verdicts', async () => {
+  const w = await withFolders();
+  const id = '2026-12-08-1200-mini-claude';
+  const dir = join(w.runsRoot, id);
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'checklist.md'), readFileSync(join(w.newer.dir, 'checklist.md')));
+  writeFileSync(join(dir, 'settings.json'), readFileSync(join(w.newer.dir, 'settings.json')));
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({ state: 'preparing', resumable: false, owner: { pid: 1, bootId: 'b', start: 1 }, agent: 'claude', startedAt: '2026-12-08T12:00:00.000Z' }));
+  const row = (await w.get('/api/runs')).json().find((r) => r.id === id);
+  assert.equal(row.state, 'failed');
+  const res = await w.get(`/api/runs/${id}`);
+  assert.equal(res.status, 200);
+  const v = res.json();
+  assert.equal(v.state, 'failed');
+  assert.equal(v.banner, 'The run failed: its setup stopped before it finished.');
+  assert.equal(v.controls.canControl, false);
+  assert.equal(v.reviewRun, null);
+  const sent = await w.post(`/api/runs/${id}/control`, { kind: 'note', attempt: 'A-1', row: 'A1', text: 'use the CLI' });
+  assert.equal(sent.status, 409);
+});
+
+// A setup stopped during its clone already has its operator folder. It still takes no verdict, alive or not.
+test('a run whose setup never finished takes no verdict, even with its operator folder', async () => {
+  const w = await withFolders();
+  const id = '2026-12-08-1300-mini-claude';
+  const dir = join(w.runsRoot, id);
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'checklist.md'), readFileSync(join(w.newer.dir, 'checklist.md')));
+  writeFileSync(join(dir, 'settings.json'), readFileSync(join(w.newer.dir, 'settings.json')));
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({ state: 'preparing', resumable: false, owner: { pid: 1, bootId: 'b', start: 1 }, agent: 'claude' }));
+  const op = join(dirname(w.newer.operatorDir), id);
+  mkdirSync(op);
+  writeFileSync(join(op, 'checklist.md'), readFileSync(join(w.newer.operatorDir, 'checklist.md')));
+  const v = (await w.get(`/api/runs/${id}`)).json();
+  assert.equal(v.state, 'failed');
+  assert.equal(v.reviewRun, null);
+  const saved = await w.post(`/api/runs/${id}/review`, { run: `run:${id}`, row: 'A1', verdict: 'FAIL', remark: 'blank', pictures: [] });
+  assert.deepEqual([saved.status, saved.json()], [409, { error: 'this run cannot take verdicts yet' }]);
+  assert.deepEqual(readdirSync(op), ['checklist.md']);
 });
 
 test('the runs list has the kit run and the folders', async () => {

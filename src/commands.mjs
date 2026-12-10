@@ -223,12 +223,12 @@ export async function cmdRun({ checklistDir, agent, model, rows = null, install 
   let keys;
   try { keys = lockKeys(run); } catch (e) { return refuseRun(deps, `Not started: ${e.message}`); }
 
+  const owner = deps.owner();
   let made;
   try {
-    made = deps.createRunFolder({ folder, agent, model: effective, runsRoot: roots.runs, operatorRoot: roots.operator, scope, by });
+    made = deps.createRunFolder({ folder, agent, model: effective, runsRoot: roots.runs, operatorRoot: roots.operator, scope, by, owner });
   } catch (e) { return refuse(deps, `Not started: ${String(e.message ?? e).split('\n')[0]}`); }
   deps.out(made.dir);
-  const owner = deps.owner();
   let taken;
   // Locks another run holds are a refusal; locks that cannot be written at all are a failure.
   let thrown = false;

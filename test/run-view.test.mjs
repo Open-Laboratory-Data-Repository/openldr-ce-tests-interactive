@@ -106,6 +106,15 @@ test('a run paused for the kit run shows the reason as a banner', async () => {
   assert.ok(banners(v).includes(v.banner));
 });
 
+test('a run whose setup stopped before it finished shows as failed; one still being set up shows preparing', async () => {
+  const made = await fixtureRunFolder({ ...roots(), record: { state: 'preparing', resumable: false } });
+  const gone = load(made);
+  assert.deepEqual([gone.state, gone.banner], ['failed', 'The run failed: its setup stopped before it finished.']);
+  assert.equal(runSummary({ dir: made.dir, alive: () => false }).state, 'failed');
+  const live = load(made, { alive: () => true });
+  assert.deepEqual([live.state, live.banner], ['preparing', null]);
+});
+
 test('a running run whose runner is gone says so, and a live one is running', async () => {
   const made = await fixtureRunFolder(roots());
   const gone = load(made);
