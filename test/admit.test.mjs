@@ -71,8 +71,20 @@ test('a row-order refusal names an admitted row that still needs its score and E
   assert.deepEqual(noEnd.next, { row: 'A1', admitted: true });
 });
 
+test('a broken line in the open rows names the rows to fix', () => {
+  const dir = runDir();
+  const md = score(buildResults(parseChecklist(checklist)), 'A1', 'PASS').replace('| A1 | | PASS | CLI | n |', '| A1 | | PASS | CLI | n');
+  writeFileSync(join(dir, 'results.md'), md);
+  const r = admit({ runDir: dir, attempt: 'A-1', row: 'A2', kitBusy: idle, now });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /^the results are broken: A1: line not finished$/);
+  assert.deepEqual(r.fix, ['A1']);
+  assert.equal(r.next, undefined);
+});
+
 test('other refusals name no next row', () => {
   assert.equal(admit({ runDir: runDir({ state: 'paused' }), attempt: 'A-1', row: 'A1', kitBusy: idle, now }).next, undefined);
+  assert.equal(admit({ runDir: runDir({ state: 'paused' }), attempt: 'A-1', row: 'A1', kitBusy: idle, now }).fix, undefined);
 });
 
 test('the next eligible row skips rows that already have a valid score', () => {

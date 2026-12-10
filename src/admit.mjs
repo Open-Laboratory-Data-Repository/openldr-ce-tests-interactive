@@ -92,6 +92,13 @@ export function orderRefusal(reason) {
   return m && m[1] !== 'none' ? m[1] : null;
 }
 
+// A refusal for broken lines in the open attempt's own rows: the agent wrote them, so it can fix them and ask
+// again. The rows to fix, or null for any other refusal.
+export function brokenRows(reason) {
+  const m = /^the results are broken: (.+)$/.exec(reason);
+  return m ? [...new Set(m[1].split('; ').map((p) => p.split(':')[0]))] : null;
+}
+
 export function admit({ runDir, attempt, row, kitBusy, now = new Date() }) {
   if (typeof row !== 'string' || !ROW_ID.test(row)) return { ok: false, reason: `${JSON.stringify(row)} is not a row ID` };
   if (typeof attempt !== 'string' || !ATTEMPT.test(attempt)) return { ok: false, reason: `${JSON.stringify(attempt)} is not an attempt` };
@@ -108,6 +115,8 @@ export function admit({ runDir, attempt, row, kitBusy, now = new Date() }) {
     if (reason) {
       record({ row, ok: false, reason, t });
       // For a row-order refusal, the row to deal with first and whether this attempt admitted it already.
+      const fix = brokenRows(reason);
+      if (fix) return { ok: false, reason, fix };
       const first = orderRefusal(reason);
       if (!first) return { ok: false, reason };
       return { ok: false, reason, next: { row: first, admitted: records.some((r) => r.ok === true && r.row === first) } };

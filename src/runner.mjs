@@ -14,7 +14,7 @@ import { parseChecklist } from './checklist.mjs';
 import { readScores, scoreKind, problems, rootStop, stoppedAt, unscoredIds, writeStoppedAt } from './results.mjs';
 import { readControl, writeApplied, writeMark, TERMINAL } from './control.mjs';
 import { parseProgress } from './progress.mjs';
-import { orderRefusal } from './admit.mjs';
+import { orderRefusal, brokenRows } from './admit.mjs';
 import { readRun, writeRun, fill } from './run-folder.mjs';
 import { sectionPrompt, sectionMinutes, mcpConfig } from './section.mjs';
 import { scopeOf } from './scope.mjs';
@@ -67,13 +67,14 @@ function exitOf(done) {
 
 // Row-order refusals one try may have before it ends.
 const ORDER_REFUSALS = 3;
+// Refusals for broken lines in the try's own rows one try may have before it ends.
+const FIX_REFUSALS = 3;
 
 // What an admit refusal means for the run: its exit code, or null when only this try ends.
 function refusalCode(reason) {
   if (/^the kit run is going/.test(reason)) return 5;
   if (/^root row /.test(reason)) return 3;
   if (/^Stopped at is filled/.test(reason)) return 4;
-  if (/^the results are broken/.test(reason)) return 1;
   return null;
 }
 
@@ -105,8 +106,9 @@ export async function runChecklist({
   const save = (patch = {}) => writeRun(dir, { sections, ...patch });
 
   // The kit's checks, in its order: problems, root stop, Stopped at.
-  const check = (md) => {
-    const p = problems(md, checklist.ids);
+  // own: the rows the open try is working on. While it runs, admit answers for those, so the agent can fix them.
+  const check = (md, own = []) => {
+    const p = problems(md, checklist.ids).filter((x) => !own.includes(x.split(':')[0]));
     if (p.length) return { code: 1, reason: `results file problems: ${p.join('; ')} (fix those lines in ${resultsPath}, then run again)` };
     const root = rootStop(md, checklist.roots);
     if (root) return { code: 3, reason: `root row ${root}` };
@@ -319,6 +321,8 @@ export async function runChecklist({
       let admitSeen = 0;
       // Row-order refusals in this try. The agent finishes the row it was told and asks again; the third ends the try.
       let orderRefusals = 0;
+      // Broken-line refusals in this try. The agent fixes its own line and asks again; the third ends the try.
+      let fixRefusals = 0;
       const admitsFile = join(dir, 'admits', `${attempt}.jsonl`);
 
       // The operator's requests for this attempt. fired: the transition reserved in run.json.
@@ -431,7 +435,7 @@ export async function runChecklist({
           }
         }
         lastScores = scores;
-        const v = check(now2);
+        const v = check(now2, todo);
         // A results problem must hold on two polls running: the agent may be mid-write.
         if (v?.code === 1) {
           if (pendingProblem === v.reason) stopWith(v.code, v.reason);
@@ -454,6 +458,12 @@ export async function runChecklist({
               orderRefusals += 1;
               if (orderRefusals < ORDER_REFUSALS) continue;
               stopWith('refused', `admit refused the row order ${ORDER_REFUSALS} times: ${r.reason}`);
+              continue;
+            }
+            if (brokenRows(r.reason)) {
+              fixRefusals += 1;
+              if (fixRefusals < FIX_REFUSALS) continue;
+              stopWith('refused', `admit refused broken results lines ${FIX_REFUSALS} times: ${r.reason}`);
               continue;
             }
             const code = refusalCode(r.reason);

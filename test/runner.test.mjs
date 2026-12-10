@@ -57,6 +57,7 @@ function helpers(dir, attempt) {
   return {
     score: (id, s) => edit((md) => md.replace(new RegExp(`^\\| ${id} \\|.*$`, 'm'), `| ${id} | | ${s} | CLI | note |`)),
     breakRow: (id) => edit((md) => md.replace(new RegExp(`^\\| ${id} \\|.*\\n`, 'm'), '')),
+    unfinish: (id) => edit((md) => md.replace(new RegExp(`^(\\| ${id} \\|.*?) \\|$`, 'm'), '$1')),
     stoppedAt: (text) => edit((md) => setStoppedAt(md, text)),
     log: (line) => appendFileSync(join(dir, 'progress.log'), `${stamp} ${line}\n`),
     refuse: (row, reason) => {
@@ -240,17 +241,57 @@ test('Stopped at stops with code 4, and its text stays out of the runner lines',
   assert.doesNotMatch(readFileSync(join(dir, 'events.jsonl'), 'utf8'), /no v0\.1\.22/);
 });
 
-test('a broken results line stops with code 1 and names the row', async () => {
+test('a broken results line outside the try\'s rows stops with code 1 and names the row', async () => {
   const dir = makeRun();
-  const a = fakeAgent([async (c) => { c.breakRow('A2'); await c.stopped; }]);
+  const a = fakeAgent([async (c) => { c.breakRow('B1'); await c.stopped; }]);
   const r = await go(dir, a);
   assert.equal(r.code, 1);
-  assert.match(runnerText(dir), /stopped: results file problems: A2: no line/);
+  assert.match(runnerText(dir), /stopped: results file problems: B1: no line/);
+});
+
+test('a broken line in the try\'s own rows does not stop the run while the agent fixes it', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    async (c) => {
+      c.log('START A1'); c.score('A1', 'PASS'); c.unfinish('A1'); c.log('END A1 PASS');
+      await c.wait(60);
+      c.refuse('A2', 'the results are broken: A1: line not finished');
+      await c.wait(60);
+      c.score('A1', 'PASS');
+      await passAll(['A2'])(c);
+    },
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 2);
+  assert.equal(readRun(dir).sections.A.tries, 1);
+});
+
+test('a third broken-results refusal in one try ends that try, not the run', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    async (c) => { for (let i = 0; i < 3; i += 1) c.refuse('A2', 'the results are broken: A1: line not finished'); await c.stopped; },
+    passAll(['A1', 'A2']),
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 3);
+  assert.equal(readRun(dir).sections.A.tries, 2);
+});
+
+test('a broken line in the try\'s own rows left at the end of the try stops with code 1', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { c.log('START A1'); c.score('A1', 'PASS'); c.unfinish('A1'); c.log('END A1 PASS'); }]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 1);
+  assert.match(runnerText(dir), /stopped: results file problems: A1: line not finished/);
 });
 
 test('a bad score is reported by row and kind, not by its text', async () => {
   const dir = makeRun();
-  const a = fakeAgent([async (c) => { c.score('A1', 's3cretValue99'); await c.stopped; }]);
+  const a = fakeAgent([async (c) => { c.score('A1', 's3cretValue99'); }]);
   const r = await go(dir, a);
   assert.equal(r.code, 1);
   assert.match(runnerText(dir), /A1: unknown score/);
