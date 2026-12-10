@@ -35,10 +35,9 @@ export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, 
   if (!section) throw new Error(`no section ${letter} in the checklist`);
   const inScope = scope ? new Set([...scope.chosen, ...(scope.setup ?? [])]) : null;
   const rowsHere = inScope ? section.ids.filter((id) => inScope.has(id)) : section.ids;
-  // repair: results problems in rows an earlier try scored. Those rows are to do again, to fix their lines.
-  const repairRows = repair.map((p) => p.split(':')[0]);
-  const unscored = unscoredIds(resultsMd, rowsHere);
-  const todo = rowsHere.filter((id) => (unscored.includes(id) || repairRows.includes(id)) && !skippedRows.includes(id));
+  // repair: results problems in rows an earlier try scored. The agent fixes their lines; they are not rows to score.
+  const todo = unscoredIds(resultsMd, rowsHere).filter((id) => !skippedRows.includes(id));
+  const repairOnly = repair.length > 0 && todo.length === 0;
   const resumed = todo.length > 0 && (todo.length < rowsHere.length || tried);
   const reuse = scope?.install === 'reuse';
   const firstSection = inScope ? checklist.ids.find((id) => inScope.has(id)) : null;
@@ -55,17 +54,20 @@ export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, 
     setupLine,
     ...(skipped ? [`The operator skipped ${skipped}. Leave it and go on with the next row.`] : []),
     ...(operatorNote ? [`A note from the operator: ${operatorNote}`] : []),
-    ...(repair.length ? [`The results file has problems in rows you scored: ${repair.join('; ')}. Fix each line: one line of five cells ending with " |", keeping a valid score; rewrite an unknown score from what you saw, starting with PASS, FAIL, BUG or BLOCKED. Do not redo a row's work to fix its line. Then go on with any other rows listed.`] : []),
   ];
-  const note = [resumed
+  const repairLine = repair.length
+    ? `The results file has problems in rows you scored: ${repair.join('; ')}. Fix each line: one line of five cells ending with " |", keeping a valid score; rewrite an unknown score from what you saw, starting with PASS, FAIL, BUG or BLOCKED. Do not redo a row's work to fix its line. ${repairOnly ? 'Then stop: there are no rows to score.' : 'Fix them before you score the rows listed above.'}`
+    : '';
+  // A repair-only try does no row's work, so it gets none of the start, resume or setup notes.
+  const note = repairOnly ? repairLine : [resumed
     ? fill(notes.resume ?? '', { FIRST: todo[0] }) + resumeExtra
-    : startNote, ...extra].filter(Boolean).join('\n\n');
+    : startNote, ...extra, repairLine].filter(Boolean).join('\n\n');
   const values = {
     RUN: dir,
     RESULTS: join(dir, 'results.md'),
     CHECKLIST: join(dir, 'checklist.md'),
     SECTION: `${section.letter}. ${section.title}`,
-    ROWS_TO_DO: todo.join(', '),
+    ROWS_TO_DO: repairOnly ? 'none; only fix the results lines named below' : todo.join(', '),
     SECTION_NOTE: note,
     ROWS: sectionRows(checklistMd, letter),
   };

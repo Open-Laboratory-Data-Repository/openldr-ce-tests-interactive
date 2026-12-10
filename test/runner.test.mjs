@@ -294,10 +294,26 @@ test('a broken line in the try\'s own rows left at the end of the try gets a rep
   const second = a.calls[1];
   assert.deepEqual(second.args.slice(second.args.indexOf('--resume'), second.args.indexOf('--resume') + 2), ['--resume', SESS]);
   const text = JSON.parse(second.input).message.content[0].text;
-  assert.match(text, /Rows: A2\./);
+  assert.match(text, /Rows: none; only fix the results lines named below\./);
+  assert.match(text, /Then stop: there are no rows to score/);
   assert.match(text, /The results file has problems in rows you scored: A2: line not finished\./);
   assert.equal(readRun(dir).sections.A.tries, 2);
   assert.match(runnerText(dir), /section A try 2 start: A2\n/);
+});
+
+test('a broken row in the last section that the operator skipped gets no repair try and stops with code 1', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([
+    passAll(['A1', 'A2']),
+    async (c) => {
+      c.session(SESS); await passAll(['B1', 'B2'])(c); c.unfinish('B2');
+      writeMark(dir, { row: 'B2', attempt: c.attempt, kind: 'skip', requestId: 'r-skip', at: stamp });
+    },
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 1);
+  assert.equal(a.calls.length, 2);
+  assert.match(runnerText(dir), /stopped: results file problems: B2: line not finished/);
 });
 
 test('a repair try that leaves the line broken stops with code 1 and names the problem', async () => {

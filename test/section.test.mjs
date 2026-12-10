@@ -50,14 +50,33 @@ test('a half-done section resumes at its first unscored row, with the resume not
   assert.match(p, /If "Where a run is" shows no preflight result/);
 });
 
-test('a repair try lists the broken rows to do and says how to fix them', () => {
-  const md = scoreRows(fresh, { B1: 'PASS', B2: 'PASS', B3: 'PASS', B4: 'PASS', B5: 'PASS', B6: 'PASS' })
-    .replace('| B6 | | PASS | MCP | |', '| B6 | | PASS | MCP');
+const allB = { B1: 'PASS', B2: 'PASS', B3: 'PASS', B4: 'PASS', B5: 'PASS', B6: 'PASS' };
+const breakB6 = (md) => md.replace('| B6 | | PASS | MCP | |', '| B6 | | PASS | MCP');
+
+test('a repair-only try names the broken rows, scores none, and says to stop', () => {
+  const md = breakB6(scoreRows(fresh, allB));
   const p = sectionPrompt({ dir: RUN, template, checklistMd, notes, letter: 'B', resultsMd: md, tried: true, repair: ['B6: line not finished'] });
-  assert.match(p, /these rows, in order: B6\./);
+  assert.match(p, /Score these rows, in order: none; only fix the results lines named below\./);
   assert.match(p, /The results file has problems in rows you scored: B6: line not finished\./);
   assert.match(p, /Fix each line: one line of five cells ending with " \|", keeping a valid score/);
   assert.match(p, /Do not redo a row's work to fix its line/);
+  assert.match(p, /Then stop: there are no rows to score/);
+  assert.doesNotMatch(p, /Before you score|Setup rows/);
+});
+
+test('a repair try with rows still to do keeps the repair rows out of the rows to score', () => {
+  const md = breakB6(scoreRows(fresh, { B1: 'PASS', B2: 'PASS', B3: 'PASS', B4: 'PASS', B6: 'PASS' }));
+  const p = sectionPrompt({ dir: RUN, template, checklistMd, notes, letter: 'B', resultsMd: md, tried: true, repair: ['B6: line not finished'] });
+  assert.match(p, /Score these rows, in order: B5\./);
+  assert.match(p, /Fix them before you score the rows listed above/);
+});
+
+test('a repair row that is a setup row gets no setup instruction', () => {
+  const md = breakB6(scoreRows(fresh, allB));
+  const scope = { chosen: ['B1', 'B2', 'B3', 'B4', 'B5'], setup: ['B6'], install: 'clean' };
+  const p = sectionPrompt({ dir: RUN, template, checklistMd, notes, letter: 'B', resultsMd: md, tried: true, scope, repair: ['B6: line not finished'] });
+  assert.doesNotMatch(p, /Setup rows/);
+  assert.match(p, /problems in rows you scored: B6: line not finished/);
 });
 
 test('a resume lists only the unscored rows, not the scored ones after a gap', () => {

@@ -250,13 +250,14 @@ export async function runChecklist({
     for (;;) {
       if (signal?.aborted) return finish(2, OPERATOR);
       const md = readOrEmpty(resultsPath);
+      const skipped = skippedRows();
       // A repair try: the rows the last try scored but left with results problems, while they still have them.
+      // A row skipped or out of scope since is not repaired: its problem stops the run as before.
       const repair = carry?.section === L && carry.repair
-        ? problems(md, checklist.ids).filter((p) => carry.repair.includes(rowOf(p))) : [];
+        ? problems(md, checklist.ids).filter((p) => carry.repair.includes(rowOf(p)) && !skipped.includes(rowOf(p)) && inScope(rowOf(p))) : [];
       const repairRows = repair.map(rowOf);
       const c = check(md, repairRows);
       if (c) return finish(c.code, c.reason);
-      const skipped = skippedRows();
       const unscored = unscoredIds(md, section.ids);
       const todo = section.ids.filter((id) => (unscored.includes(id) || repairRows.includes(id)) && !skipped.includes(id) && inScope(id));
       if (carry && (carry.section !== L || todo.length === 0)) {
