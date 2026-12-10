@@ -105,7 +105,13 @@ export function admit({ runDir, attempt, row, kitBusy, now = new Date() }) {
     const records = readRecords(readOrEmpty(recordsPath));
     const logText = readOrEmpty(logPath);
     const reason = refusal({ runDir, attempt, row, kitBusy, records, logText });
-    if (reason) { record({ row, ok: false, reason, t }); return { ok: false, reason }; }
+    if (reason) {
+      record({ row, ok: false, reason, t });
+      // For a row-order refusal, the row to deal with first and whether this attempt admitted it already.
+      const first = orderRefusal(reason);
+      if (!first) return { ok: false, reason };
+      return { ok: false, reason, next: { row: first, admitted: records.some((r) => r.ok === true && r.row === first) } };
+    }
     const logBytes = Buffer.from(logText);
     const first = records.find((r) => r.row === row && r.ok === true);
     record({ row, ok: true, t, logAt: logBytes.length });

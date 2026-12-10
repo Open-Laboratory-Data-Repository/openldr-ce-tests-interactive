@@ -338,12 +338,32 @@ test('admit uses the run and attempt the runner gave the agent', async () => {
   assert.match(w.text(), /not the next row/);
 });
 
-test('admit tells the agent to finish the named row and ask again after a row-order refusal', async () => {
+test('admit tells the agent to finish an admitted row that still needs its score and END', async () => {
   const w = world();
   w.deps.env = { TI_RUN: '/runs/x', TI_ATTEMPT: 'A-1' };
-  await cmdAdmit({ row: 'A1', deps: w.deps });
-  assert.match(w.text(), /refused: A1 is not the next row: A2 is/);
-  assert.match(w.text(), /Finish A2 first/);
+  w.deps.admit = () => ({ ok: false, reason: 'A2 is not the next row: A1 is', next: { row: 'A1', admitted: true } });
+  await cmdAdmit({ row: 'A2', deps: w.deps });
+  assert.match(w.text(), /refused: A2 is not the next row: A1 is/);
+  assert.match(w.text(), /Finish A1 first: score it and write its END line, then ask again/);
+  assert.doesNotMatch(w.text(), /Stop now/);
+});
+
+test('admit tells the agent to ask for the next row when it was never admitted', async () => {
+  const w = world();
+  w.deps.env = { TI_RUN: '/runs/x', TI_ATTEMPT: 'A-1' };
+  w.deps.admit = () => ({ ok: false, reason: 'A2 is not the next row: A1 is', next: { row: 'A1', admitted: false } });
+  await cmdAdmit({ row: 'A2', deps: w.deps });
+  assert.match(w.text(), /Ask for A1 first: it is the next row/);
+  assert.doesNotMatch(w.text(), /score it|Stop now/);
+});
+
+test('admit tells the agent to leave a skipped row unscored and go on', async () => {
+  const w = world();
+  w.deps.env = { TI_RUN: '/runs/x', TI_ATTEMPT: 'A-1' };
+  w.deps.admit = () => ({ ok: false, reason: 'the operator skipped A2' });
+  await cmdAdmit({ row: 'A2', deps: w.deps });
+  assert.match(w.text(), /refused: the operator skipped A2/);
+  assert.match(w.text(), /Leave A2 unscored and ask for the next row/);
   assert.doesNotMatch(w.text(), /Stop now/);
 });
 

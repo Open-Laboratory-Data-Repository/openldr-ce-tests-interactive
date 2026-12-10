@@ -53,6 +53,28 @@ test('admit refuses a row outside the section\'s rows to do, or not the next eli
   assert.match(admit({ runDir: dir, attempt: 'A-1', row: 'A2', kitBusy: idle, now }).reason, /A2 is not the next row: A1 is/);
 });
 
+test('a row-order refusal at the start of a section names the next row as not admitted yet', () => {
+  const dir = runDir();
+  const r = admit({ runDir: dir, attempt: 'A-1', row: 'A2', kitBusy: idle, now });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.next, { row: 'A1', admitted: false });
+});
+
+test('a row-order refusal names an admitted row that still needs its score and END', () => {
+  const dir = runDir();
+  assert.equal(admit({ runDir: dir, attempt: 'A-1', row: 'A1', kitBusy: idle, now }).ok, true);
+  const unscored = admit({ runDir: dir, attempt: 'A-1', row: 'A2', kitBusy: idle, now });
+  assert.deepEqual(unscored.next, { row: 'A1', admitted: true });
+  writeFileSync(join(dir, 'results.md'), score(buildResults(parseChecklist(checklist)), 'A1', 'PASS'));
+  const noEnd = admit({ runDir: dir, attempt: 'A-1', row: 'A2', kitBusy: idle, now });
+  assert.match(noEnd.reason, /A1 has no END yet/);
+  assert.deepEqual(noEnd.next, { row: 'A1', admitted: true });
+});
+
+test('other refusals name no next row', () => {
+  assert.equal(admit({ runDir: runDir({ state: 'paused' }), attempt: 'A-1', row: 'A1', kitBusy: idle, now }).next, undefined);
+});
+
 test('the next eligible row skips rows that already have a valid score', () => {
   const dir = runDir();
   writeFileSync(join(dir, 'results.md'), score(buildResults(parseChecklist(checklist)), 'A1', 'PASS'));
