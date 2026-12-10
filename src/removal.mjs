@@ -163,9 +163,14 @@ export function removalDeps(stateDir) {
 }
 
 const readLink = async (p) => { try { return await readlinkP(p); } catch { return null; } };
+// Docker Desktop's file sharing shares all of /home with its VM and keeps files open after the containers that
+// used them are gone, until Docker Desktop restarts. Removing a folder it holds still works, so it never blocks.
+// Matched by its exact program, never by its name.
+const DOCKER_FILE_SHARING = '/opt/docker-desktop/bin/virtiofsd';
 const under = (target, place) => target === place || isInside(target, place);
 
-// Each live process whose working folder or an open file is under one of the places: one line per process.
+// Each live process whose working folder or an open file is under one of the places, other than Docker Desktop's
+// file sharing: one line per process.
 // /proc gives real paths, so each place is matched by its own path and by its real path. Read without blocking
 // the server. Processes of other users cannot be read and are not seen.
 async function processesUsing(procRoot, places, realPath) {
@@ -175,6 +180,7 @@ async function processesUsing(procRoot, places, realPath) {
   try { pids = (await readdirP(procRoot)).filter((n) => /^\d+$/.test(n)); } catch { return out; }
   for (const pid of pids) {
     const dir = join(procRoot, pid);
+    if (await readLink(join(dir, 'exe')) === DOCKER_FILE_SHARING) continue;
     const targets = [await readLink(join(dir, 'cwd'))];
     let fds = [];
     try { fds = await readdirP(join(dir, 'fd')); } catch { fds = []; }
