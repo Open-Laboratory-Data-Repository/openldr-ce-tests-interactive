@@ -192,12 +192,23 @@ const readLink = async (p) => { try { return await readlinkP(p); } catch { retur
 // used them are gone, until Docker Desktop restarts. Removing a folder it holds still works. Matched by its exact
 // program, never by its name; its working folder is still checked.
 const DOCKER_FILE_SHARING = '/opt/docker-desktop/bin/virtiofsd';
+
+// The docker connection of the Docker Desktop a file-sharing process belongs to: its socket sits beside the
+// file-sharing socket the process is given. null when the process names none.
+async function sharingSocket(dir) {
+  let args;
+  try { args = (await readFileP(join(dir, 'cmdline'), 'utf8')).split('\0'); } catch { return null; }
+  const arg = args.find((a) => a.startsWith('--socket-path='));
+  if (!arg) return null;
+  const path = arg.slice('--socket-path='.length);
+  return path.startsWith('/') ? `unix://${join(dirname(path), 'docker.sock')}` : null;
+}
 const under = (target, place) => target === place || isInside(target, place);
 
 // Each live process whose working folder or an open file is under one of the places: one line per process.
 // /proc gives real paths, so each place is matched by its own path and by its real path. Read without blocking
 // the server. Processes of other users cannot be read and are not seen.
-async function processesUsing(procRoot, places, realPath, { skipSharingFiles = false } = {}) {
+async function processesUsing(procRoot, places, realPath, { sharingCleared = null } = {}) {
   const out = [];
   const spots = places.map((p) => ({ ...p, reals: [...new Set([p.real, realPath(p.real)])] }));
   let pids;
@@ -207,7 +218,8 @@ async function processesUsing(procRoot, places, realPath, { skipSharingFiles = f
     const targets = [await readLink(join(dir, 'cwd'))];
     // Docker Desktop's file sharing: its open files are left out only once the running containers' bind mounts
     // have been checked, since a container still at work reaches the install through those same files.
-    const sharing = skipSharingFiles && await readLink(join(dir, 'exe')) === DOCKER_FILE_SHARING;
+    const sharing = Boolean(sharingCleared) && await readLink(join(dir, 'exe')) === DOCKER_FILE_SHARING
+      && await sharingSocket(dir) === sharingCleared;
     let fds = [];
     if (!sharing) { try { fds = await readdirP(join(dir, 'fd')); } catch { fds = []; } }
     for (const fd of fds) targets.push(await readLink(join(dir, 'fd', fd)));
@@ -301,8 +313,13 @@ async function liveBlockers(env, deps, items, host) {
       for (const c of await deps.bindMounts(host)) {
         if (planned.has(c.id)) continue;
         for (const src of c.sources) {
-          const place = places.find((p) => [p.real, realPath(p.real)].some((r) => under(src, r)));
-          if (place) bound.push(`container ${c.name} mounts ${src}, inside ${place.shown}, and is not part of the removal`);
+          // A mount inside a place, or one that holds a place: either way the container reaches the install.
+          const srcs = [...new Set([src, realPath(src)])];
+          const reals = (p) => [p.real, realPath(p.real)];
+          const inside = places.find((p) => reals(p).some((r) => srcs.some((x) => under(x, r))));
+          const holds = inside ? null : places.find((p) => reals(p).some((r) => srcs.some((x) => under(r, x))));
+          if (inside) bound.push(`container ${c.name} mounts ${src}, inside ${inside.shown}, and is not part of the removal`);
+          else if (holds) bound.push(`container ${c.name} mounts ${src}, which holds ${holds.shown}, and is not part of the removal`);
         }
       }
       bindsChecked = true;
@@ -311,7 +328,8 @@ async function liveBlockers(env, deps, items, host) {
     }
   }
   // The slow /proc scan first, then the quick checks, so nothing that appears while it reads is missed.
-  const using = await processesUsing(deps.procRoot, places, realPath, { skipSharingFiles: bindsChecked });
+  // Docker Desktop's open files are left out only when the bind mounts came from that same Docker Desktop.
+  const using = await processesUsing(deps.procRoot, places, realPath, { sharingCleared: bindsChecked ? host : null });
   const out = [];
   for (const p of env?.manual ?? []) {
     if (deps.exists(expandHome(p))) out.push(`${p} is the desktop app. Remove it with the guide's Remove steps, then check again.`);

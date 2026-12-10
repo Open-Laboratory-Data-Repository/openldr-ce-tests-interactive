@@ -25,6 +25,7 @@ function world({ present = ['install', 'data', 'app'], procs = [], x99 = null, l
     symlinkSync(p.cwd(at), join(d, 'cwd'));
     (p.fds ?? []).forEach((f, i) => symlinkSync(f(at), join(d, 'fd', String(i))));
     if (p.exe) symlinkSync(p.exe, join(d, 'exe'));
+    if (p.cmdline) writeFileSync(join(d, 'cmdline'), `${p.cmdline.join('\0')}\0`);
   }
   const lock = join(root, 'X99-lock');
   if (x99) writeFileSync(lock, `      ${x99}\n`);
@@ -139,7 +140,11 @@ test('the volumes shown are every one down -v can remove: labelled, attached ano
   assert.deepEqual(v.calls.run.concat(u.calls.run), []);
 });
 
-const sharing = (fd, cwd = () => '/') => ({ pid: 7292, comm: 'virtiofsd', exe: '/opt/docker-desktop/bin/virtiofsd', cwd, fds: [fd] });
+// Docker Desktop's file sharing, with its socket beside the world's docker socket (/run/docker.sock).
+const sharing = (fd, cwd = () => '/') => ({
+  pid: 7292, comm: 'virtiofsd', exe: '/opt/docker-desktop/bin/virtiofsd', cwd, fds: [fd],
+  cmdline: ['/opt/docker-desktop/bin/virtiofsd', '--socket-path=/run/virtiofs.sock0', '--shared-dir=/home'],
+});
 
 test('Docker Desktop file sharing holding files under a listed path is not a blocker', async () => {
   const w = world({
@@ -166,6 +171,21 @@ test('docker inspect lines become bind mounts without the /host_mnt prefix', () 
     { id: 'abc', name: 'site-api-1', sources: ['/home/u/cu-test/site/config', '/home/u/cu-test/site/data'] },
     { id: 'xyz', name: 'plain', sources: [] },
   ]);
+});
+
+test('a running container outside the removal that bind-mounts a parent of the install is a blocker', async () => {
+  const w = world({ present: ['install'], procs: [sharing((at) => join(at('install'), 'site', 'config'))] });
+  const root = w.at('install').replace(/\/install$/, '');
+  w.deps.bindMounts = async () => [{ id: 'zzz', name: 'wide-1', sources: [root] }];
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, [`container wide-1 mounts ${root}, which holds ${join(w.at('install'), 'site')}, and is not part of the removal`]);
+});
+
+test('a docker connection other than Docker Desktop\'s does not clear its file sharing', async () => {
+  const w = world({ present: ['install'], procs: [sharing((at) => join(at('install'), 'site', 'config'))] });
+  w.target.host = 'unix:///var/run/engine.sock';
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, [`process 7292 (virtiofsd) is using ${join(w.at('install'), 'site')}`]);
 });
 
 test('bind mounts of the containers the removal stops are not blockers', async () => {
