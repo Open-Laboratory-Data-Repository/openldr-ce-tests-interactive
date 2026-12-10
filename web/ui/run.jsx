@@ -354,6 +354,7 @@ function Workspace({ snapshot, api }) {
               .filter(Boolean)
               .join(" · ")}
             {v.scope && <div className="scope-line">{scopeLine(v)}</div>}
+            {v.reviewOff && <div className="scope-line">{v.reviewOff}</div>}
           </>
         }
       />

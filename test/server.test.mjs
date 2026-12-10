@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, mkdirSync, appendFileSync } from 'node:fs';
+import { cpSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, mkdirSync, appendFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
@@ -283,6 +283,17 @@ async function withFolders({ evidenceMode } = {}) {
   const srv = await start({ kitDir: fixture, runsRoot, operatorRoot, evidenceMode, runAlive: () => false });
   return { srv, runsRoot, older, newer, get: (path) => request(srv, 'GET', path), post: (path, body) => request(srv, 'POST', path, { body, headers: { 'content-type': 'application/json', origin: srv.origin } }) };
 }
+
+// A run whose operator folder is gone cannot keep a verdict: the view offers none, and says why.
+test('a run with no operator folder offers no verdicts and says why', async () => {
+  const w = await withFolders();
+  assert.equal((await w.get(`/api/runs/${w.newer.id}`)).json().reviewRun, `run:${w.newer.id}`);
+  rmSync(w.newer.operatorDir, { recursive: true });
+  const v = (await w.get(`/api/runs/${w.newer.id}`)).json();
+  assert.equal(v.reviewRun, null);
+  assert.match(v.reviewOff, /no operator folder/);
+  assert.equal((await w.get(`/api/runs/${w.older.id}`)).json().reviewOff, undefined);
+});
 
 test('the runs list has the kit run and the folders', async () => {
   const w = await withFolders();

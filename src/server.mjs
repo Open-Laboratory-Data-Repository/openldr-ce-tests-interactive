@@ -152,7 +152,11 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
   // The page gets the view without the folder path on this computer.
   const full = (h) => {
     const { dir: _dir, ...rest } = h.view();
-    // The view's reviewRun names the run a verdict form opened now belongs to; a save must repeat it.
+    // The view's reviewRun names the run a verdict form opened now belongs to; a save must repeat it. A run with
+    // nowhere to keep a verdict offers none, and says why.
+    if (rest.reviewRun && !h.reviewDirOf(rest.reviewRun)) {
+      return { ...rest, reviewRun: null, reviewOff: 'Verdicts are off for this run: it has no operator folder to keep them in.', evidenceMode: h.mode };
+    }
     return { ...rest, evidenceMode: h.mode };
   };
 

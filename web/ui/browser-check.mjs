@@ -88,6 +88,9 @@ const partial = {
   controls: false,
   feed: [],
   scope: { chosen: 1, setup: 1, install: "reuse" },
+  // Its operator folder is gone: no verdicts, and a line says why.
+  reviewRun: null,
+  reviewOff: "Verdicts are off for this run: it has no operator folder to keep them in.",
   sections: [{ letter: "A", title: "Install", ids: ["A1", "A2"] }, { letter: "B", title: "Next", ids: ["B1"] }],
   rows: [partialRow("A1", "A", "setup", "pass"), partialRow("A2", "A", "chosen", "pass"), partialRow("B1", "B", "out", "out")],
   scores: { ...v.scores, counts: { pass: 1, fail: 0, bug: 0, blocked: 0, given: 0 }, total: 1, scored: 1, agent: 1, unattended: 1, reviewed: 1, reviewedRows: 0, blockedReviewed: [] },
@@ -654,6 +657,13 @@ try {
     await p.goto(base + "/?run=partial");
     await p.getByText("Partial run · 1 row · 1 setup row · reuse").waitFor();
     await p.getByText("1 of 1 row scored").waitFor();
+    await p.getByText("Verdicts are off for this run: it has no operator folder to keep them in.").waitFor();
+    const a2 = p.getByRole("button", { name: "Actions for A2" });
+    if (await a2.count()) {
+      await a2.click();
+      assert.equal(await p.getByRole("menuitem", { name: "Your verdict" }).count(), 0);
+      await p.keyboard.press("Escape");
+    }
     const triggers = await p.locator(".section-body > [data-slot=accordion-item] > h3 button, .section-body > div > h3 button").allTextContents();
     assert.deepEqual(triggers.map((t) => t.replace(/\s+/g, " ").trim()), ["A. Install1 / 1 scored", "Setup1 / 1 scored", "Not in this run (1)1 row"]);
     for (const name of [/^Setup/, /^Not in this run/]) {
