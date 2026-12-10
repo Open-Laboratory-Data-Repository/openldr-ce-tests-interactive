@@ -151,7 +151,7 @@ const shownReview = (e) => ({
 });
 
 // The view from what a run's files say. checklist: the operator's full checklist; theirs: the copy the
-// agent read; state and ended: the caller's reading of the run; feed: its events, any order.
+// agent read; state and ended: the caller's reading of the run; feed: its events, each source in written order.
 // scope: the run record's scope field; a partial run's rows are chosen, setup or out, and only chosen rows count.
 export function buildView({ id, kind, dir, checklist, settings, present, resultsMd, progress, theirs, state, ended, feed, problems, now, model, startedAt, marks = [], reviews = [], scope = null }) {
   const part = scopeOf({ scope });
@@ -274,7 +274,10 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     };
   }
 
-  feed.sort((a, b) => (a.t < b.t ? 1 : a.t > b.t ? -1 : 0));
+  // Newest first. Each source lists its events in the order they were written, so events in the same second
+  // keep that order: the one written later is on top.
+  const placed = feed.map((e, i) => ({ e, i }));
+  placed.sort((a, b) => (a.e.t < b.e.t ? 1 : a.e.t > b.e.t ? -1 : b.i - a.i));
 
   return {
     id,
@@ -306,7 +309,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       cutoff: sc.cutoff,
       baseline: { label: settings.baseline.label, score: sc.comparedBaseline, unattended: sc.comparedUnattended, covers: sc.compared.length, total: checklist.ids.length },
     },
-    feed: feed.slice(0, FEED_MAX),
+    feed: placed.slice(0, FEED_MAX).map(({ e }) => e),
     // Every remark, also of a row the checklist no longer has: known says whether the row can be opened.
     forLater: newestFirst.map((e) => ({ ...shownReview(e), known: checklist.rows.has(e.row) })),
     problems,

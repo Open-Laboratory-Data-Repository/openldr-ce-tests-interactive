@@ -239,3 +239,16 @@ test('the kit view takes its review folder and run identity from the results it 
   assert.match(v.startedAt, /2026-12-08 12:16/);
   assert.equal(v.reviewRun, kitRunIdentity(dir));
 });
+
+// A long runner log: the feed is sorted without passing it as call arguments, and same-second lines keep
+// their written order, the last written on top.
+test('a kit feed of 150,000 lines loads, and lines in the same second keep their order', () => {
+  const d = copy();
+  const lines = [];
+  for (let i = 0; i < 150000; i += 1) lines.push(`2026-12-08T09:00:00 note ${i}`);
+  lines.push('2026-12-08T13:20:00 late one', '2026-12-08T13:20:00 late two');
+  writeFileSync(join(d, 'runner.txt'), `${lines.join('\n')}\n`);
+  const v = loadKitRun({ dir: d, folder, now, alive: false });
+  const sys = v.feed.filter((e) => e.kind === 'system').map((e) => e.text);
+  assert.deepEqual(sys.slice(0, 2), ['late two', 'late one']);
+});

@@ -551,3 +551,12 @@ test('an evidence file changed in the last 2 seconds is not listed yet', async (
   utimesSync(file, past, past);
   assert.deepEqual(load(made).rows[0].evidence.map((e) => e.label), ['Screenshot 1']);
 });
+
+// The feed is newest first; events in the same second keep their written order, so the last written is on top.
+test('events in the same second keep the order they were written in', async () => {
+  const made = await fixtureRunFolder({
+    ...roots(),
+    lines: [ev(1, { kind: 'say', text: 'one' }), ev(2, { kind: 'say', text: 'two' }), ev(2, { kind: 'say', text: 'three' }), ev(2, { kind: 'say', text: 'four' }), ev(3, { kind: 'say', text: 'five' })],
+  });
+  assert.deepEqual(load(made).feed.filter((e) => e.kind === 'say').map((e) => e.text), ['five', 'four', 'three', 'two', 'one']);
+});
