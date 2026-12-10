@@ -340,7 +340,11 @@ export function createServer({ kitDir, folder, stateDir, runsRoot, operatorRoot,
 
   async function handle(req, res) {
     // The Host check stops a page on another site reaching this one by pointing its name at us.
-    if (!origins().includes(`http://${req.headers.host}`)) return send(res, 403, { error: 'wrong host' });
+    // A browser shows this answer as it is, so it says which address to open. A name for this computer, such as
+    // its MagicDNS name, is refused too: only the listed addresses are allowed.
+    if (!origins().includes(`http://${req.headers.host}`)) {
+      return send(res, 403, `This page opens only at ${origins()[0]}. Open that address instead. A name for this computer, such as its MagicDNS name, is refused so that other websites cannot reach this page.\n`, 'text/plain; charset=utf-8');
+    }
     const who = await identify(req.socket);
     if (!who) return send(res, 403, { error: 'not allowed' });
     const url = new URL(req.url, 'http://x');

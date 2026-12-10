@@ -68,6 +68,16 @@ test('a request for another host is refused', async () => {
   assert.equal((await get('/api/runs/kit', { headers: { host: 'attacker.example:80' } })).status, 403);
 });
 
+// A name for this computer, such as its MagicDNS name, is refused too; the answer says which address to open.
+test('a MagicDNS name is refused with a line naming the address to open', async () => {
+  const srv = await start({ kitDir: fixture });
+  const res = await request(srv, 'GET', '/', { headers: { host: `mybox.tail1234.ts.net:${srv.port}` } });
+  assert.equal(res.status, 403);
+  assert.match(res.headers['content-type'], /^text\/plain/);
+  assert.ok(res.text.includes(`http://127.0.0.1:${srv.port}`), res.text);
+  assert.match(res.text, /MagicDNS/);
+});
+
 test('the run view is served with its evidence mode and safe headers', async () => {
   const res = await get('/api/runs/kit');
   assert.equal(res.status, 200);

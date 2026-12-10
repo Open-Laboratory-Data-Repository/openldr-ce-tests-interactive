@@ -308,7 +308,9 @@ results of calls it could not show whole, stay hidden.
 - On this computer: http://127.0.0.1:7090/ or http://localhost:7090/.
 - From your phone: the computer's Tailscale address, `http://<tailscale ip -4>:7090/`. Only devices
   of the same Tailscale person get an answer. Everyone else gets 403.
-- A request that names another host is refused, so another web site cannot reach the page.
+- A request that names another host is refused, so another web site cannot reach the page. That
+  includes the computer's MagicDNS name (`name.tailnet.ts.net`): use the Tailscale IP address. The
+  refusal says which address to open.
 - A control, a release or a verdict is taken only from the page's own address, so another web site
   open in the same browser cannot send one.
 
