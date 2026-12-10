@@ -162,6 +162,18 @@ test('a changed flag or a new file in the home changes the fingerprint; per-sess
   assert.notEqual(fp(h), b);
 });
 
+test('Claude refreshing its plugin directory cache does not change the fingerprint; an installed plugin list does', () => {
+  const h = home('claude');
+  mkdirSync(join(h, 'plugins'), { recursive: true });
+  writeFileSync(join(h, 'plugins', 'plugin-directory-cache-v2.json'), '{"at":1}');
+  const a = fp(h);
+  writeFileSync(join(h, 'plugins', 'plugin-directory-cache-v2.json'), '{"at":2}');
+  writeFileSync(join(h, 'plugins', 'plugin-directory-cache-v3.json'), '{"at":3}');
+  assert.equal(fp(h), a);
+  writeFileSync(join(h, 'plugins', 'installed_plugins.json'), '{"plugins":{"x":{}}}');
+  assert.notEqual(fp(h), a);
+});
+
 test('the probe working folder does not change the fingerprint', () => {
   const h = home('claude');
   assert.equal(fp(h, { args: ['-C', '/tmp/a1'], cwd: '/tmp/a1' }), fp(h, { args: ['-C', '/tmp/b2'], cwd: '/tmp/b2' }));

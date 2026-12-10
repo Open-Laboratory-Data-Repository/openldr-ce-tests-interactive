@@ -47,7 +47,9 @@ const FORBIDDEN = {
 // What each CLI writes on every session: left out of the fingerprint, or every probe would change it.
 const STATE = {
   claude: (f) => /^projects\/[^/]+\/(?!memory\/)/.test(f)
-    || /^(sessions|session-env|shell-snapshots|backups|cache|statsig|todos|debug|telemetry|file-history|paste-cache|ide|plugins\/store)\//.test(f),
+    || /^(sessions|session-env|shell-snapshots|backups|cache|statsig|todos|debug|telemetry|file-history|paste-cache|ide|plugins\/store)\//.test(f)
+    // Claude refreshes its list of plugins that can be installed on its own, during a run; installed ones count.
+    || /^plugins\/plugin-directory-cache[^/]*\.json$/.test(f),
   codex: (f) => /^(sessions|shell_snapshots|cache|tmp|\.tmp|thread-writer-locks|log)\//.test(f)
     || /\.sqlite(-shm|-wal)?$/.test(f) || ['models_cache.json', 'installation_id', '.sandbox_migration'].includes(f),
 };
