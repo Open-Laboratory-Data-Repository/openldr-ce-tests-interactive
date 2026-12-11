@@ -116,7 +116,7 @@ export function loadChecklistFolder(dir) {
 }
 
 // The placeholders a brief, a section prompt or the run settings may hold.
-export const PLACEHOLDERS = ['CHECKOUT', 'RUN', 'RESULTS', 'CHECKLIST', 'SECTION', 'ROWS_TO_DO', 'SECTION_NOTE',
+export const PLACEHOLDERS = ['CHECKOUT', 'RUN', 'TESTS', 'RESULTS', 'CHECKLIST', 'SECTION', 'ROWS_TO_DO', 'SECTION_NOTE',
   'ROWS', 'LOG', 'MODEL', 'ADMIT', 'FIRST'];
 
 function unknownPlaceholders(text) {

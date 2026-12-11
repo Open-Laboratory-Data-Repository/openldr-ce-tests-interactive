@@ -118,7 +118,7 @@
     ],
     "mcpServers": {
       "cu-browser": {
-        "command": "{{CHECKOUT}}/docs/testing/vscreen/cu-browser",
+        "command": "{{TESTS}}/tools/cu-browser",
         "args": [],
         "env": {
           "CU_BROWSER_OUT": "{{RUN}}/browser"
@@ -128,7 +128,7 @@
         }
       },
       "cu-browser-2": {
-        "command": "{{CHECKOUT}}/docs/testing/vscreen/cu-browser",
+        "command": "{{TESTS}}/tools/cu-browser",
         "args": [
           "2"
         ],

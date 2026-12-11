@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { buildResults, stripChecklist } from '../src/results.mjs';
@@ -111,10 +112,10 @@ test('the limit is the sum of the open rows\' limits', () => {
 });
 
 test('an openldr server whose binary is missing is left out of the MCP config', () => {
-  const values = { CHECKOUT: `${RUN}/checkout`, RUN };
+  const values = { CHECKOUT: `${RUN}/checkout`, RUN, TESTS: '/tests' };
   const none = mcpConfig(folder.settings.run, values, () => false);
   assert.deepEqual(Object.keys(none.mcpServers), ['cu-browser', 'cu-browser-2']);
-  assert.deepEqual(none.mcpServers['cu-browser'], { command: `${RUN}/checkout/docs/testing/vscreen/cu-browser`, args: [], env: { CU_BROWSER_OUT: `${RUN}/browser` } });
+  assert.deepEqual(none.mcpServers['cu-browser'], { command: '/tests/tools/cu-browser', args: [], env: { CU_BROWSER_OUT: `${RUN}/browser` } });
   assert.deepEqual(none.mcpServers['cu-browser-2'].args, ['2']);
 });
 
@@ -168,4 +169,15 @@ test('a watched run gives the browsers the headed switch and this screen; other 
   assert.equal(cfg.mcpServers['cu-browser-2'].env.CU_BROWSER_HEADED, '1');
   assert.ok(!('env' in cfg.mcpServers['openldr-site']));
   assert.ok(!JSON.stringify(cfg).includes('"watch"'));
+});
+
+// The browsers start from this repo's own launcher, not the checkout's: a run tests a release tag,
+// and a tag older than the headed switch would make --watch show nothing (2026-12-11, section R).
+test('both browsers start from the tests repo launcher, which has the headed switch', () => {
+  const launcher = fileURLToPath(new URL('../tools/cu-browser', import.meta.url));
+  for (const k of ['cu-browser', 'cu-browser-2']) assert.equal(folder.settings.run.mcpServers[k].command, '{{TESTS}}/tools/cu-browser');
+  assert.ok(statSync(launcher).mode & 0o100, 'the launcher is executable');
+  const text = readFileSync(launcher, 'utf8');
+  assert.match(text, /CU_BROWSER_HEADED/);
+  assert.match(text, /@playwright\/mcp@0\.0\.80/);
 });

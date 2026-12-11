@@ -8,7 +8,8 @@
 // row, resume, a final stop, skip of the open row, and a note. run.json `control` reserves a transition
 // before its effect, so a restarted runner finishes it from that record exactly once.
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, chmodSync, renameSync, copyFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { constants } from 'node:os';
 import { parseChecklist } from './checklist.mjs';
 import { readScores, scoreKind, problems, rootStop, stoppedAt, unscoredIds, writeStoppedAt, restoreLostRows } from './results.mjs';
@@ -40,6 +41,9 @@ const STATES = {
 const OPERATOR = 'stopped by the operator';
 const PAGE_STOP = 'stopped from the page';
 const PAUSED = 'paused by the operator';
+
+// This repo's own folder: {{TESTS}} in the settings, where tools/cu-browser lives.
+export const TESTS_HOME = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // The operator's screen, for a watched run: only the variables a browser needs to open a window.
 export const SCREEN_VARS = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR'];
@@ -99,7 +103,7 @@ export async function runChecklist({
   const resultsPath = join(dir, 'results.md');
   const logPath = join(dir, 'progress.log');
   const eventsPath = join(dir, 'events.jsonl');
-  const values = { RUN: dir, CHECKOUT: join(dir, 'checkout') };
+  const values = { RUN: dir, CHECKOUT: join(dir, 'checkout'), TESTS: TESTS_HOME };
   const record = readRun(dir);
   const model = record.model ?? run.agents[agent].model;
   const sections = { ...(record.sections ?? {}) };

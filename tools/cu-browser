@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# cu-browser: the one web browser both computer-use testers use, as a browser tool (MCP server).
+#
+# Why it exists: a fresh install has a self-signed certificate, and the install guide says to
+# check it is your own install and then continue past the browser's warning. The built-in browser
+# of the Claude app lets no tool continue past it, so A3 could never pass (first Claude run,
+# 2026-12-03). This browser continues past certificate errors itself.
+#
+# Limits it is set up with:
+#   - It is told to open only this computer, and only on the test ports: the ports in the
+#     checklist's "Before each run", plus 3443, where the desktop app and the standalone share on
+#     the network. This computer counts by every name a tester may be shown: localhost, 127.0.0.1,
+#     its host name and its network addresses (P1, V4, W5 open it by those). Playwright says this
+#     list is not a security boundary. On 2026-12-04, opening https://example.com and a file:// page
+#     directly were both refused. That is what was checked, not a promise that nothing else is reached.
+#   - It may upload any file this user can read (E9 and E10 upload the licensed LOINC and SNOMED CT
+#     zips from where they are, and they may not be copied). The operator chose this on 2026-12-04.
+#   - It runs headless (no window on the operator's screen) with a profile kept in memory only.
+#     CU_BROWSER_HEADED=1 shows the window instead, on the screen DISPLAY names: `ti run --watch`
+#     sets both, so the operator can watch a run. Clicks still go to the page, not to the mouse.
+#   - Its version is pinned, so Claude and Codex drive the same browser.
+#
+# Two are registered: cu-browser and cu-browser-2. Each keeps its own sign-in, so the second
+# stands in for a second browser or a second PC (C8, P1, W5).
+#
+# The runner starts both from this file (settings.json: {{TESTS}}/tools/cu-browser), not from the
+# release checkout's docs/testing/vscreen/cu-browser: a run tests a release tag, and a tag older
+# than the headed switch would make `ti run --watch` show nothing (2026-12-11). Copied from
+# openldr_ce c5bdc77; keep the two the same when either changes.
+set -euo pipefail
+
+name="browser${1:+-$1}"
+hosts="localhost 127.0.0.1 $(hostname) $(hostname | tr '[:upper:]' '[:lower:]') $(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9.]+$' | tr '\n' ' ')"
+origins=""
+for host in $(echo "$hosts" | tr ' ' '\n' | sort -u); do
+  for port in 8081 8444 8082 8445 8083 8446 3100 3443; do
+    for scheme in http https; do origins="$origins;$scheme://$host:$port"; done
+  done
+done
+
+out="${CU_BROWSER_OUT:-$HOME/cu-runs/$name}"
+headless=--headless
+[ "${CU_BROWSER_HEADED:-}" = 1 ] && headless=
+
+exec npx -y @playwright/mcp@0.0.80 \
+  $headless --isolated --ignore-https-errors --allow-unrestricted-file-access \
+  --allowed-origins "${origins#;}" \
+  --output-dir "$out"

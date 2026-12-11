@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, appendFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
 import { setStoppedAt, stoppedAt } from '../src/results.mjs';
@@ -1328,4 +1329,9 @@ test('a root setup row that fails stops a partial run, as in a whole run', async
   assert.notEqual(r.code, 0);
   assert.equal(a.calls.length, 1);
   assert.doesNotMatch(runnerText(dir), /section B/);
+});
+
+test('the runner fills {{TESTS}} with this repo, where the browser launcher lives', async () => {
+  const { TESTS_HOME } = await import('../src/runner.mjs');
+  assert.equal(TESTS_HOME, fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, ''));
 });

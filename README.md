@@ -28,8 +28,8 @@ npm test
 | Command | What it does |
 |---------|--------------|
 | `ti serve` | Serves the page. See "The page" below. |
-| `ti run <checklist folder> --agent claude\|codex [--model <id>] [--rows <scope>] [--reuse\|--clean] [--keep-raw]` | Makes a run folder and runs the checklist, or only some rows, one section at a time. |
-| `ti resume <run folder> [--keep-raw]` | Goes on with a stopped, paused or failed run that can be resumed. |
+| `ti run <checklist folder> --agent claude\|codex [--model <id>] [--rows <scope>] [--reuse\|--clean] [--keep-raw] [--watch]` | Makes a run folder and runs the checklist, or only some rows, one section at a time. |
+| `ti resume <run folder> [--keep-raw] [--watch]` | Goes on with a stopped, paused or failed run that can be resumed. |
 | `ti stop <run folder>` | Asks the run's runner to stop. It stops the agent and keeps the run resumable. |
 | `ti status` | Lists the runs, whether their runner is alive, how many rows are scored, and the locks. |
 | `ti unlock <key>` or `ti unlock --stale` | Frees locks by hand, after you type `yes`. |
@@ -37,6 +37,8 @@ npm test
 | `ti admit <row>` | Used by the agent itself, from inside a run, before it starts a row. |
 
 `ti` here means `node bin/ti.mjs`.
+
+`--watch` shows the two test browsers as windows on this computer's screen instead of running them headless. It needs DISPLAY or WAYLAND_DISPLAY, so start it from a terminal on the desktop. Watch, but do not click in the windows or close them. The browsers start from this repo's `tools/cu-browser`, not from the release checkout, so it works for any release.
 
 Exit codes of `ti run` and `ti resume`: 0 finished, 1 failed (a section unfinished after two tries,
 or broken results), 2 stopped by you, 3 a root row failed, 4 the tester filled "Stopped at", 5 paused
