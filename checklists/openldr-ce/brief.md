@@ -166,3 +166,8 @@ Rules for the screen:
 
 Nobody helps during the run. A row that needs the operator scores FAIL. If your session ends before
 the section's last row, the next session resumes from the first unscored row.
+
+A step your own session will not run without approval is not the same as a row that needs the
+operator. Your shell refuses to delete a folder under `~/cu-test` (row U6) and no rule can allow it.
+Then score the row by its "Pass when" column, and write in the note which folder is left. The runner
+removes `~/cu-test` before the next clean run.

@@ -271,11 +271,18 @@ async function composeItems(env, deps, blockers, host) {
     if (members.some((c) => !c.dir)) { blockers.push(`compose project ${project} has a container with no working folder, so it is not removed`); continue; }
     const outside = [...new Set(members.filter((c) => !inInstall(c)).map((c) => c.dir))];
     if (outside.length) { blockers.push(`compose project ${project} also has containers outside the install (in ${outside.join(', ')}), so it is not removed`); continue; }
-    if (new Set(members.map((c) => `${c.dir}\0${c.configFiles.join('\0')}`)).size > 1) {
-      blockers.push(`compose project ${project} has containers in more than one folder or config, so it is not removed`);
+    if (new Set(members.map((c) => c.dir)).size > 1) {
+      blockers.push(`compose project ${project} has containers in more than one folder, so it is not removed`);
       continue;
     }
-    const { dir, configFiles } = members[0];
+    // One folder, but the containers may name different configs: a self-update adds an overlay file, and only the
+    // containers it recreated name it. compose down then gets every file any member names, the longest list first,
+    // so the base file keeps its place ahead of the overlays.
+    const { dir } = members[0];
+    const configFiles = [];
+    for (const c of [...members].sort((a, b) => b.configFiles.length - a.configFiles.length)) {
+      for (const f of c.configFiles) if (!configFiles.includes(f)) configFiles.push(f);
+    }
     if (!configFiles.length) { blockers.push(`compose project ${project} names no config file, so it is not removed`); continue; }
     const configHashes = configFiles.map((f) => deps.fileHash(f));
     const unread = configFiles.find((f, i) => !configHashes[i]);
@@ -408,7 +415,7 @@ async function removeChecked(env, token, deps) {
     if (JSON.stringify(now) !== JSON.stringify(item)) { ok = record(`docker compose down -v of project ${item.project} in ${item.dir}: it changed since the preview, not run`, 1); break; }
     if (!(await clear())) { ok = false; break; }
     const files = item.configFiles.flatMap((f) => ['-f', f]);
-    ok = record(`docker compose down -v of project ${item.project} in ${item.dir}`, await deps.run('docker', ['compose', '-p', item.project, ...files, 'down', '-v'], { cwd: item.dir, dockerHost: plan.docker }));
+    ok = record(`docker compose down -v of project ${item.project} in ${item.dir}`, await deps.run('docker', ['compose', '-p', item.project, ...files, '--profile', '*', 'down', '-v'], { cwd: item.dir, dockerHost: plan.docker }));
     if (!ok) break;
   }
   if (ok) {

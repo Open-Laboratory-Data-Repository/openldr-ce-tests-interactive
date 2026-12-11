@@ -269,8 +269,8 @@ test('a fresh token takes compose down in each project, then removes each path, 
   const site = join(w.at('install'), 'site');
   const central = join(w.at('install'), 'central');
   assert.deepEqual(w.calls.run, [
-    ['docker', ['compose', '-p', 'site', '-f', join(site, 'compose.yml'), 'down', '-v'], site],
-    ['docker', ['compose', '-p', 'central', '-f', join(central, 'compose.yml'), 'down', '-v'], central],
+    ['docker', ['compose', '-p', 'site', '-f', join(site, 'compose.yml'), '--profile', '*', 'down', '-v'], site],
+    ['docker', ['compose', '-p', 'central', '-f', join(central, 'compose.yml'), '--profile', '*', 'down', '-v'], central],
   ]);
   assert.deepEqual(w.calls.rm, [w.at('install'), w.at('data')]);
   assert.deepEqual(r.left, []);
@@ -388,7 +388,22 @@ test('a project with a member outside the install, or in another folder, is a bl
   assert.deepEqual(plan.items.filter((i) => i.kind === 'compose').map((i) => i.project), ['central']);
   const v = world({ present: ['install'] });
   v.containers.push({ id: 'ggg', name: 'site-x-1', project: 'site', dir: join(v.at('install'), 'central'), configFiles: [join(v.at('install'), 'central', 'compose.yml')] });
-  assert.deepEqual((await removalPlan(v.env, v.deps)).blockers, ['compose project site has containers in more than one folder or config, so it is not removed']);
+  assert.deepEqual((await removalPlan(v.env, v.deps)).blockers, ['compose project site has containers in more than one folder, so it is not removed']);
+});
+
+test('a project whose containers share a folder but name different configs is removed with every config', async () => {
+  // The site install's self-update adds docker-compose.updater.yml: the containers it recreates name both files,
+  // the ones it left alone name only the first (checklist row X1).
+  const w = world({ present: ['install'] });
+  const site = join(w.at('install'), 'site');
+  const extra = join(site, 'compose.updater.yml');
+  w.hashes.set(extra, 'h-updater');
+  w.containers.find((c) => c.id === 'ccc').configFiles = [join(site, 'compose.yml'), extra];
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, []);
+  const item = plan.items.find((i) => i.kind === 'compose' && i.project === 'site');
+  assert.deepEqual(item.configFiles, [join(site, 'compose.yml'), extra]);
+  assert.deepEqual(item.configHashes, ['h-site', 'h-updater']);
 });
 
 test('containers outside every install folder are left out of the plan', async () => {
