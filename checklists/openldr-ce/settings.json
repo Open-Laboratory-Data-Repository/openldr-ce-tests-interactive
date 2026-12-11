@@ -122,6 +122,9 @@
         "args": [],
         "env": {
           "CU_BROWSER_OUT": "{{RUN}}/browser"
+        },
+        "watch": {
+          "CU_BROWSER_HEADED": "1"
         }
       },
       "cu-browser-2": {
@@ -131,6 +134,9 @@
         ],
         "env": {
           "CU_BROWSER_OUT": "{{RUN}}/browser-2"
+        },
+        "watch": {
+          "CU_BROWSER_HEADED": "1"
         }
       },
       "openldr-site": {

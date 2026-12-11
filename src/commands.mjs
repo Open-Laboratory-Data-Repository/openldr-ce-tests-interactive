@@ -114,14 +114,14 @@ const pids = (list) => list.map((pid) => `PID ${pid}`).join(', ');
 
 // Runs the checklist on a prepared run folder, then frees the locks unless the run still holds the
 // environment: paused, a survivor, or any process of the run still alive.
-async function drive({ dir, id, agent, home, owner, keepRaw, roots, deps }) {
+async function drive({ dir, id, agent, home, owner, keepRaw, watch = false, roots, deps }) {
   const say = deps.out;
   const controller = new AbortController();
   const off = deps.onStopSignal(() => controller.abort());
   let result = null;
   let error = null;
   try {
-    result = await deps.runChecklist({ dir, agent, home, kitBusy: deps.kitBusy, signal: controller.signal, keepRaw });
+    result = await deps.runChecklist({ dir, agent, home, kitBusy: deps.kitBusy, signal: controller.signal, keepRaw, watch });
   } catch (e) {
     error = e;
   } finally {
@@ -201,7 +201,12 @@ function refuseRun(deps, text) {
 
 // rows: "B, C2" or null for the whole checklist. install: clean, reuse, or both (both switches given, refused).
 // by: who started it, "local" or "tailscale:<name>".
-export async function cmdRun({ checklistDir, agent, model, rows = null, install = 'clean', by = 'local', keepRaw = false, roots, deps }) {
+// --watch shows the browsers on the operator's screen, so it needs one.
+const NO_SCREEN = '--watch needs a screen: neither DISPLAY nor WAYLAND_DISPLAY is set. Run it from a terminal on the desktop.';
+const hasScreen = (env) => Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+
+export async function cmdRun({ checklistDir, agent, model, rows = null, install = 'clean', by = 'local', keepRaw = false, watch = false, env = process.env, roots, deps }) {
+  if (watch && !hasScreen(env)) return refuseRun(deps, NO_SCREEN);
   if (install === 'both') return refuseRun(deps, 'Choose --reuse or --clean, not both.');
   if (by !== 'local' && !/^tailscale:\S+$/.test(by)) return refuseRun(deps, 'Not started: --by must be local or tailscale:<name>.');
   const plan = runPlan({ checklistDir, rows, install, deps });
@@ -259,7 +264,7 @@ export async function cmdRun({ checklistDir, agent, model, rows = null, install 
     return refuseRun(deps, inTheWayText(now));
   }
   writeRun(made.dir, { owner, preflight: { probe: 'pass', kit: run.environment ? 'idle' : 'not checked', environment: install === 'reuse' ? 'reused' : 'clean', locks: keys } });
-  return drive({ dir: made.dir, id: made.id, agent, home, owner, keepRaw, roots, deps });
+  return drive({ dir: made.dir, id: made.id, agent, home, owner, keepRaw, watch, roots, deps });
 }
 
 // A stop from the page whose agent left a process behind. Stopped at waits until no process of the run can
@@ -284,7 +289,8 @@ function finishFinalStop({ dir, id, record, roots, deps }) {
   return refuse(deps, 'This run was stopped from the page, so it cannot be resumed. Stopped at is now written in its results, and its locks are free.');
 }
 
-export async function cmdResume({ runDir, keepRaw = false, roots, deps }) {
+export async function cmdResume({ runDir, keepRaw = false, watch = false, env = process.env, roots, deps }) {
+  if (watch && !hasScreen(env)) return refuse(deps, NO_SCREEN);
   const where = runFolderOf(runDir, roots);
   if (where.error) return refuse(deps, where.error);
   const { dir, id } = where;
@@ -313,7 +319,7 @@ export async function cmdResume({ runDir, keepRaw = false, roots, deps }) {
   if (!r.ok) return refuse(deps, `Not resumed: the locks cannot be taken back: ${r.reason}`);
   writeRun(dir, { owner, survivors: [] });
   deps.out(dir);
-  return drive({ dir, id, agent, home, owner, keepRaw, roots, deps });
+  return drive({ dir, id, agent, home, owner, keepRaw, watch, roots, deps });
 }
 
 export async function cmdStop({ runDir, roots, deps }) {

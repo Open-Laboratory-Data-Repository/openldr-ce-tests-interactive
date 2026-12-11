@@ -81,13 +81,16 @@ export function sectionMinutes(timeLimits, todo) {
 
 // The run's MCP servers, filled with the run's values. A server marked ifExists is left out while its
 // command is missing (the kit added an openldr server only once that install existed).
-export function mcpConfig(run, values, exists = existsSync) {
+// screen: on a watched run (ti run --watch), the operator's display variables. A server with "watch"
+// in the settings then gets those variables and its own watch env, so its browser shows a window.
+export function mcpConfig(run, values, exists = existsSync, screen = null) {
   const mcpServers = {};
   for (const [name, s] of Object.entries(run.mcpServers ?? {})) {
     const command = expandHome(fill(s.command, values));
     if (s.ifExists && !exists(command)) continue;
     const server = { command, args: (s.args ?? []).map((a) => fill(String(a), values)) };
     if (s.env) server.env = Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, fill(String(v), values)]));
+    if (screen && s.watch) server.env = { ...server.env, ...Object.fromEntries(Object.entries(s.watch).map(([k, v]) => [k, fill(String(v), values)])), ...screen };
     mcpServers[name] = server;
   }
   return { mcpServers };

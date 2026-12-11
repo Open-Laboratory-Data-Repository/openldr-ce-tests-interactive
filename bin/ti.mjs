@@ -2,9 +2,9 @@
 // ti serve [--port 7090] [--kit ~/cli-run] [--checklist checklists/openldr-ce] [--checklists checklists] [--state ~/tests-interactive/state]
 //          [--evidence open|held|strict]
 //          [--runs ~/tests-interactive/runs] [--operator ~/tests-interactive/operator]
-// ti run <checklist folder> --agent claude|codex [--model <id>] [--rows <scope>] [--reuse|--clean] [--keep-raw]
+// ti run <checklist folder> --agent claude|codex [--model <id>] [--rows <scope>] [--reuse|--clean] [--keep-raw] [--watch]
 //        [--runs <dir>] [--operator <dir>] [--kit <dir>]   (the page server passes its own)
-// ti resume <run folder> [--keep-raw]
+// ti resume <run folder> [--keep-raw] [--watch]
 // ti stop <run folder>
 // ti status
 // ti unlock <key> | --stale
@@ -18,8 +18,8 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const home = (p) => (p === '~' ? homedir() : p.startsWith('~/') ? resolve(homedir(), p.slice(2)) : resolve(p));
 const USAGE = `usage:
   ti serve [--port 7090] [--kit ~/cli-run] [--checklist checklists/openldr-ce] [--checklists checklists] [--state ~/tests-interactive/state] [--evidence open|held|strict] [--runs ~/tests-interactive/runs] [--operator ~/tests-interactive/operator]
-  ti run <checklist folder> --agent claude|codex [--model <id>] [--rows <scope>] [--reuse|--clean] [--keep-raw] [--runs <dir>] [--operator <dir>] [--kit <dir>]
-  ti resume <run folder> [--keep-raw]
+  ti run <checklist folder> --agent claude|codex [--model <id>] [--rows <scope>] [--reuse|--clean] [--keep-raw] [--watch] [--runs <dir>] [--operator <dir>] [--kit <dir>]
+  ti resume <run folder> [--keep-raw] [--watch]
   ti stop <run folder>
   ti status
   ti unlock <key> | --stale
@@ -69,16 +69,16 @@ if (command === 'serve') {
   let code;
   try {
     if (command === 'run') {
-      const { words, opts } = parse(rest, { options: ['agent', 'model', 'rows', 'by', 'runs', 'operator', 'kit'], flags: ['keep-raw', 'reuse', 'clean'] });
+      const { words, opts } = parse(rest, { options: ['agent', 'model', 'rows', 'by', 'runs', 'operator', 'kit'], flags: ['keep-raw', 'reuse', 'clean', 'watch'] });
       if (words.length !== 1 || !['claude', 'codex'].includes(opts.agent)) fail();
       const install = opts.reuse && opts.clean ? 'both' : opts.reuse ? 'reuse' : 'clean';
       roots = c.expandRoots({ runs: opts.runs && home(opts.runs), operator: opts.operator && home(opts.operator) });
       if (opts.kit) deps = c.realDeps({ kitDir: home(opts.kit) });
-      code = await c.cmdRun({ checklistDir: home(words[0]), agent: opts.agent, model: opts.model, rows: opts.rows ?? null, install, by: opts.by ?? 'local', keepRaw: Boolean(opts['keep-raw']), roots, deps });
+      code = await c.cmdRun({ checklistDir: home(words[0]), agent: opts.agent, model: opts.model, rows: opts.rows ?? null, install, by: opts.by ?? 'local', keepRaw: Boolean(opts['keep-raw']), watch: Boolean(opts.watch), roots, deps });
     } else if (command === 'resume') {
-      const { words, opts } = parse(rest, { flags: ['keep-raw'] });
+      const { words, opts } = parse(rest, { flags: ['keep-raw', 'watch'] });
       if (words.length !== 1) fail();
-      code = await c.cmdResume({ runDir: home(words[0]), keepRaw: Boolean(opts['keep-raw']), roots, deps });
+      code = await c.cmdResume({ runDir: home(words[0]), keepRaw: Boolean(opts['keep-raw']), watch: Boolean(opts.watch), roots, deps });
     } else if (command === 'stop') {
       const { words } = parse(rest);
       if (words.length !== 1) fail();

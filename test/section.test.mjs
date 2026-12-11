@@ -160,3 +160,12 @@ test('a resumed section under reuse gets no preflight extra', () => {
   assert.equal(p.includes(notes.resumeExtra.A.trim()), false);
   assert.match(p, /REUSE-NOTE/);
 });
+
+test('a watched run gives the browsers the headed switch and this screen; other servers get nothing', () => {
+  const screen = { DISPLAY: ':0', XAUTHORITY: '/run/user/1000/xauth' };
+  const cfg = mcpConfig(folder.settings.run, { CHECKOUT: `${RUN}/checkout`, RUN }, () => true, screen);
+  assert.deepEqual(cfg.mcpServers['cu-browser'].env, { CU_BROWSER_OUT: `${RUN}/browser`, CU_BROWSER_HEADED: '1', DISPLAY: ':0', XAUTHORITY: '/run/user/1000/xauth' });
+  assert.equal(cfg.mcpServers['cu-browser-2'].env.CU_BROWSER_HEADED, '1');
+  assert.ok(!('env' in cfg.mcpServers['openldr-site']));
+  assert.ok(!JSON.stringify(cfg).includes('"watch"'));
+});

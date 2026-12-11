@@ -603,3 +603,17 @@ test('run frees its locks and fails its folder when the second install check thr
   assert.equal(readRun(dir).state, 'failed');
   assert.match(readRun(dir).failure, /the install could not be checked again: docker did not answer/);
 });
+
+test('run --watch and resume --watch hand watch to the runner, and refuse without a screen', async () => {
+  const w = world();
+  assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', watch: true, env: { DISPLAY: ':0' }, roots: w.roots, deps: w.deps }), 0);
+  assert.equal(w.calls.runner[0].watch, true);
+  const w2 = world();
+  assert.equal(await cmdRun({ checklistDir: checklistDir(), agent: 'claude', watch: true, env: {}, roots: w2.roots, deps: w2.deps }), REFUSED);
+  assert.match(w2.text(), /--watch needs a screen/);
+  assert.equal(w2.calls.runner.length, 0);
+  const w3 = world();
+  const { dir } = madeRun(w3, { patch: { state: 'stopped', resumable: true } });
+  assert.equal(await cmdResume({ runDir: dir, watch: true, env: { WAYLAND_DISPLAY: 'wayland-0' }, deps: w3.deps, roots: w3.roots }), 0);
+  assert.equal(w3.calls.runner[0].watch, true);
+});

@@ -41,6 +41,10 @@ const OPERATOR = 'stopped by the operator';
 const PAGE_STOP = 'stopped from the page';
 const PAUSED = 'paused by the operator';
 
+// The operator's screen, for a watched run: only the variables a browser needs to open a window.
+export const SCREEN_VARS = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR'];
+export const screenOf = (env) => Object.fromEntries(SCREEN_VARS.filter((k) => typeof env[k] === 'string' && env[k] !== '').map((k) => [k, env[k]]));
+
 const readOrEmpty = (p) => { try { return readFileSync(p, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } };
 
 // Bytes of a file from an offset; a file that shrank is read again from the start.
@@ -85,7 +89,7 @@ function refusalCode(reason) {
 
 export async function runChecklist({
   dir, agent, home, startAgent = realStartAgent, kitBusy = () => null, signal, pollMs = 2000, exitWaitMs = EXIT_WAIT_MS,
-  now = () => new Date(), base = process.env, keepRaw = false,
+  now = () => new Date(), base = process.env, keepRaw = false, watch = false,
 }) {
   const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
   const run = settings.run;
@@ -322,7 +326,7 @@ export async function runChecklist({
       say(`section ${L} try ${st.tries + 1} start: ${todo.join(', ')}`, log);
 
       // The command, as the kit builds it: the MCP config of this moment, and only folders that exist.
-      const cfg = mcpConfig(run, values);
+      const cfg = mcpConfig(run, values, existsSync, watch ? screenOf(base) : null);
       const addDirs = (run.addDirs ?? []).map((d) => expandHome(fill(d, values))).filter((d) => existsSync(d));
       const a = run.agents[agent];
       let cmd;
