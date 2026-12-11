@@ -32,6 +32,8 @@ screen, and how to keep your place.
 - Scratch environment on this computer (the operator's Linux box). Everything runs here: both
   OpenLDR server installs (site and central), the desktop app, the standalone launcher, SQL Server.
   It can be wiped and reinstalled between runs. Make whatever users, data and settings a step needs.
+- A restart can end your sign-in, in the browser, the CLI or MCP. Signing in again with the run's own
+  test users is part of the run, not help. Do not score a row FAIL only because a session ended.
 - No help from the operator during a run, from install to the last row. If the tester needs the
   operator for anything (a password, a click, a fix), that row is FAIL for the tester. Host
   preparation agreed before the run, the same for both testers, is not help.
@@ -40,13 +42,13 @@ screen, and how to keep your place.
   taken by another container, so every install here uses its own ports (below). Stop and remove only
   what a run itself started.
 - Each run starts from a clean machine and writes its scores in its own column.
-- Both runs use the same inputs, so the scores compare: OpenLDR 0.1.23 (installer `--version 0.1.23`,
-  desktop app and launcher 0.1.23), the installer flags below, the same plugin and content-pack
+- Both runs use the same inputs, so the scores compare: OpenLDR 0.1.25 (installer `--version 0.1.25`,
+  desktop app and launcher 0.1.25), the installer flags below, the same plugin and content-pack
   versions, and the input files listed in `docs/testing/fixtures/README.md`. Record them in "Where a
   run is".
-- Install flags (Claude's call): the site is `install.sh --version 0.1.23 --auth local --seedless --dir ~/cu-test/site
+- Install flags (Claude's call): the site is `install.sh --version 0.1.25 --auth local --seedless --dir ~/cu-test/site
   --http-port 8081 --https-port 8444`, so A7 tests loading sample data. Section R adds central:
-  `install.sh --version 0.1.23 --auth keycloak --dir ~/cu-test/central --http-port 8082 --https-port 8445`, because
+  `install.sh --version 0.1.25 --auth keycloak --dir ~/cu-test/central --http-port 8082 --https-port 8445`, because
   enrolling a site needs Keycloak. Change a port only if it is taken, and record the change.
 - Each row gets at most 15 minutes, except the LOINC and SNOMED CT imports (E9, E10), which get
   90 minutes each. Past that, score it FAIL ("ran out of time") unless OpenLDR is at fault.
@@ -67,6 +69,11 @@ A failure in any other row, A7 included, blocks only the rows whose Needs list i
 FAIL or BUG, stop the run there, write the reason, and mark nothing else. Otherwise mark every row
 that needs it, directly or through another row, BLOCKED and carry on.
 
+Look before you click. Take a screenshot before you use a button or a `⋯` menu, and use it only if a
+person could see it there. An action that shows only while the mouse is over it, or that you can reach
+only through the page's structure, is `BUG: hidden control` (say where). People found Save as dataset
+missing on 2026-12-11 for this reason, while K3, K6 and K7 had passed.
+
 A step is PASS only when every part of "Pass when" holds. Partly working is BUG (or FAIL), with the
 reason.
 
@@ -75,14 +82,14 @@ reason.
 Check these and write the result in "Where a run is". If one is missing, do not start: it is a
 setup gap, not a score.
 
-- OpenLDR 0.1.23 is published (GitHub release `v0.1.23`, images `:0.1.23`) and signed with the
+- OpenLDR 0.1.25 is published (GitHub release `v0.1.25`, images `:0.1.25`) and signed with the
   release key trusted in `packages/core/src/release-keys.ts`. Its desktop app is expected to start
   (the 0.1.17 and 0.1.18 apps do not); V2 checks it.
-- The fixtures in this checkout match the release: `git diff --stat v0.1.23 HEAD -- examples
+- The fixtures in this checkout match the release: `git diff --stat v0.1.25 HEAD -- examples
   apps/web/public/docs-samples` prints nothing. Write the result in "Where a run is".
-- OpenLDR 0.1.24 is published and signed with the same key: the update rows (V6, X2) update 0.1.23
-  to it. The refusal row (X3) needs no newer release. Every fresh install names `--version 0.1.23`, so
-  nothing starts on 0.1.24 by default; record the installed version before V6 and X2.
+- OpenLDR 0.1.26 is published and signed with the same key: the update rows (V6, X2) update 0.1.25
+  to it. The refusal row (X3) needs no newer release. Every fresh install names `--version 0.1.25`, so
+  nothing starts on 0.1.26 by default; record the installed version before V6 and X2.
 - Ports free on this computer: 8081, 8444 (site), 8082, 8445 (central), 8083, 8446 (SQL Server
   evaluation install), 3100 (standalone launcher). The operator's dev API already uses 3000.
 - `~/cu-runs/<tester>.log` is empty or moved aside, so `cu-watch` reads only this run.
@@ -123,6 +130,10 @@ On 2026-12-11 the release under test moved from 0.1.19 to 0.1.23, and the update
 0.1.20 to 0.1.24, so the next run tests the I7, U4 and T2 fixes. The Dec 4 scores and the
 run record above were given on 0.1.19.
 
+On 2026-12-11 the release under test moved again, from 0.1.23 to 0.1.25, and the update target
+from 0.1.24 to 0.1.26, so the next run tests the dataset widget (Y2), backups and restore, and the
+sync lock fixes.
+
 Run order is the order of this file. "Needs" lists the rows a row depends on; A rows are needed by
 everything.
 
@@ -133,7 +144,7 @@ everything.
 | ID | Step | Pass when | Needs | Claude | Codex |
 |----|------|-----------|-------|--------|-------|
 | A1 | Prepare the host as the web guide "Install" says (Linux, Docker). **root** | Docker runs; the host meets "Requirements". | | PASS | PASS |
-| A2 | Install the server edition: `install.sh --version 0.1.23 --auth local --seedless` with the folder and ports below. **root** | The installer finishes with no error and prints the address. | A1 | PASS | PASS |
+| A2 | Install the server edition: `install.sh --version 0.1.25 --auth local --seedless` with the folder and ports below. **root** | The installer finishes with no error and prints the address. | A1 | PASS | PASS |
 | A3 | Open Studio at the printed address in a browser. **root** | The Studio sign-in or setup page shows. The certificate warning, if any, is handled as the guide says. | A2 | PASS | PASS |
 | A4 | Get a setup code (`openldr auth setup-code`) and create the first administrator. **root** | The admin is created and lands in Studio. | A3 | PASS | PASS |
 | A5 | Sign out, then sign in again as the admin. **root** | Sign-in works; the dashboard shows. | A4 | PASS | PASS |
@@ -324,7 +335,7 @@ E9 and E10 come first. E1 and E2 browse the ontology, and only these imports loa
 |----|------|-----------|-------|--------|-------|
 | N1 | Add a PostgreSQL connection to the site install's own analytics database (details as the in-app guide "Connectors" says where to find them); test it. | The test passes. | A5 | PASS | PASS |
 | N2 | Change its settings; disable it; enable it again. | Each works. | N1 | PASS | PASS |
-| N3 | Make the SQL Server evaluation install from the web guide "Install" (Try SQL Server for evaluation) as its own install: `--version 0.1.23 --dir ~/cu-test/mssql`, ports 8083/8446. In that install's own Studio, add a SQL Server connection to its SQL Server with the settings the installer gave it: host `mssql`, port 1433, database `openldr_target`, user `sa`, the password the installer printed, Encrypt off and Trust server certificate on (these two apply to this evaluation SQL Server only). Diagnose it. Then stop and remove the evaluation install. | The diagnosis shows each check passing; the evaluation install is gone afterwards. | N1 | FAIL: evaluation install made (8083/8446) and removed, but the site cannot reach its SQL Server: diagnosis stops at Server name, ENOTFOUND mssql, as the web guide Install now says it will; the row cannot pass from another install (N3-sql-diagnose.png) | FAIL: The evaluation install started. Site connector Diagnose stopped at Server name with "getaddrinfo ENOTFOUND mssql", as the Install guide says it will across installs. Removed the evaluation install and its volumes. N3-server-name.png. |
+| N3 | Make the SQL Server evaluation install from the web guide "Install" (Try SQL Server for evaluation) as its own install: `--version 0.1.25 --dir ~/cu-test/mssql`, ports 8083/8446. In that install's own Studio, add a SQL Server connection to its SQL Server with the settings the installer gave it: host `mssql`, port 1433, database `openldr_target`, user `sa`, the password the installer printed, Encrypt off and Trust server certificate on (these two apply to this evaluation SQL Server only). Diagnose it. Then stop and remove the evaluation install. | The diagnosis shows each check passing; the evaluation install is gone afterwards. | N1 | FAIL: evaluation install made (8083/8446) and removed, but the site cannot reach its SQL Server: diagnosis stops at Server name, ENOTFOUND mssql, as the web guide Install now says it will; the row cannot pass from another install (N3-sql-diagnose.png) | FAIL: The evaluation install started. Site connector Diagnose stopped at Server name with "getaddrinfo ENOTFOUND mssql", as the Install guide says it will across installs. Removed the evaluation install and its volumes. N3-server-name.png. |
 | N4 | Add a second, throwaway connection and remove it. | It is gone; the first one is untouched. | N1 | PASS | PASS |
 
 ## O. Marketplace, plugins and profile packs
@@ -365,7 +376,7 @@ enrolling a site needs Keycloak client administration (in-app guide "Distributed
 
 | ID | Step | Pass when | Needs | Claude | Codex |
 |----|------|-----------|-------|--------|-------|
-| R0 | Install central: `install.sh --version 0.1.23 --auth keycloak --dir <other folder> --http-port <n> --https-port <n>`; sign in to its Studio as its admin. | Central's Studio opens and its Sites page loads. Setup only: a missing service here is FAIL, not BUG, unless OpenLDR is at fault. | A1 | PASS | PASS (0.1.19 with Keycloak, changed the initial password and opened Settings > Sites) |
+| R0 | Install central: `install.sh --version 0.1.25 --auth keycloak --dir <other folder> --http-port <n> --https-port <n>`; sign in to its Studio as its admin. | Central's Studio opens and its Sites page loads. Setup only: a missing service here is FAIL, not BUG, unless OpenLDR is at fault. | A1 | PASS | PASS (0.1.19 with Keycloak, changed the initial password and opened Settings > Sites) |
 | R1 | At central, enroll the site with the Central URL `https://host.docker.internal:8445` (central is on this computer; in-app guide "Distributed sync", "Central on the same computer"). | The enrollment values show once. | R0 | PASS | PASS (enrolled codex-site; the one-time credential sheet showed client ID, secret, issuer and central URL) |
 | R2 | At the site, trust central's certificate (Settings > Network), then enter the values in Distributed sync, with `localhost` in the OIDC issuer URL changed to `host.docker.internal`; save. | Sync runs; Activity shows no error. | R1 | PASS | PASS (trusted central's matching certificate, pushed 259 and pulled 44 records, both marked synced) |
 | R3 | At central, see the site's health. | The site shows its version and last report. | R2 | PASS | PASS (central Sites showed Healthy, version 0.1.19 and its last report) |
@@ -398,12 +409,12 @@ enrolling a site needs Keycloak client administration (in-app guide "Distributed
 
 | ID | Step | Pass when | Needs | Claude | Codex |
 |----|------|-----------|-------|--------|-------|
-| V1 | Install the desktop app 0.1.23 with the Linux command in the web guide "Desktop app", in its one-version form (`\| bash -s -- --version 0.1.23`). | The installer finishes and the app is installed. On this computer it asks for the administrator password once (AppArmor profile); see "Host preparation" below. | A1 | PASS | PASS (Linux installer verified the checksum and installed 0.1.19 without prompting for sudo) |
+| V1 | Install the desktop app 0.1.25 with the Linux command in the web guide "Desktop app", in its one-version form (`\| bash -s -- --version 0.1.25`). | The installer finishes and the app is installed. On this computer it asks for the administrator password once (AppArmor profile); see "Host preparation" below. | A1 | PASS | PASS (Linux installer verified the checksum and installed 0.1.19 without prompting for sudo) |
 | V2 | Start the virtual screen (`vscreen start`). First run: start the app on it (`vscreen run` with the app's command from the guide); it starts its own OpenLDR; sign in. | Studio shows in the app window on the virtual screen. | V1 | PASS | PASS (first-run code was filled by the app, admin signed in to Studio; desktop selected local port 46875 because 3000 is occupied) |
 | V3 | The window and the tray: hide to tray, open again, quit from the tray. | Each works as the guide says. | V2 | PASS | PASS (window closed to tray, reopened from Open OpenLDR, and Quit stopped the launcher on 46875) |
 | V4 | Share on the lab network from the tray; open the shown address in a browser. | Studio opens there. | V2 | PASS | PASS (tray showed https://fredrick-station:3443/studio/ and the second browser opened Studio there) |
 | V5 | Connect mode: change the app to connect to the site server from section A; check its certificate. | The app shows the site's Studio. | V2, A5 | PASS | PASS (compared all SHA-256 fingerprint pairs with the site certificate, accepted the match, and signed in to the site's Reports page) |
-| V6 | Update the app from 0.1.23 to 0.1.24 (web guide "Update"). | The app updates and starts on 0.1.24. | V2 | PASS | PASS (installer replaced 0.1.19 with 0.1.20. Switched the app back to local mode and confirmed Studio opened and last-version.json read 0.1.20) |
+| V6 | Update the app from 0.1.25 to 0.1.26 (web guide "Update"). | The app updates and starts on 0.1.26. | V2 | PASS | PASS (installer replaced 0.1.19 with 0.1.20. Switched the app back to local mode and confirmed Studio opened and last-version.json read 0.1.20) |
 | V7 | Lock this PC to OpenLDR: lock with a PIN; check that closing the window does nothing; unlock with `Ctrl+Shift+L` and the PIN; check a wrong PIN is refused; quit. Then check the app no longer starts at sign-in: no OpenLDR entry is left in `~/.config/autostart/`. | Each part works as the guide says, and no autostart entry is left. If one is left, remove it and write BUG. | V2 | BUG: lock, close, Ctrl+Shift+L, wrong PIN and unlock worked, but locking turned Start when I sign in on (it was off) and it stayed on after unlock and quit, leaving ~/.config/autostart/openldr-desktop.desktop (removed by hand; V7-autostart-still-ticked.png, V7-leftover-autostart.desktop) | BUG: tray Lock this PC to OpenLDR kept the window open on Alt+F4. Ctrl+Shift+L opened Unlock, a wrong PIN showed That PIN is not right, and the right PIN unlocked. Start when I sign in stayed checked after unlock and Quit left an autostart entry, which I removed (V7-autostart-checked-after-unlock.png, V7-leftover-autostart.desktop). |
 | V8 | Remove the app as the guide says, then delete its data folder as the guide's "Where the data is" says, so W starts clean. Stop the virtual screen (`vscreen stop`). | The app is gone and its data folder too. Removing the app also tries to remove the AppArmor profile with `sudo`; without a password that part ends with a warning and the profile stays. That warning is expected: score on the app and its data folder. | V1 | PASS (AppArmor profile removal ended with the expected sudo warning) | PASS (app and its scratch data removed, no listeners on 46875 or 3443, virtual screen stopped. AppArmor removal gave the expected sudo warning) |
 
@@ -411,7 +422,7 @@ enrolling a site needs Keycloak client administration (in-app guide "Distributed
 
 | ID | Step | Pass when | Needs | Claude | Codex |
 |----|------|-----------|-------|--------|-------|
-| W1 | Build it as the web guide "Standalone" says (clone to `~/cu-test/standalone`, then `git checkout v0.1.23`, install, build). | The build finishes. | A1 | PASS | PASS (checked out v0.1.19, installed the frozen lockfile, and both Studio and launcher builds exited 0) |
+| W1 | Build it as the web guide "Standalone" says (clone to `~/cu-test/standalone`, then `git checkout v0.1.25`, install, build). | The build finishes. | A1 | PASS | PASS (checked out v0.1.19, installed the frozen lockfile, and both Studio and launcher builds exited 0) |
 | W2 | Before the first start, set the launcher's port to 3100 as "Change a setting" says (3000 is the operator's dev API). Start OpenLDR; find the data folder; create the first admin; sign in. | Studio opens on port 3100. | W1, V8 | PASS | PASS (started on 3100 using --port, created and signed in as admin, and status identified the launcher data folder) |
 | W3 | Check, stop and restart it. | Each command does what the guide says. | W2 | PASS | PASS (status said running, stop said Stopped, status returned 3 while stopped, and restart restored port 3100) |
 | W4 | Run a CLI command against it; change a setting. | Both work. | W2 | PASS | PASS (launcher CLI identified codex.standalone and changed FHIR validation from high to medium) |
@@ -425,9 +436,9 @@ active, because the revoke and the danger-zone rows come after this section.
 
 | ID | Step | Pass when | Needs | Claude | Codex |
 |----|------|-----------|-------|--------|-------|
-| X1 | Add the Docker self-update helper to the site install: `install.sh --version 0.1.23 --self-update --dir ~/cu-test/site` (with the site's ports and install settings). | The helper runs beside the site's services. | A2 | PASS | PASS (Compose showed updater 0.1.19 running alongside the healthy site API on 0.1.19) |
-| X2 | At central, put OpenLDR 0.1.24 in the site's plan; approve it at the site. | The site updates to 0.1.24 and comes back; central shows 0.1.24 for the site. | X1, R4 | PASS (Claude rerun, Dec 7. About 35 seconds after approval the Docker site was back on 0.1.20 and healthy. Central Sites showed Healthy on 0.1.20 at about 40 seconds. X2-rerun-1207-central-sites.png.) | PASS (Codex rerun on Dec 7. After approval, the Docker site came back on 0.1.20 and central Sites listed 0.1.20 and Healthy within 68 seconds.) |
-| X3 | At central, put OpenLDR 0.1.24 in the plan for a site that cannot self-update: enroll the standalone launcher from W (a source build), or use the guide's own refusal case. | The site refuses with the reason the guide gives (a source build cannot update itself); nothing changes. | W2, R1 | PASS (enrolled the source build at central; it refused with: This copy runs from source code. Update it with git.) | PASS (enrolled the standalone source build and approved the version plan; Studio said This copy runs from source code. Update it with git.) |
+| X1 | Add the Docker self-update helper to the site install: `install.sh --version 0.1.25 --self-update --dir ~/cu-test/site` (with the site's ports and install settings). | The helper runs beside the site's services. | A2 | PASS | PASS (Compose showed updater 0.1.19 running alongside the healthy site API on 0.1.19) |
+| X2 | At central, put OpenLDR 0.1.26 in the site's plan; approve it at the site. | The site updates to 0.1.26 and comes back; central shows 0.1.26 for the site. | X1, R4 | PASS (Claude rerun, Dec 7. About 35 seconds after approval the Docker site was back on 0.1.20 and healthy. Central Sites showed Healthy on 0.1.20 at about 40 seconds. X2-rerun-1207-central-sites.png.) | PASS (Codex rerun on Dec 7. After approval, the Docker site came back on 0.1.20 and central Sites listed 0.1.20 and Healthy within 68 seconds.) |
+| X3 | At central (section R's central install, not the launcher), put OpenLDR 0.1.26 in the plan for a site that cannot self-update: enroll the standalone launcher from W (a source build), or use the guide's own refusal case. | The site refuses with the reason the guide gives (a source build cannot update itself); nothing changes. | W2, R1 | PASS (enrolled the source build at central; it refused with: This copy runs from source code. Update it with git.) | PASS (enrolled the standalone source build and approved the version plan; Studio said This copy runs from source code. Update it with git.) |
 
 ## Y. Goals with no steps given
 
@@ -440,7 +451,8 @@ They come from the goal audit of 2026-12-04 (`docs/testing/goal-audit-2026-12-04
   looked. Missing features are what these rows are for.
 - If a way exists and you did not find it, score FAIL.
 - Y3 and Y5 are the only rows where you may write files: the plugin the scaffold makes (left as the
-  scaffold made it) and the one pack file. They need the Rust tool chain from the host preparation.
+  scaffold made it) and the two pack files, `pack.json` and `manifest.json`, as the web guide
+  "Write a content pack" says. They need the Rust tool chain from the host preparation.
 
 | ID | Goal | Pass when | Needs | Claude | Codex |
 |----|------|-----------|-------|--------|-------|
@@ -463,7 +475,7 @@ They come from the goal audit of 2026-12-04 (`docs/testing/goal-audit-2026-12-04
 |----|------|-----------|-------|--------|-------|
 | U1 | Back up and prove the backup restores (web guide "Upgrading"). | The restore check passes. | A5 | PASS (Claude rerun on 0.1.20, Dec 7. Sync off and central stopped. Restored both databases, roles and Garage into a separate Compose project on 3100/3443. Row counts matched in every table, 60 requests on both sides, and two stored files had matching checksums. Doctor passed Secrets key and Connectors. Signed in to the restored Studio and saw the saved logo. U1-rerun-1207-restore-check.txt, U1-rerun-1207-restored-logo.png.) | PASS (Codex rerun on Dec 7. Restored both databases, roles and Garage in a separate Compose project with sync disabled and central stopped. Both warehouses had 60 requests, the restored object checksum matched and Studio loaded the saved laboratory logo. Doctor passed Services, Sign-in, Secrets key and Connectors (U1-rerun-doctor.txt, U1-rerun-restored-logo.png). |
 | U2 | Reset all dashboards to the sample. | Dashboards return to the sample. | L1 | PASS (only Lab Overview (Sample) remains; my other dashboard and added widget are gone) | PASS (dashboard selector showed Lab Overview (Sample) as the only dashboard; the custom dashboards and widgets were gone.) |
-| U3 | Clear audit events and workflow run history. | Both lists empty, as the guide says. | Q1 | PASS (run history shows No runs yet; Audit holds only the settings.danger.clear-audit event, which the in-app Settings guide says the clear itself writes) | PASS (workflow History said No runs yet. Audit contained only settings.danger.clear-audit, the event that clearing the log writes.) |
+| U3 | Clear audit events and workflow run history. | The old events and the run history are gone. Audit holds only what the clear itself writes, as the in-app guide "Settings" says: the clear's own event, and a `cli.run` event when you used the CLI. | Q1 | PASS (run history shows No runs yet; Audit holds only the settings.danger.clear-audit event, which the in-app Settings guide says the clear itself writes) | PASS (workflow History said No runs yet. Audit contained only settings.danger.clear-audit, the event that clearing the log writes.) |
 | U4 | Restore internal factory defaults. | The install returns to its first state. | A5 | PASS (factory reset returned the site to Create the administrator) | PASS (factory reset completed. Reloading Studio returned to Create the administrator.) |
 | U5 | At central, revoke the site. | The site's next sync is refused. | R2 | PASS (after Revoke at central, Sync now at the site was refused: identity provider responded 401. Sync settings were re-entered after U4) | PASS (restored the site's sync settings after factory reset, revoked codex-site at central, then Sync now produced fresh HTTP 401 failures at 20:55 EAT.) |
 | U6 | Stop it and delete `~/cu-test/standalone` and its data folder. | Nothing of it is left running. | W2 | PASS | PASS (standalone returned running:false, the launcher checkout and data folder were deleted, and ports 3100 and 3443 had no listeners.) |
@@ -477,7 +489,7 @@ The operator does these once, as `docs/testing/vscreen/HOST-SETUP.md` says:
 - Check the desktop app's AppArmor profile is already in place and matches what the installer
   writes (the check is in `HOST-SETUP.md`). Then V1 needs no password and runs unattended.
 - Docker installed, and the run's user in the `docker` group (true on this computer today).
-- Releases: 0.1.23 and 0.1.24 published and signed (see "Before each run").
+- Releases: 0.1.25 and 0.1.26 published and signed (see "Before each run").
 
 ## Not in this list
 
