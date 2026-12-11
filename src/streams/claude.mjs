@@ -6,6 +6,9 @@ export function command({ bin = 'claude', model, mcpConfig, addDirs = [], allowe
     '--mcp-config', mcpConfig, '--strict-mcp-config',
     ...addDirs.flatMap((d) => ['--add-dir', d]),
     '--allowedTools', allowedTools.join(' '),
+    // As the operator runs the checklist in the desktop app, and as Codex runs (danger-full-access, approval
+    // never): nobody watches a run to approve a prompt, so a prompt only turns a row into a FAIL.
+    '--permission-mode', 'bypassPermissions',
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     ...(resume ? ['--resume', resume] : []),
   ];

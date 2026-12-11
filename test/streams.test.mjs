@@ -130,6 +130,7 @@ test('the command lines carry the kit\'s flags', () => {
     '--mcp-config', '/run/mcp.json', '--strict-mcp-config',
     '--add-dir', '/run/checkout', '--add-dir', '/home/u/cu-test',
     '--allowedTools', 'Bash Read mcp__cu-browser',
+    '--permission-mode', 'bypassPermissions',
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
   ]);
   const line = claude.input('do A1');
