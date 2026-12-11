@@ -59,7 +59,7 @@
     },
     "checkout": {
       "repo": "~/Projects/Repositories/openldr_ce",
-      "commit": "99d8c2c50"
+      "commit": "5b2ccbaed"
     },
     "environment": {
       "lock": {
