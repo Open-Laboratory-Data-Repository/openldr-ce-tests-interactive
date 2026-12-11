@@ -38,6 +38,10 @@
     "Y3",
     "Y12"
   ],
+  "clicks": {
+    "K7": ["Save as dataset"],
+    "Y1": ["Save as dataset"]
+  },
   "baseline": {
     "column": "Claude",
     "label": "Dec 4 Claude"

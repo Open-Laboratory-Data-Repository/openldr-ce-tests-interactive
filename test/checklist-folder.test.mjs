@@ -23,6 +23,11 @@ test('every held row and time limit names a real row', () => {
   for (const id of Object.keys(settings.timeLimits).filter((k) => k !== 'default')) assert.ok(checklist.rows.has(id), id);
 });
 
+test('the OpenLDR settings name expected buttons for click proof', () => {
+  const { settings } = loadChecklistFolder(openldr);
+  assert.deepEqual(settings.clicks.K7, ['Save as dataset']);
+});
+
 test('loadChecklistFolder refuses an unknown evidence mode', () => {
   assert.throws(() => loadChecklistFolder(fixtureFolder({ evidence: 'shown' })), /settings\.json.*evidence/);
 });
@@ -40,6 +45,10 @@ const bad = [
   ['the name is empty', { name: '' }, /name/],
   ['the baseline column is not in the checklist', { baseline: { column: 'Gemini', label: 'x' } }, /baseline.*Gemini/],
   ['the baseline label is empty', { baseline: { column: 'Claude', label: '' } }, /baseline.*label/],
+  ['clicks is not an object', { clicks: [] }, /clicks/],
+  ['clicks names no row', { clicks: { Q7: ['Save'] } }, /clicks.*Q7/],
+  ['clicks needs names', { clicks: { A2: [] } }, /clicks.*A2/],
+  ['clicks holds an empty name', { clicks: { A2: [' '] } }, /clicks.*A2/],
 ];
 for (const [what, overrides, message] of bad) {
   test(`loadChecklistFolder refuses settings where ${what}`, () => {

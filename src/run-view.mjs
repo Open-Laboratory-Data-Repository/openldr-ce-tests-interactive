@@ -13,6 +13,7 @@ import { readControl, requestStatus, KINDS } from './control.mjs';
 import { cleanEvent } from './events.mjs';
 import { ownerAlive } from './owner.mjs';
 import { readReviews, currentReviews } from './reviews.mjs';
+import { rowClicks } from './click-log.mjs';
 
 const FEED_MAX = 300;
 const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
@@ -187,6 +188,10 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
   }
   const wording = (rid) => theirs.rows.get(rid) ?? checklist.rows.get(rid);
   const evidence = evidenceByRow(dir, checklist.ids);
+  // Click proof: the browser tool's own log, by row. null on every row when the run has no log.
+  const clickLog = rowClicks(dir, checklist.ids, settings.clicks ?? {});
+  problems.push(...clickLog.problems);
+  const clicksOf = (rid) => (clickLog.hasLog ? clickLog.rows.get(rid) ?? { calls: [], clicked: false, notClicked: [] } : null);
   const stoppedAt = (meta['Stopped at (if stopped)'] ?? '').trim();
 
   const openRaw = progress.open && checklist.rows.has(progress.open.id) ? progress.open : null;
@@ -224,6 +229,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       evidence: labelled(rid, evidence.get(rid)),
       baseline: bounded(baselineOf(rid), LABEL_MAX),
       scope: scopeOfRow(rid),
+      clicks: clicksOf(rid),
     };
   });
 
@@ -289,6 +295,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     kind,
     dir,
     title: settings.name,
+    clickLog: clickLog.hasLog,
     state,
     model: bounded(model ?? meta['Model (exact ID)'] ?? '', LABEL_MAX),
     startedAt: bounded(startedAt ?? meta['Started (date, time)'] ?? '', LABEL_MAX),
