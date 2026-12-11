@@ -42,7 +42,13 @@ out="${CU_BROWSER_OUT:-$HOME/cu-runs/$name}"
 headless=--headless
 [ "${CU_BROWSER_HEADED:-}" = 1 ] && headless=
 
+# --save-session keeps the browser's own log of each call in $out/session-<n>/session.md: the click
+# proof on the run page. It starts in $out so a snapshot saved by file name (a row's <row>-start.md
+# marker) lands there, not in the run folder it was started from (checked 2026-12-11).
+mkdir -p "$out"
+cd "$out"
+
 exec npx -y @playwright/mcp@0.0.80 \
-  $headless --isolated --ignore-https-errors --allow-unrestricted-file-access \
+  $headless --isolated --save-session --ignore-https-errors --allow-unrestricted-file-access \
   --allowed-origins "${origins#;}" \
   --output-dir "$out"

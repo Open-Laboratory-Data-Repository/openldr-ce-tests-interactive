@@ -133,6 +133,9 @@ Rules for the screen:
   "Rewrite the score for <row>", write that score again from what you saw, starting with PASS, FAIL, BUG
   or BLOCKED, then ask again. If it says the operator skipped the row, leave it unscored and ask
   for the next one. If it prints "Stop now", stop at once: do not start the row and do not score it.
+- Before your first action in a browser for a row, take a page snapshot in that browser saved as
+  `<row>-start.md`, for example `browser_snapshot` with `filename: "C4-start.md"`. Do it again in the
+  second browser if the row uses it. The run page uses it to show which clicks belong to which row.
 - Add one line to `{{LOG}}` per event, oldest first, each starting with the time from
   `date +%Y-%m-%dT%H:%M:%S`:
   - `<time> WAIT <row> <what you wait for> (<how you checked it is alive>)` at least every
