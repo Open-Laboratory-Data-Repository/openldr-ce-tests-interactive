@@ -215,8 +215,10 @@ saved as `<row>-start.md`; a row's calls are those after its marker. A row with 
 
 A row can name the buttons it should click in the checklist folder's `settings.json`, as
 `"clicks": { "K7": ["Save as dataset"] }`. A name with no matching click shows "not clicked: <name>".
-The agent's copy of the settings leaves these names out. The page shows only the URL after each call, never the page title. Text typed into a page (passwords, field values, uploaded file paths)
-is never shown.
+The agent's copy of the settings leaves these names out. After each call the page shows only the URL,
+without its query or `#` part, and never the page title. The Playwright line of a call that types or
+sends text (typing, filling a form, uploading a file, running code) is not shown. Control names are
+shown as the agent or the browser gave them, cleaned like the rest of the page.
 
 ### Replay and compare
 
