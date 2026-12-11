@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { expandHome, isInside } from './paths.mjs';
 import { cells, unescapeCell } from './table.mjs';
 
+// The modes `claude --permission-mode` takes (claude 2.1.337 --help).
+const CLAUDE_PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
+
 const ROW = /^\|\s*([A-Z][0-9]+)\s*\|/;
 const SECTION = /^## ([A-Z])\. (.+)$/;
 const ID = /^[A-Z][0-9]+$/;
@@ -150,6 +153,9 @@ function checkRun(run, fail) {
   for (const [name, a] of agents) {
     if (!text(a?.model)) fail(`run agents ${name} needs a model`);
     if (a.bin !== undefined && !text(a.bin)) fail(`run agents ${name} bin must be a command or a path`);
+    if (a.permissionMode !== undefined && (name !== 'claude' || !CLAUDE_PERMISSION_MODES.includes(a.permissionMode))) {
+      fail(`run agents ${name} permissionMode must be one of ${CLAUDE_PERMISSION_MODES.join(', ')}, and only for claude`);
+    }
   }
   const env = run.environment;
   const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

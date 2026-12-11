@@ -309,7 +309,7 @@ export async function runChecklist({
       if (agent === 'claude') {
         const mcpFile = join(dir, `mcp-${L}.json`);
         writeFileSync(mcpFile, `${JSON.stringify(cfg, null, 2)}\n`);
-        const c2 = claudeStream.command({ bin: a.bin ?? 'claude', model, mcpConfig: mcpFile, addDirs, allowedTools: run.allowedTools ?? [], cwd: dir, resume });
+        const c2 = claudeStream.command({ bin: a.bin ?? 'claude', model, mcpConfig: mcpFile, addDirs, allowedTools: run.allowedTools ?? [], permissionMode: a.permissionMode, cwd: dir, resume });
         cmd = { bin: c2.bin, args: c2.args, input: claudeStream.input(prompt) };
       } else {
         const c2 = codexStream.command({ bin: a.bin ?? 'codex', model, mcpServers: cfg.mcpServers, cwd: dir, resume });

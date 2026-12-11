@@ -265,7 +265,7 @@ export function probeCommand(agent, { run, home, cwd, prompt, base = process.env
   if (agent === 'claude') {
     const mcpConfig = join(cwd, 'mcp.json');
     writeFileSync(mcpConfig, `${JSON.stringify({ mcpServers: {} })}\n`, { mode: 0o600 });
-    const c = claudeStream.command({ bin: a.bin ?? 'claude', model: a.model, mcpConfig, addDirs: [], allowedTools: run.allowedTools ?? [], cwd });
+    const c = claudeStream.command({ bin: a.bin ?? 'claude', model: a.model, mcpConfig, addDirs: [], allowedTools: run.allowedTools ?? [], permissionMode: a.permissionMode, cwd });
     return { bin: c.bin, args: c.args, env, input: claudeStream.input(prompt) };
   }
   const c = codexStream.command({ bin: a.bin ?? 'codex', model: a.model, mcpServers: {}, cwd });

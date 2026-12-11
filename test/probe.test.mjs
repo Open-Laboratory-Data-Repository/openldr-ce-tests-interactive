@@ -331,6 +331,11 @@ test('the probe is built with a section run\'s flags, an empty MCP config and th
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'mcp.json'), 'utf8')), { mcpServers: {} });
   assert.deepEqual(c.env, { PATH: '/usr/bin', HOME: '/home/u', CLAUDE_CONFIG_DIR: h, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
   assert.equal(JSON.parse(c.input).message.content[0].text, PROBE_PROMPT);
+  assert.ok(!c.args.includes('--permission-mode'));
+  // A checklist that sets a permission mode is probed with it, as its section runs start.
+  const byp = { ...RUN, agents: { ...RUN.agents, claude: { model: 'claude-sonnet-5-5', permissionMode: 'bypassPermissions' } } };
+  const b = probeCommand('claude', { run: byp, home: h, cwd, prompt: PROBE_PROMPT, base: { PATH: '/usr/bin' } });
+  assert.equal(b.args[b.args.indexOf('--permission-mode') + 1], 'bypassPermissions');
 
   const x = probeCommand('codex', { run: RUN, home: h, cwd, prompt: PROBE_PROMPT, base: { PATH: '/usr/bin' } });
   assert.equal(x.bin, '/opt/codex');

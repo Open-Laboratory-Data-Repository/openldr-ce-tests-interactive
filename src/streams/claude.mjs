@@ -1,14 +1,13 @@
 // The Claude command line for a section run: the kit's flags (run-section.sh at cc5160760), with the
 // stream-json input and output this runner reads and writes.
-export function command({ bin = 'claude', model, mcpConfig, addDirs = [], allowedTools = [], cwd, resume }) {
+export function command({ bin = 'claude', model, mcpConfig, addDirs = [], allowedTools = [], permissionMode, cwd, resume }) {
   const args = [
     '-p', '--model', model, '--setting-sources', 'project',
     '--mcp-config', mcpConfig, '--strict-mcp-config',
     ...addDirs.flatMap((d) => ['--add-dir', d]),
     '--allowedTools', allowedTools.join(' '),
-    // As the operator runs the checklist in the desktop app, and as Codex runs (danger-full-access, approval
-    // never): nobody watches a run to approve a prompt, so a prompt only turns a row into a FAIL.
-    '--permission-mode', 'bypassPermissions',
+    // The checklist's settings may name a mode (run.agents.claude.permissionMode); without one, Claude's default.
+    ...(permissionMode ? ['--permission-mode', permissionMode] : []),
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     ...(resume ? ['--resume', resume] : []),
   ];

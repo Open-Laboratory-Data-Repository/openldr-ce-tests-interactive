@@ -45,7 +45,8 @@
   "run": {
     "agents": {
       "claude": {
-        "model": "claude-sonnet-5-5"
+        "model": "claude-sonnet-5-5",
+        "permissionMode": "bypassPermissions"
       },
       "codex": {
         "model": "gpt-6.2-sol",

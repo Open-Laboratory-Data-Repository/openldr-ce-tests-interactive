@@ -130,9 +130,12 @@ test('the command lines carry the kit\'s flags', () => {
     '--mcp-config', '/run/mcp.json', '--strict-mcp-config',
     '--add-dir', '/run/checkout', '--add-dir', '/home/u/cu-test',
     '--allowedTools', 'Bash Read mcp__cu-browser',
-    '--permission-mode', 'bypassPermissions',
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
   ]);
+  // A checklist that names a permission mode gets it; one that does not keeps the default mode.
+  const b = claude.command({ model: 'm', mcpConfig: '/m.json', allowedTools: ['Bash'], cwd: '/c', permissionMode: 'bypassPermissions' });
+  assert.deepEqual(b.args.slice(b.args.indexOf('--allowedTools'), b.args.indexOf('--allowedTools') + 4), ['--allowedTools', 'Bash', '--permission-mode', 'bypassPermissions']);
+  assert.equal(c.args.includes('--permission-mode'), false);
   const line = claude.input('do A1');
   assert.ok(line.endsWith('\n'));
   assert.deepEqual(JSON.parse(line), { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'do A1' }] } });
