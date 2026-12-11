@@ -406,6 +406,19 @@ test('a project whose containers share a folder but name different configs is re
   assert.deepEqual(item.configHashes, ['h-site', 'h-updater']);
 });
 
+test('a project whose containers name configs that do not extend one another is a blocker', async () => {
+  // [base, a] and [base, b]: no container ran with both overlays, and their order would rest on the listing order.
+  const w = world({ present: ['install'] });
+  const site = join(w.at('install'), 'site');
+  const [a, b] = [join(site, 'a.yml'), join(site, 'b.yml')];
+  w.hashes.set(a, 'h-a'); w.hashes.set(b, 'h-b');
+  w.containers.find((c) => c.id === 'aaa').configFiles = [join(site, 'compose.yml'), a];
+  w.containers.find((c) => c.id === 'ccc').configFiles = [join(site, 'compose.yml'), b];
+  const plan = await removalPlan(w.env, w.deps);
+  assert.deepEqual(plan.blockers, ['compose project site has containers whose config lists do not extend one another, so it is not removed']);
+  assert.deepEqual(plan.items.filter((i) => i.kind === 'compose').map((i) => i.project), ['central']);
+});
+
 test('containers outside every install folder are left out of the plan', async () => {
   const w = world({ present: ['install'] });
   w.containers.push({ id: 'zzz', name: 'other-db-1', project: 'other', dir: '/srv/other', configFiles: ['/srv/other/compose.yml'] });
@@ -560,7 +573,7 @@ exit 0
     const lines = readFileSync(log, 'utf8').trim().split('\n');
     assert.deepEqual(lines, [
       `host=${host} cwd=${process.cwd()} args=inspect --format {{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}} aaa ccc`,
-      `host=${host} cwd=${bin} args=compose -p site -f /x/site/compose.yml config --format json`,
+      `host=${host} cwd=${bin} args=compose -p site -f /x/site/compose.yml --profile * config --format json`,
     ]);
   } finally { process.env.PATH = saved; }
 });

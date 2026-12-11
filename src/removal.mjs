@@ -87,7 +87,8 @@ export function parseBindMounts(text) {
 // The non-external named volumes the project's config declares, by the names compose resolves for them. Read only:
 // docker compose config prints the resolved config and changes nothing.
 export function declaredVolumes(host, { project, dir, configFiles }) {
-  const args = ['compose', '-p', project, ...configFiles.flatMap((f) => ['-f', f]), 'config', '--format', 'json'];
+  // --profile '*' as compose down gets it, so a volume only a service in an off profile uses is listed too.
+  const args = ['compose', '-p', project, ...configFiles.flatMap((f) => ['-f', f]), '--profile', '*', 'config', '--format', 'json'];
   return new Promise((done, fail) => {
     execFile('docker', args, { cwd: dir, timeout: 15000, env: dockerEnv(host), maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) { fail(new Error((stderr || err.message).trim().split('\n')[0])); return; }
@@ -276,12 +277,13 @@ async function composeItems(env, deps, blockers, host) {
       continue;
     }
     // One folder, but the containers may name different configs: a self-update adds an overlay file, and only the
-    // containers it recreated name it. compose down then gets every file any member names, the longest list first,
-    // so the base file keeps its place ahead of the overlays.
+    // containers it recreated name it. The longest list is taken when every other list is its start, so compose
+    // down gets a list some container ran with. Lists that branch ([base, a] and [base, b]) are left alone.
     const { dir } = members[0];
-    const configFiles = [];
-    for (const c of [...members].sort((a, b) => b.configFiles.length - a.configFiles.length)) {
-      for (const f of c.configFiles) if (!configFiles.includes(f)) configFiles.push(f);
+    const configFiles = members.map((c) => c.configFiles).reduce((a, b) => (b.length > a.length ? b : a), []);
+    if (members.some((c) => c.configFiles.some((f, i) => configFiles[i] !== f))) {
+      blockers.push(`compose project ${project} has containers whose config lists do not extend one another, so it is not removed`);
+      continue;
     }
     if (!configFiles.length) { blockers.push(`compose project ${project} names no config file, so it is not removed`); continue; }
     const configHashes = configFiles.map((f) => deps.fileHash(f));
