@@ -86,14 +86,15 @@ const locatorName = (code) => /\{\s*name:\s*'((?:[^'\\]|\\.)*)'/.exec(code ?? ''
 const noQuery = (text) => text.replace(/(https?:\/\/[^\s'"?#]*)[?#][^\s'"]*/g, '$1');
 
 function shown(browser, call) {
-  const firstTwo = (call.page ?? '').split('\n').slice(0, 2).join('\n');
+  // Only the page's URL: its title can repeat what was typed (a search results title, say).
+  const url = (call.page ?? '').split('\n').find((l) => l.startsWith('- Page URL:')) ?? '';
   return {
     browser,
     tool: call.tool,
     // The browser tool's own name for the control when the agent gave none (it often passes only a target).
     element: cleanText(typeof call.args.element === 'string' && call.args.element.trim() ? call.args.element : locatorName(call.code)),
     code: HIDDEN_CODE.has(call.tool) ? '' : cleanText(noQuery(call.code ?? '')),
-    page: cleanText(noQuery(firstTwo)),
+    page: cleanText(noQuery(url)),
   };
 }
 

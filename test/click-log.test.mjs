@@ -56,7 +56,7 @@ test('rowClicks splits calls by marker', () => {
   assert.deepEqual(r.rows.get('A2').calls.map((c) => c.element), ['Two']);
   assert.equal(r.rows.get('A2').calls[0].browser, 'cu-browser');
   assert.equal(r.rows.get('A2').calls[0].tool, 'browser_click');
-  assert.equal(r.rows.get('A2').calls[0].page, '- Page URL: http://x/\n- Page Title: X');
+  assert.equal(r.rows.get('A2').calls[0].page, '- Page URL: http://x/');
   assert.equal(r.rows.has('A3'), false);
 });
 
@@ -171,4 +171,13 @@ test('a click with no element name shows the name from its Playwright line', () 
   const dir = runDir([['browser', 'session-1', marker('A1')
     + block('browser_click', { target: 'f2e9' }, { code: "await page.getByRole('button', { name: 'Sign in' }).click();", page: '- Page URL: http://x/' })]]);
   assert.equal(rowClicks(dir, ['A1']).rows.get('A1').calls[0].element, 'Sign in');
+});
+
+test('a page title never reaches the view, since it can repeat typed text', () => {
+  const dir = runDir([['browser', 'session-1', marker('A1')
+    + block('browser_type', { element: 'Search', target: 'e2', text: 'Sample Orchard' }, { code: "await page.getByRole('textbox', { name: 'Search' }).fill('Sample Orchard');", page: '- Page URL: http://x/find\n- Page Title: Results for Sample Orchard' })
+    + block('browser_click', { target: 'e3' }, { code: "await page.getByRole('button', { name: 'Go' }).click();", page: '- Page URL: http://x/find\n- Page Title: Results for Sample Orchard' })]]);
+  const shown = JSON.stringify(rowClicks(dir, ['A1']).rows.get('A1'));
+  assert.doesNotMatch(shown, /Orchard/);
+  assert.match(shown, /http:\/\/x\/find/);
 });

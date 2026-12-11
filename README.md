@@ -206,7 +206,7 @@ Each verdict records who set it: "local" on this computer, or your Tailscale nam
 Each row has a Clicks list: the browser calls made for that row, taken from the browser tool's own
 log, not from the agent's notes. `tools/cu-browser` starts the browser with `--save-session`, so each
 browser writes `browser/session-<n>/session.md` and `browser-2/session-<n>/session.md` in the run
-folder. Each click shows the control's name, the Playwright line that ran, and the page after it. A
+folder. Each click shows the control's name, the Playwright line that ran, and the URL after it. A
 click on a control that is not on the page fails, and a failed call is not logged.
 
 The log has no times. The brief asks the agent to start each row in each browser with a page snapshot
@@ -215,7 +215,7 @@ saved as `<row>-start.md`; a row's calls are those after its marker. A row with 
 
 A row can name the buttons it should click in the checklist folder's `settings.json`, as
 `"clicks": { "K7": ["Save as dataset"] }`. A name with no matching click shows "not clicked: <name>".
-The agent never sees this file. Text typed into a page (passwords, field values, uploaded file paths)
+The agent's copy of the settings leaves these names out. The page shows only the URL after each call, never the page title. Text typed into a page (passwords, field values, uploaded file paths)
 is never shown.
 
 ### Replay and compare

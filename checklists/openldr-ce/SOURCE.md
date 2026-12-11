@@ -13,8 +13,8 @@ To take a newer copy, run the same `git show` at the new commit and update the c
   a password, enters enrollment or sync values, sets a webhook secret, signs with a key, or reads
   the Environment page. It matters only when a run uses `held`; `strict` holds every screenshot.
 - `clicks` names the buttons a row is expected to click, for click proof: the run page marks
-  "not clicked: <name>" when the browser's own log shows no click on it. The agent never sees this
-  file. K7 and Y1 are examples; the operator picks the rest.
+  "not clicked: <name>" when the browser's own log shows no click on it. They are left out of the
+  agent's copy of the settings. K7 and Y1 are examples; the operator picks the rest.
 - `timeLimits` follows the checklist: 15 minutes a row, 90 for E9 and E10.
 - `baseline` compares runs with the Dec 4 Claude column.
 
