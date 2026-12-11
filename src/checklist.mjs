@@ -92,6 +92,14 @@ export function loadChecklistFolder(dir) {
   if (!text(settings.name)) fail('name must be a nonempty string');
   if (!Array.isArray(settings.heldRows)) fail('heldRows must be a list of row IDs');
   for (const id of settings.heldRows) if (!checklist.rows.has(id)) fail(`heldRows names ${id}, which is not a checklist row`);
+  // clicks (optional): the buttons a row is expected to click, row -> names. Only the page reads it (click proof).
+  if (settings.clicks !== undefined) {
+    if (settings.clicks === null || typeof settings.clicks !== 'object' || Array.isArray(settings.clicks)) fail('clicks must be an object of row IDs to button names');
+    for (const [id, names] of Object.entries(settings.clicks)) {
+      if (!checklist.rows.has(id)) fail(`clicks names ${id}, which is not a checklist row`);
+      if (!Array.isArray(names) || names.length === 0 || !names.every(text)) fail(`clicks ${id} must be a list of button names`);
+    }
+  }
   if (!minutes(settings.timeLimits.default)) fail('timeLimits default must be a positive number of minutes');
   for (const [id, v] of Object.entries(settings.timeLimits)) {
     if (id === 'default') continue;

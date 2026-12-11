@@ -13,6 +13,7 @@ import { readControl, requestStatus, KINDS } from './control.mjs';
 import { cleanEvent } from './events.mjs';
 import { ownerAlive } from './owner.mjs';
 import { readReviews, currentReviews } from './reviews.mjs';
+import { rowClicks } from './click-log.mjs';
 
 const FEED_MAX = 300;
 const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
@@ -187,6 +188,10 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
   }
   const wording = (rid) => theirs.rows.get(rid) ?? checklist.rows.get(rid);
   const evidence = evidenceByRow(dir, checklist.ids);
+  // Click proof: the browser tool's own log, by row. null on every row when the run has no log.
+  const clickLog = rowClicks(dir, checklist.ids, settings.clicks ?? {});
+  problems.push(...clickLog.problems);
+  const clicksOf = (rid) => (clickLog.hasLog ? clickLog.rows.get(rid) ?? { calls: [], clicked: false, notClicked: [] } : null);
   const stoppedAt = (meta['Stopped at (if stopped)'] ?? '').trim();
 
   const openRaw = progress.open && checklist.rows.has(progress.open.id) ? progress.open : null;
@@ -224,6 +229,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
       evidence: labelled(rid, evidence.get(rid)),
       baseline: bounded(baselineOf(rid), LABEL_MAX),
       scope: scopeOfRow(rid),
+      clicks: clicksOf(rid),
     };
   });
 
@@ -289,6 +295,7 @@ export function buildView({ id, kind, dir, checklist, settings, present, results
     kind,
     dir,
     title: settings.name,
+    clickLog: clickLog.hasLog,
     state,
     model: bounded(model ?? meta['Model (exact ID)'] ?? '', LABEL_MAX),
     startedAt: bounded(startedAt ?? meta['Started (date, time)'] ?? '', LABEL_MAX),
@@ -451,6 +458,11 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
   // The operator's copy is used only from a real folder, not a link.
   try { fullMd = withDir(operatorDir, (p) => readRegular(join(p, 'checklist.md'))); } catch { fullMd = runMd; }
   const checklist = parseChecklist(fullMd);
+  // The expected clicks come only from the operator's folder: the agent works in the run folder and could
+  // change its copy of the settings there.
+  let clicks = {};
+  try { clicks = JSON.parse(withDir(operatorDir, (p) => readRegular(join(p, 'clicks.json')))); } catch { clicks = {}; }
+  settings.clicks = clicks && typeof clicks === 'object' && !Array.isArray(clicks) ? clicks : {};
   const theirs = parseChecklist(runMd);
   const resultsMd = read('results.md');
   const progressText = read('progress.log');

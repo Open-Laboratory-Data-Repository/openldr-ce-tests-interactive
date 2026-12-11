@@ -112,6 +112,33 @@ function RowReplay({ api, row, inspect }) {
     </>
   );
 }
+// Click proof: the browser calls the browser tool itself logged for this row (src/click-log.mjs).
+// Typed text was removed before it reached the page.
+function Clicks({ calls, both }) {
+  return (
+    <section className="clicks">
+      <h3>Clicks</h3>
+      {calls.length ? (
+        <ol>
+          {calls.map((c, i) => (
+            <li key={i}>
+              <span>
+                {both && <small>{c.browser} · </small>}
+                {c.tool.replace(/^browser_/, "")}
+                {c.element && <b> {c.element}</b>}
+              </span>
+              {c.code && <code>{c.code}</code>}
+              {c.page && <small>{c.page.replace(/^- /gm, "").replace(/\n/g, " · ")}</small>}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <small>None</small>
+      )}
+    </section>
+  );
+}
+
 function Fold({ name, children, initial = false }) {
   return (
     <Accordion
@@ -323,6 +350,7 @@ function Workspace({ snapshot, api }) {
       ? [["Change verdict", open(false)], ["Withdraw verdict", open(true)]]
       : [["Your verdict", open(false)]];
   }
+  const twoBrowsers = v.rows.some((r) => r.clicks?.calls.some((c) => c.browser === "cu-browser-2"));
   const rowFeed = new Map();
   for (const e of feed) {
     if (!rowFeed.has(e.row)) rowFeed.set(e.row, []);
@@ -594,6 +622,9 @@ function Workspace({ snapshot, api }) {
             />
           </div>
         </div>
+        {v.kind === "folder" && v.clickLog === false && (
+          <p className="pad meta">no browser log for this run</p>
+        )}
         <Accordion
           type="multiple"
           className="panel section-body"
@@ -657,6 +688,14 @@ function Workspace({ snapshot, api }) {
                         {marks.get(r.id)?.kind === "helped" && (
                           <small className="mark">Helped</small>
                         )}
+                        {r.clicks && !r.clicks.clicked && r.startedAt && (
+                          <small className="mark click-flag">no click recorded</small>
+                        )}
+                        {r.clicks?.notClicked.map((name) => (
+                          <small key={name} className="mark click-flag">
+                            not clicked: {name}
+                          </small>
+                        ))}
                         {/* The row's button speaks these; the marks are for the eye. */}
                         {r.review && (
                           <small className="mark reviewed" aria-hidden="true">
@@ -725,6 +764,7 @@ function Workspace({ snapshot, api }) {
                               <small>None</small>
                             )}
                           </div>
+                          {r.clicks && <Clicks calls={r.clicks.calls} both={twoBrowsers} />}
                           <YourVerdict row={r} inspect={inspect} />
                         </div>
                       </AccordionContent>

@@ -579,3 +579,29 @@ test('events in the same second keep the order they were written in', async () =
   });
   assert.deepEqual(load(made).feed.filter((e) => e.kind === 'say').map((e) => e.text), ['five', 'four', 'three', 'two', 'one']);
 });
+
+// Click proof: the browser tool's own log, by row.
+const logBlock = (tool, args, result) => `### Tool call: ${tool}\n- Args\n\`\`\`json\n${JSON.stringify(args)}\n\`\`\`\n- Result\n\`\`\`json\n${JSON.stringify(result)}\n\`\`\`\n\n`;
+
+test('a run with a browser log shows each row\'s clicks and the buttons not clicked', async () => {
+  const made = await fixtureRunFolder(roots());
+  writeFileSync(join(made.operatorDir, 'clicks.json'), JSON.stringify({ A1: ['Save as dataset', 'Delete'] }));
+  mkdirSync(join(made.dir, 'browser', 'session-1'), { recursive: true });
+  writeFileSync(join(made.dir, 'browser', 'session-1', 'session.md'),
+    logBlock('browser_snapshot', { filename: 'A1-start.md' }, { page: '- Page URL: http://x/' })
+    + logBlock('browser_click', { element: 'Save as dataset', target: 'e5' }, { code: "await page.getByRole('button', { name: 'Save as dataset' }).click();", page: '- Page URL: http://x/\n- Page Title: Query' }));
+  const v = load(made);
+  assert.equal(v.clickLog, true);
+  const a1 = v.rows.find((r) => r.id === 'A1');
+  assert.equal(a1.clicks.clicked, true);
+  assert.deepEqual(a1.clicks.notClicked, ['Delete']);
+  assert.equal(a1.clicks.calls[0].element, 'Save as dataset');
+  assert.deepEqual(v.rows.find((r) => r.id === 'A2').clicks, { calls: [], clicked: false, notClicked: [] });
+});
+
+test('a run with no browser log says so once and flags no row', async () => {
+  const made = await fixtureRunFolder(roots());
+  const v = load(made);
+  assert.equal(v.clickLog, false);
+  assert.ok(v.rows.every((r) => r.clicks === null));
+});

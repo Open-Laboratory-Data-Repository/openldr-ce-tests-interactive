@@ -201,6 +201,25 @@ runs as the same user as you, so this keeps them out of its way, not out of its 
 
 Each verdict records who set it: "local" on this computer, or your Tailscale name.
 
+### Clicks: what the browser itself logged
+
+Each row has a Clicks list: the browser calls made for that row, taken from the browser tool's own
+log, not from the agent's notes. `tools/cu-browser` starts the browser with `--save-session`, so each
+browser writes `browser/session-<n>/session.md` and `browser-2/session-<n>/session.md` in the run
+folder. Each click shows the control's name, the Playwright line that ran, and the URL after it. A
+click on a control that is not on the page fails, and a failed call is not logged.
+
+The log has no times. The brief asks the agent to start each row in each browser with a page snapshot
+saved as `<row>-start.md`; a row's calls are those after its marker. A row with no click shows
+"no click recorded" next to its state. A run from before this change shows "no browser log for this run".
+
+A row can name the buttons it should click in the checklist folder's `settings.json`, as
+`"clicks": { "K7": ["Save as dataset"] }`. A name with no matching click shows "not clicked: <name>".
+The agent's copy of the settings leaves these names out. After each call the page shows only the URL,
+without its query or `#` part, and never the page title. The Playwright line of a call that types or
+sends text (typing, filling a form, uploading a file, running code) is not shown. Control names are
+shown as the agent or the browser gave them, cleaned like the rest of the page.
+
 ### Replay and compare
 
 A finished, stopped or failed run keeps its events. Open a row on its page to see what the agent did
