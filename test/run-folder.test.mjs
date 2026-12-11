@@ -164,3 +164,12 @@ test('a clone that fails leaves run.json failed with the reason, not starting', 
   assert.equal(run.state, 'failed');
   assert.match(run.failure, /startup failed: fatal: no such repo/);
 });
+
+test('the expected clicks go to the operator folder, never to the agent\'s copy of the settings', () => {
+  const src = runFolderFixture({ brief, settings: { clicks: { A1: ['Save as dataset'] } } });
+  const folder = loadChecklistFolder(src);
+  const made = createRunFolder({ folder, agent: 'claude', model: 'm', runsRoot: join(tmp(), 'runs'), operatorRoot: join(tmp(), 'operator'), now, admitCommand: 'ti-admit', clone: () => 'abc123' });
+  const agentCopy = readFileSync(join(made.dir, 'settings.json'), 'utf8');
+  assert.doesNotMatch(agentCopy, /Save as dataset|clicks/);
+  assert.deepEqual(JSON.parse(readFileSync(join(made.operatorDir, 'clicks.json'), 'utf8')), { A1: ['Save as dataset'] });
+});

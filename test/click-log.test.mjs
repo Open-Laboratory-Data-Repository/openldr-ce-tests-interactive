@@ -1,7 +1,7 @@
 // Click proof: the browser tool's own log, read and split by row.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -146,4 +146,29 @@ test('the log is read once while unchanged', () => {
   appendFileSync(join(dir, 'browser', 'session-1', 'session.md'), click('Two'));
   assert.deepEqual(rowClicks(dir, ['A1'], {}, read).rows.get('A1').calls.map((c) => c.element), ['One', 'Two']);
   assert.equal(reads, 2);
+});
+
+test('a browser folder or session folder that is a link is not read', () => {
+  const outside = runDir([['browser', 'session-1', marker('A1') + click('Secret', 'http://x/')]]);
+  const dir = mkdtempSync(join(tmpdir(), 'click-log-'));
+  symlinkSync(join(outside, 'browser'), join(dir, 'browser'));
+  mkdirSync(join(dir, 'browser-2'));
+  symlinkSync(join(outside, 'browser', 'session-1'), join(dir, 'browser-2', 'session-1'));
+  const r = rowClicks(dir, ['A1']);
+  assert.equal(r.hasLog, false);
+  assert.equal(r.rows.size, 0);
+});
+
+test('a URL shown for a call keeps no query or fragment', () => {
+  const dir = runDir([['browser', 'session-1', marker('A1')
+    + block('browser_navigate', { url: 'http://x/reset?abc123#zz9' }, { code: "await page.goto('http://x/reset?abc123#zz9');", page: '- Page URL: http://x/reset?abc123#zz9\n- Page Title: Reset' })]]);
+  const shown = JSON.stringify(rowClicks(dir, ['A1']).rows.get('A1'));
+  assert.doesNotMatch(shown, /abc123|zz9/);
+  assert.match(shown, /http:\/\/x\/reset/);
+});
+
+test('a click with no element name shows the name from its Playwright line', () => {
+  const dir = runDir([['browser', 'session-1', marker('A1')
+    + block('browser_click', { target: 'f2e9' }, { code: "await page.getByRole('button', { name: 'Sign in' }).click();", page: '- Page URL: http://x/' })]]);
+  assert.equal(rowClicks(dir, ['A1']).rows.get('A1').calls[0].element, 'Sign in');
 });

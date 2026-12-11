@@ -585,9 +585,7 @@ const logBlock = (tool, args, result) => `### Tool call: ${tool}\n- Args\n\`\`\`
 
 test('a run with a browser log shows each row\'s clicks and the buttons not clicked', async () => {
   const made = await fixtureRunFolder(roots());
-  const settingsPath = join(made.dir, 'settings.json');
-  const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
-  writeFileSync(settingsPath, JSON.stringify({ ...settings, clicks: { A1: ['Save as dataset', 'Delete'] } }));
+  writeFileSync(join(made.operatorDir, 'clicks.json'), JSON.stringify({ A1: ['Save as dataset', 'Delete'] }));
   mkdirSync(join(made.dir, 'browser', 'session-1'), { recursive: true });
   writeFileSync(join(made.dir, 'browser', 'session-1', 'session.md'),
     logBlock('browser_snapshot', { filename: 'A1-start.md' }, { page: '- Page URL: http://x/' })

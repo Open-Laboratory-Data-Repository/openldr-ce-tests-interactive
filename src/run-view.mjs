@@ -458,6 +458,11 @@ export function loadRunFolder({ dir, id = basename(dir), operatorDir, now = new 
   // The operator's copy is used only from a real folder, not a link.
   try { fullMd = withDir(operatorDir, (p) => readRegular(join(p, 'checklist.md'))); } catch { fullMd = runMd; }
   const checklist = parseChecklist(fullMd);
+  // The expected clicks come only from the operator's folder: the agent works in the run folder and could
+  // change its copy of the settings there.
+  let clicks = {};
+  try { clicks = JSON.parse(withDir(operatorDir, (p) => readRegular(join(p, 'clicks.json')))); } catch { clicks = {}; }
+  settings.clicks = clicks && typeof clicks === 'object' && !Array.isArray(clicks) ? clicks : {};
   const theirs = parseChecklist(runMd);
   const resultsMd = read('results.md');
   const progressText = read('progress.log');

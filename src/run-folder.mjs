@@ -91,11 +91,14 @@ export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, 
     // The page lists a run folder only once its checklist and settings are there, so they come first, then
     // the preparing record, before anything slow.
     writeFileSync(join(dir, 'checklist.md'), stripChecklist(folder.checklistText, folder.stripColumns));
-    writeFileSync(join(dir, 'settings.json'), folder.settingsText);
+    // The expected clicks stay out of the agent's copy: they go to the operator's folder below.
+    const { clicks, ...agentSettings } = JSON.parse(folder.settingsText);
+    writeFileSync(join(dir, 'settings.json'), clicks === undefined ? folder.settingsText : `${JSON.stringify(agentSettings, null, 2)}\n`);
     writeJson(join(dir, 'run.json'), { ...record, state: 'preparing', resumable: false, owner });
     mkdirSync(operatorDir, { mode: 0o700 });
     chmodSync(operatorDir, 0o700);
     writeFileSync(join(operatorDir, 'checklist.md'), folder.checklistText, { mode: 0o600 });
+    if (clicks !== undefined) writeFileSync(join(operatorDir, 'clicks.json'), `${JSON.stringify(clicks, null, 2)}\n`, { mode: 0o600 });
     writeFileSync(join(dir, 'results.md'), buildResults(folder.checklist));
     mkdirSync(join(dir, 'evidence'));
     const values = { RUN: dir, LOG: join(dir, 'progress.log'), MODEL: model, ADMIT: admit };

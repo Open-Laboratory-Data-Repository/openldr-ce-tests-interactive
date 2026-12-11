@@ -3,9 +3,9 @@
 // {{RUN}}/browser/session-<ms>/session.md and {{RUN}}/browser-2/session-<ms>/session.md, one per agent
 // session. The tool writes these, not the agent. The log has no times, so the agent marks each row with
 // a snapshot saved as <row>-start.md (brief section 7); a row's calls are those after its marker.
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { readRegular } from './run-view.mjs';
+import { readRegular, withDir } from './run-view.mjs';
 import { cleanText } from './clean.mjs';
 
 const BROWSERS = [['browser', 'cu-browser'], ['browser-2', 'cu-browser-2']];
@@ -62,33 +62,38 @@ function sessionFolders(dir) {
     .sort((a, b) => (Number.isFinite(num(a)) && Number.isFinite(num(b)) ? num(a) - num(b) : a.localeCompare(b)));
 }
 
-function readLog(path, read, problems, label) {
+// path reaches the file through an open folder (withDir); key is its place in the run, for the cache.
+function readLog(path, key, read, problems, label) {
   let st;
-  try { st = statSync(path); } catch { return null; }
-  const hit = cache.get(path);
-  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
+  try { st = lstatSync(path); } catch { return null; }
+  if (!st.isFile()) return null;
+  const hit = cache.get(key);
+  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.ino === st.ino) {
     if (hit.cut) problems.push(`${label}: the last call is cut off or damaged`);
     return hit.calls;
   }
   let text;
   try { text = read(path); } catch { problems.push(`${label}: could not be read`); return null; }
   const { calls, cut } = parseSession(text);
-  cache.set(path, { size: st.size, mtimeMs: st.mtimeMs, calls, cut });
+  cache.set(key, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, calls, cut });
   if (cut) problems.push(`${label}: the last call is cut off or damaged`);
   return calls;
 }
 
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const locatorName = (code) => /\{\s*name:\s*'((?:[^'\\]|\\.)*)'/.exec(code ?? '')?.[1] ?? '';
+// A URL keeps no query or fragment: either can carry a token.
+const noQuery = (text) => text.replace(/(https?:\/\/[^\s'"?#]*)[?#][^\s'"]*/g, '$1');
 
 function shown(browser, call) {
   const firstTwo = (call.page ?? '').split('\n').slice(0, 2).join('\n');
   return {
     browser,
     tool: call.tool,
-    element: cleanText(typeof call.args.element === 'string' ? call.args.element : ''),
-    code: HIDDEN_CODE.has(call.tool) ? '' : cleanText(call.code ?? ''),
-    page: cleanText(firstTwo),
+    // The browser tool's own name for the control when the agent gave none (it often passes only a target).
+    element: cleanText(typeof call.args.element === 'string' && call.args.element.trim() ? call.args.element : locatorName(call.code)),
+    code: HIDDEN_CODE.has(call.tool) ? '' : cleanText(noQuery(call.code ?? '')),
+    page: cleanText(noQuery(firstTwo)),
   };
 }
 
@@ -101,21 +106,26 @@ export function rowClicks(dir, ids, expected = {}, read = readRegular) {
   let hasLog = false;
   for (const [folder, browser] of BROWSERS) {
     let row = null;
-    for (const name of sessionFolders(join(dir, folder))) {
-      const label = `${folder}/${name}/session.md`;
-      const calls = readLog(join(dir, folder, name, 'session.md'), read, problems, label);
-      if (calls === null) continue;
-      hasLog = true;
-      for (const call of calls) {
-        const marked = markerRow(call);
-        if (marked) {
-          row = known.has(marked) ? marked : null;
-          if (row && !found.has(row)) found.set(row, []);
-          continue;
+    // Each folder is opened without following a link, so the log is read only from inside the run.
+    const each = (bdir) => {
+      for (const name of sessionFolders(bdir)) {
+        const label = `${folder}/${name}/session.md`;
+        let calls = null;
+        try { calls = withDir(join(bdir, name), (sdir) => readLog(join(sdir, 'session.md'), join(dir, label), read, problems, label)); } catch { calls = null; }
+        if (calls === null) continue;
+        hasLog = true;
+        for (const call of calls) {
+          const marked = markerRow(call);
+          if (marked) {
+            row = known.has(marked) ? marked : null;
+            if (row && !found.has(row)) found.set(row, []);
+            continue;
+          }
+          if (row) found.get(row).push({ call, shown: shown(browser, call) });
         }
-        if (row) found.get(row).push({ call, shown: shown(browser, call) });
       }
-    }
+    };
+    try { withDir(join(dir, folder), each); } catch { /* no such folder, or a link: no log from it */ }
   }
   const rows = new Map();
   if (!hasLog) return { hasLog, rows, problems };
