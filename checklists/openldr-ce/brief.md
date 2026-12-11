@@ -26,9 +26,9 @@ runs' logs and evidence in `~/cu-runs/` and `~/cli-run/`, other run folders in
 
 ## 2. Versions
 
-- Read **0.1.21** wherever the checklist says 0.1.19, and **0.1.22** wherever it says 0.1.20.
-  Install with `--version 0.1.21`. The update rows (V6, X2) update 0.1.21 to 0.1.22.
-- The preflight's fixture check is `git diff --stat v0.1.21 HEAD -- examples
+- Use the versions the checklist names: install with `--version 0.1.23`, and the update rows (V6,
+  X2) update 0.1.23 to 0.1.24.
+- The preflight's fixture check is `git diff --stat v0.1.23 HEAD -- examples
   apps/web/public/docs-samples`, run in your checkout. It must print nothing.
 - The preflight's progress-log check is about your log, `{{LOG}}`: it must be empty or absent. Leave
   the old logs in `~/cu-runs/` as they are.

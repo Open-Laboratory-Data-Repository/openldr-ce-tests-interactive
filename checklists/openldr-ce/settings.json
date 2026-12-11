@@ -54,7 +54,7 @@
     },
     "checkout": {
       "repo": "~/Projects/Repositories/openldr_ce",
-      "commit": "cc5160760"
+      "commit": "8ae48eaf1"
     },
     "environment": {
       "lock": {
@@ -149,11 +149,11 @@
     },
     "notes": {
       "start": {
-        "A": "Before A1, do the preflight in \"Before each run\" of the checklist, with 0.1.21 and 0.1.22 in place of 0.1.19 and 0.1.20, and write the result in the \"Where a run is\" block of your results file. If a preflight item is missing, it is a setup gap, not a score: write \"preflight: <what>\" in \"Stopped at\" and stop."
+        "A": "Before A1, do the preflight in \"Before each run\" of the checklist and write the result in the \"Where a run is\" block of your results file. If a preflight item is missing, it is a setup gap, not a score: write \"preflight: <what>\" in \"Stopped at\" and stop."
       },
       "resume": "An earlier session stopped inside this section. Before you score {{FIRST}}, check what {{FIRST}} may have changed before it stopped, and that the folders under ~/cu-test still match what the results file records. Rows of this section that already have a score stay as they are: do not redo them.",
       "resumeExtra": {
-        "A": " If \"Where a run is\" shows no preflight result, do the preflight in \"Before each run\" first, with 0.1.21 and 0.1.22 in place of 0.1.19 and 0.1.20, and check what an earlier session may already have installed. A preflight gap is a setup stop: write \"preflight: <what>\" in \"Stopped at\" and stop."
+        "A": " If \"Where a run is\" shows no preflight result, do the preflight in \"Before each run\" first and check what an earlier session may already have installed. A preflight gap is a setup stop: write \"preflight: <what>\" in \"Stopped at\" and stop."
       },
       "reuse": "This run reuses the install in ~/cu-test. Before the first row, write in \"Where a run is\" the version each install in ~/cu-test reports (openldr --version in its folder). Do not do the preflight in \"Before each run\"."
     },
