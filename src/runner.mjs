@@ -7,11 +7,11 @@
 // The operator's controls from the page (control/requests.jsonl) are applied between polls: pause after a
 // row, resume, a final stop, skip of the open row, and a note. run.json `control` reserves a transition
 // before its effect, so a restarted runner finishes it from that record exactly once.
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, chmodSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, chmodSync, renameSync, copyFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { constants } from 'node:os';
 import { parseChecklist } from './checklist.mjs';
-import { readScores, scoreKind, problems, rootStop, stoppedAt, unscoredIds, writeStoppedAt } from './results.mjs';
+import { readScores, scoreKind, problems, rootStop, stoppedAt, unscoredIds, writeStoppedAt, restoreLostRows } from './results.mjs';
 import { readControl, writeApplied, writeMark, TERMINAL } from './control.mjs';
 import { parseProgress } from './progress.mjs';
 import { orderRefusal, brokenRows } from './admit.mjs';
@@ -109,6 +109,25 @@ export async function runChecklist({
     log.add({ kind: 'system', text });
   };
   const save = (patch = {}) => writeRun(dir, { sections, ...patch });
+
+  // The last results file with no problems at all. A bad edit can remove or double row lines, as an
+  // agent's sed did on 2026-12-11 to every line; those rows are put back from this copy (heal).
+  const goodPath = join(dir, 'results.good.md');
+  const writeWhole = (path, text) => { const tmp = `${path}.tmp`; writeFileSync(tmp, text); renameSync(tmp, path); };
+  const saveGood = (md) => { if (md && problems(md, checklist.ids).length === 0) writeWhole(goodPath, md); };
+  const heal = (md, log = runLog) => {
+    const good = readOrEmpty(goodPath);
+    const r = good ? restoreLostRows(md, good, checklist.ids) : null;
+    if (!r) return md;
+    let n = 1;
+    while (existsSync(join(dir, `results.broken-${n}.md`))) n += 1;
+    const kept = `results.broken-${n}.md`;
+    copyFileSync(resultsPath, join(dir, kept));
+    writeWhole(resultsPath, r.md);
+    say(`results.md had lost the lines of ${r.restored.join(', ')}; they were put back from the last good copy, and the damaged file was kept as ${kept}`, log);
+    return r.md;
+  };
+  const lostRows = (md) => checklist.ids.filter((id) => (md.match(new RegExp(`^\\|\\s*${id}\\s*\\|`, 'gm')) ?? []).length !== 1).join(',');
 
   // The kit's checks, in its order: problems, root stop, Stopped at.
   // own: the rows the open try is working on. While it runs, admit answers for those, so the agent can fix them.
@@ -253,7 +272,8 @@ export async function runChecklist({
     const L = section.letter;
     for (;;) {
       if (signal?.aborted) return finish(2, OPERATOR);
-      const md = readOrEmpty(resultsPath);
+      const md = heal(readOrEmpty(resultsPath));
+      saveGood(md);
       const skipped = skippedRows();
       // A repair try: the rows the last try scored but left with results problems, while they still have them.
       // A row skipped or out of scope since is not repaired: its problem stops the run as before.
@@ -331,6 +351,7 @@ export async function runChecklist({
       let logOffset = progressFrom;
       let lastScores = readScores(md);
       let pendingProblem = null;
+      let pendingLost = '';
       let admitSeen = 0;
       // Row-order refusals in this try. The agent finishes the row it was told and asks again; the third ends the try.
       let orderRefusals = 0;
@@ -438,7 +459,12 @@ export async function runChecklist({
           }
           log.add({ kind: 'log', line });
         }
-        const now2 = readOrEmpty(resultsPath);
+        let now2 = readOrEmpty(resultsPath);
+        // Lost or doubled lines are put back only when two polls running see the same ones: the agent
+        // may be mid-write.
+        const lost = lostRows(now2);
+        if (lost && lost === pendingLost) { now2 = heal(now2, log); pendingLost = ''; } else pendingLost = lost;
+        saveGood(now2);
         const scores = readScores(now2);
         for (const id of section.ids) {
           const was = lastScores.get(id);
@@ -630,7 +656,8 @@ export async function runChecklist({
       say(`section ${L} try ${interrupted ? st.tries + 1 : st.tries} end, exit ${exit}`, log);
 
       // A row is complete when both its END line and a valid score are there, in either order.
-      const after = readOrEmpty(resultsPath);
+      const after = heal(readOrEmpty(resultsPath), log);
+      saveGood(after);
       const scores = readScores(after);
       const ends = parseProgress(readOrEmpty(logPath)).rows;
       const valid = (id) => SCORED.includes(scoreKind(scores.get(id)?.score ?? ''));

@@ -66,6 +66,36 @@ export function problems(md, ids) {
   return out;
 }
 
+// Rows whose lines a bad edit removed or doubled, put back from the last good copy of the file. On
+// 2026-12-11 an agent's sed read \| as "or" and turned all 337 lines into one line repeated, so every
+// score was gone and the run stopped. The good copy is the skeleton; every row with one current line
+// keeps it, valid or not, because a line the agent wrote badly is the agent's to fix. The "Where a run
+// is" values come from the current file when it still has them. Null when no row was lost or doubled,
+// or when the good copy cannot supply the row.
+export function restoreLostRows(md, good, ids) {
+  const now = rowLines(md);
+  const lost = ids.filter((id) => (now.get(id) ?? []).length !== 1);
+  if (lost.length === 0) return null;
+  const was = rowLines(good);
+  if (lost.some((id) => (was.get(id) ?? []).length !== 1)) return null;
+  const keep = new Map();
+  const where = new Map();
+  for (const text of md.split('\n')) {
+    const m = text.match(ROW);
+    if (m && now.get(m[1])?.length === 1) keep.set(m[1], text);
+    for (const k of WHERE) {
+      if (text.startsWith(`| ${k} |`) && finished(text)) where.set(k, where.has(k) ? null : text);
+    }
+  }
+  const out = good.split('\n').map((text) => {
+    const m = text.match(ROW);
+    if (m) return keep.get(m[1]) ?? text;
+    const k = WHERE.find((w) => text.startsWith(`| ${w} |`));
+    return (k && where.get(k)) || text;
+  });
+  return { md: out.join('\n'), restored: lost };
+}
+
 // The "Where a run is" block: label to value.
 export function whereRunIs(md) {
   const lines = md.split('\n');

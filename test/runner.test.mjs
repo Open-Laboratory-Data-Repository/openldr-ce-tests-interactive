@@ -2,7 +2,7 @@
 // docs/testing/cli-run/runner.test.mjs) and adds the checks the kit could not make while a try runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, appendFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
+import { writeFileSync, readFileSync, appendFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadChecklistFolder } from '../src/checklist.mjs';
 import { createRunFolder, readRun, writeRun } from '../src/run-folder.mjs';
@@ -241,12 +241,33 @@ test('Stopped at stops with code 4, and its text stays out of the runner lines',
   assert.doesNotMatch(readFileSync(join(dir, 'events.jsonl'), 'utf8'), /no v0\.1\.22/);
 });
 
-test('a broken results line outside the try\'s rows stops with code 1 and names the row', async () => {
+test('a results line removed outside the try\'s rows is put back from the last good copy, and the run goes on', async () => {
   const dir = makeRun();
-  const a = fakeAgent([async (c) => { c.breakRow('B1'); await c.stopped; }]);
+  const a = fakeAgent([
+    async (c) => { c.breakRow('B1'); await c.wait(80); await passAll(['A1', 'A2'])(c); },
+    passAll(['B1', 'B2']),
+  ]);
   const r = await go(dir, a);
-  assert.equal(r.code, 1);
-  assert.match(runnerText(dir), /stopped: results file problems: B1: no line/);
+  assert.equal(r.code, 0);
+  assert.match(runnerText(dir), /results\.md had lost the lines of B1; they were put back from the last good copy/);
+  assert.ok(readdirSync(dir).some((f) => /^results\.broken-\d+\.md$/.test(f)));
+});
+
+test('every line replaced by one bad edit, as the 2026-12-11 sed did, loses no score and the run goes on', async () => {
+  const dir = makeRun();
+  const results = join(dir, 'results.md');
+  const a = fakeAgent([
+    passAll(['A1', 'A2']),
+    async (c) => {
+      writeFileSync(results, readFileSync(results, 'utf8').split('\n').map(() => '| Last row done | B1 |').join('\n'));
+      await c.wait(80);
+      await passAll(['B1', 'B2'])(c);
+    },
+  ]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  const md = readFileSync(results, 'utf8');
+  for (const id of ['A1', 'A2', 'B1', 'B2']) assert.match(md, new RegExp(`^\\| ${id} \\| \\| PASS \\|`, 'm'));
 });
 
 test('a broken line in the try\'s own rows does not stop the run while the agent fixes it', async () => {
@@ -328,13 +349,21 @@ test('a repair try that leaves the line broken stops with code 1 and names the p
   assert.match(runnerText(dir), /stopped: results file problems: A2: line not finished/);
 });
 
-test('a broken line outside the try\'s rows at the end of a try still stops at once', async () => {
+test('a line removed outside the try\'s rows at the end of a try is put back, and the next section runs', async () => {
   const dir = makeRun();
-  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.breakRow('B1'); }]);
+  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.breakRow('B1'); }, passAll(['B1', 'B2'])]);
+  const r = await go(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 2);
+});
+
+test('a line outside the try\'s rows left unfinished still stops at once: only lost lines are put back', async () => {
+  const dir = makeRun();
+  const a = fakeAgent([async (c) => { await passAll(['A1', 'A2'])(c); c.score('B1', 'PASS'); c.unfinish('B1'); }]);
   const r = await go(dir, a);
   assert.equal(r.code, 1);
   assert.equal(a.calls.length, 1);
-  assert.match(runnerText(dir), /stopped: results file problems: B1: no line/);
+  assert.match(runnerText(dir), /stopped: results file problems: B1: line not finished/);
 });
 
 test('a bad score is reported by row and kind, not by its text', async () => {

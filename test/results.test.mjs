@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   scoreKind, readScores, problems, whereRunIs, secretPatterns,
-  buildResults, stripChecklist, unscoredIds, rootStop, stoppedAt, setStoppedAt, secretLines,
+  buildResults, stripChecklist, unscoredIds, rootStop, stoppedAt, setStoppedAt, secretLines, restoreLostRows,
 } from '../src/results.mjs';
 import { parseChecklist } from '../src/checklist.mjs';
 
@@ -203,4 +203,50 @@ test('a data cell named like a baseline column does not move the stripped column
 test('a checklist row that mentions a goal audit stays', () => {
   const md = '| ID | Step | Claude |\n|--|--|--|\n| A1 | read goal-audit-x.md | PASS |\n\nThey come from the goal audit of 2026-12-04 (`docs/testing/goal-audit-2026-12-04.md`).\n';
   assert.equal(stripChecklist(md), '| ID | Step |\n| -- | -- |\n| A1 | read goal-audit-x.md |\n\n');
+});
+
+// 2026-12-11: an agent scored M1 with sed 's@^\\| Last row done \\|.*@...@'. GNU sed reads \\| as "or",
+// so every one of 337 lines became "| Last row done | M1 |" and the run stopped with every row lost.
+const mini = parseChecklist('# M\n\n## A. A\n\n| ID | Step |\n|--|--|\n| A1 | a |\n| A2 | b |\n\n## B. B\n\n| ID | Step |\n|--|--|\n| B1 | c |\n');
+const fill = (md, id, line) => md.replace(new RegExp(`^\\| ${id} \\|.*$`, 'm'), line);
+
+test('a file whose row lines were all replaced is rebuilt from the last good copy', () => {
+  let good = buildResults(mini);
+  good = fill(good, 'A1', '| A1 | | PASS | CLI | one |');
+  good = fill(good, 'A2', '| A2 | | PASS | CLI | two |');
+  const wrecked = good.split('\n').map(() => '| Last row done | B1 |').join('\n');
+  const r = restoreLostRows(wrecked, good, mini.ids);
+  assert.deepEqual(r.restored, ['A1', 'A2', 'B1']);
+  assert.equal(r.md, good);
+  assert.deepEqual(problems(r.md, mini.ids), []);
+});
+
+test('a valid line the agent wrote since the good copy is kept; only lost rows come back', () => {
+  const good = fill(buildResults(mini), 'A1', '| A1 | | PASS | CLI | one |');
+  const now = fill(good, 'B1', '| B1 | | FAIL: x | CLI | new |').replace(/^\| A1 \|.*\n/m, '');
+  const r = restoreLostRows(now, good, mini.ids);
+  assert.deepEqual(r.restored, ['A1']);
+  assert.deepEqual([...readScores(r.md)].filter(([, s]) => s.score).map(([id, s]) => [id, s.score]), [['A1', 'PASS'], ['B1', 'FAIL: x']]);
+});
+
+test('a row written twice is put back to its one good line', () => {
+  const good = fill(buildResults(mini), 'A1', '| A1 | | PASS | CLI | one |');
+  const now = good.replace(/^(\| A1 \|.*)$/m, '$1\n| A1 | | BUG | CLI | dup |');
+  const r = restoreLostRows(now, good, mini.ids);
+  assert.deepEqual(r.restored, ['A1']);
+  assert.equal(readScores(r.md).get('A1').score, 'PASS');
+});
+
+test('an unfinished or bad line is the agent\'s to fix, so nothing is restored for it', () => {
+  const good = buildResults(mini);
+  assert.equal(restoreLostRows(fill(good, 'A1', '| A1 | | PASS | CLI | half'), good, mini.ids), null);
+  assert.equal(restoreLostRows(fill(good, 'A1', '| A1 | | MAYBE | CLI | x |'), good, mini.ids), null);
+  assert.equal(restoreLostRows(good, good, mini.ids), null);
+});
+
+test('the Where block keeps its current values when the rows are restored', () => {
+  const good = buildResults(mini);
+  const now = good.replace('| Last row done | |', '| Last row done | A2 |').replace(/^\| B1 \|.*\n/m, '');
+  const r = restoreLostRows(now, good, mini.ids);
+  assert.equal(whereRunIs(r.md)['Last row done'], 'A2');
 });
