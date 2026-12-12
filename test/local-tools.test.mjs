@@ -204,3 +204,30 @@ test('the shell cannot change the scores or the log of its own run', async () =>
   assert.equal(ok.refused, false);
   assert.match(ok.text, /^hi\n/);
 });
+
+test('a bare program name that an install also has, but that would start another program, is refused', async () => {
+  const c = context();
+  const install = join(c.folders[0], 'site');
+  mkdirSync(install);
+  writeFileSync(join(install, 'mytool'), '#!/bin/sh\necho own "$@"\n', { mode: 0o755 });
+  const other = tmp();
+  writeFileSync(join(other, 'mytool'), '#!/bin/sh\necho other\n', { mode: 0o755 });
+  c.path = `${other}:${process.env.PATH}`;
+
+  for (const command of ['mytool go', 'echo secret | mytool go', 'cd /tmp && FOO=1 mytool go']) {
+    const r = await runTool({ name: 'shell', args: { command } }, c);
+    assert.equal(r.refused, true, command);
+    assert.ok(r.text.includes(join(install, 'mytool')), r.text);
+    assert.ok(r.text.includes(join(other, 'mytool')), r.text);
+    assert.doesNotMatch(r.text, /other\n/);
+  }
+  const full = await runTool({ name: 'shell', args: { command: `${join(install, 'mytool')} go` } }, c);
+  assert.match(full.text, /^own go/);
+  // A name no install has is not this tool's business, and neither is a word that is not the program.
+  const plain = await runTool({ name: 'shell', args: { command: 'echo mytool' } }, c);
+  assert.match(plain.text, /^mytool/);
+  // When the name on the path is the install's own, it runs.
+  c.path = `${install}:${process.env.PATH}`;
+  const own = await runTool({ name: 'shell', args: { command: 'mytool go' } }, c);
+  assert.match(own.text, /^own go/);
+});
