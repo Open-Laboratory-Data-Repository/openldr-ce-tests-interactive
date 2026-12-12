@@ -248,3 +248,23 @@ test('a part named in context may come from the brief, which a row alone does no
   assert.doesNotMatch(system, /Not named/);
   assert.match(system, /search_commands is your openldr_search/);
 });
+
+test('stage b tells the model about pictures and takes NEEDS-STAGE-B out of the rules', async (t) => {
+  const systems = {};
+  for (const stage of ['a', 'b']) {
+    const m = await fakeModel([fin('PASS')]);
+    t.after(() => m.close());
+    const dir = runFolder({ rows: ['A1'] });
+    writeFileSync(join(dir, 'local-A.json'), JSON.stringify({ url: m.url, keyFile: null, model: 'x', help: helpOff, mcpServers: {}, folders: [join(dir, 'evidence')], guides: [], rootIds: [], rows: ['A1'], retryMs: 0, stage }));
+    const child = spawn(process.execPath, [mainPath], { env: { ...process.env, TI_RUN: dir, TI_ATTEMPT: 'A-1', TI_LOCAL: join(dir, 'local-A.json') } });
+    child.stdin.end('x');
+    await new Promise((done) => child.on('close', done));
+    systems[stage] = m.requests[0].messages[0].content;
+    const finish = m.requests[0].tools.find((d) => d.function.name === 'finish').function;
+    assert.equal(finish.parameters.properties.score.enum.includes('NEEDS-STAGE-B'), stage === 'a', stage);
+  }
+  assert.match(systems.a, /NEEDS-STAGE-B/);
+  assert.doesNotMatch(systems.a, /see_page/);
+  assert.doesNotMatch(systems.b, /NEEDS-STAGE-B/);
+  assert.match(systems.b, /see_page/);
+});

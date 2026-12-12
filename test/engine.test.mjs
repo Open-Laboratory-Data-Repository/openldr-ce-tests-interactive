@@ -120,3 +120,28 @@ test('stopping the engine signals its whole process group', async () => {
   await stopEngine({ pid: mine.pid, owner: mine }, { kill: (pid, sig) => { sent.push([pid, sig]); alive = false; }, alive: () => alive });
   assert.deepEqual(sent, [[-mine.pid, 'SIGTERM']]);
 });
+
+test('the picture model file is given to the start command, and must exist', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'mmproj.gguf'), 'x');
+  // The stand-in engine reads its third word as the key file, so the picture model file goes there to be seen.
+  const seen = await agent({ mmprojFile: join(dir, 'mmproj.gguf') });
+  seen.a.start = [process.execPath, '-e', ENGINE, String(seen.port), seen.out, '{{MMPROJ_FILE}}'];
+  const handle = await startEngine(seen.a, opts(dir));
+  await stopEngine(handle);
+  assert.equal(JSON.parse(readFileSync(seen.out, 'utf8')).key, 'x');
+
+  const gone = await agent({ mmprojFile: join(dir, 'none.gguf') });
+  await assert.rejects(startEngine(gone.a, opts(dir)), /the picture model file .*none\.gguf is missing/);
+  assert.equal(existsSync(gone.out), false);
+});
+
+test('free memory is checked for the model and the picture model together', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'model.gguf'), 'x'.repeat(1024 * 1024));
+  writeFileSync(join(dir, 'mmproj.gguf'), 'x'.repeat(1024 * 1024));
+  const { a, out } = await agent({ modelFile: join(dir, 'model.gguf'), mmprojFile: join(dir, 'mmproj.gguf') });
+  // 6 GB spare and 1 MB for the model fit in 6 GB + 1.5 MB; the second megabyte does not.
+  await assert.rejects(startEngine(a, { ...opts(dir), availableKb: () => 6 * 1024 * 1024 + 1536 }), /not enough free memory/);
+  assert.equal(existsSync(out), false);
+});

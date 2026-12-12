@@ -32,12 +32,21 @@ function firstMessage({ id, step, passWhen, sectionNote, notes }) {
 // Every tool result but the newest is cut: the model has read it, and the room is needed.
 // When the whole still passes maxChars, the oldest steps go, and a line says so. The rules and the row stay.
 const REMOVED = { role: 'user', content: '[The earlier steps were removed to save room. Your notes and the latest steps are below.]' };
-const sizeOf = (list) => list.reduce((n, m) => n + (m.content ?? '').length, 0);
+// A picture is counted by what it costs the model (about 300 tokens), not by the length of its bytes.
+const PICTURE_CHARS = 1200;
+const OLD_PICTURE = '[an earlier picture was removed to save room]';
+const isPicture = (m) => Array.isArray(m.content);
+const sizeOf = (list) => list.reduce((n, m) => n + (isPicture(m) ? PICTURE_CHARS : (m.content ?? '').length), 0);
 function forModel(messages, maxChars = DEFAULT_CHARS) {
   const last = messages.findLastIndex((m) => m.role === 'tool');
-  const cut = messages.map((m, i) => (m.role === 'tool' && i !== last && m.content.length > OLD_RESULT
-    ? { ...m, content: `${m.content.slice(0, OLD_RESULT)}\n[older result removed to save room]` }
-    : m));
+  const lastPicture = messages.findLastIndex(isPicture);
+  const cut = messages.map((m, i) => {
+    // Only the newest picture stays: the engine has room for one, and the page has changed since.
+    if (isPicture(m)) return i === lastPicture ? m : { role: 'user', content: OLD_PICTURE };
+    return m.role === 'tool' && i !== last && m.content.length > OLD_RESULT
+      ? { ...m, content: `${m.content.slice(0, OLD_RESULT)}\n[older result removed to save room]` }
+      : m;
+  });
   if (sizeOf(cut) <= maxChars) return cut;
   const head = cut.slice(0, 2);
   let tail = cut.slice(2);
@@ -51,9 +60,12 @@ function forModel(messages, maxChars = DEFAULT_CHARS) {
   return [...head, REMOVED, ...tail];
 }
 
-export async function runRow({ id, step, passWhen, rules, sectionNote = '', model, ctx, help, limits, emit, now = Date.now }) {
+// tool: what runs a tool call. Tests pass a stand-in.
+export async function runRow({ id, step, passWhen, rules, sectionNote = '', model, ctx, help, limits, emit, now = Date.now, tool = runTool }) {
   ctx.rowId = id;
-  const tools = toolDefs({ servers: ctx.servers });
+  const tools = toolDefs({ servers: ctx.servers, stage: ctx.stage, screen: Boolean(ctx.screen) });
+  // Stage b has the tools a NEEDS-STAGE-B row was waiting for, so that score is gone there.
+  const scores = ctx.stage === 'b' ? SCORES.filter((x) => x !== 'NEEDS-STAGE-B') : SCORES;
   const messages = [
     { role: 'system', content: rules },
     { role: 'user', content: firstMessage({ id, step, passWhen, sectionNote, notes: ctx.journal.text() }) },
@@ -105,8 +117,8 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', mode
       const score = String(call.args.score ?? '').trim().toUpperCase();
       const note = String(call.args.note ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
       steps.push({ name: 'finish', args: call.args, text: '', error: false, ms: r.ms });
-      if (!SCORES.includes(score)) {
-        answer(call, 'The score must be PASS, FAIL, BUG or NEEDS-STAGE-B.');
+      if (!scores.includes(score)) {
+        answer(call, ctx.stage === 'b' ? 'The score must be PASS, FAIL or BUG.' : 'The score must be PASS, FAIL, BUG or NEEDS-STAGE-B.');
         continue;
       }
       if (score === 'NEEDS-STAGE-B') return done(`NEEDS-STAGE-B: ${note}`, note);
@@ -136,7 +148,7 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', mode
     }
 
     const t0 = now();
-    const res = await runTool(call, ctx);
+    const res = await tool(call, ctx);
     emit.tool(res);
     if (res.refused) counts.refused += 1;
     if (res.via) vias.push(res.via);
@@ -151,6 +163,7 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', mode
       lastResults.set(call.name, [...before, res.text].slice(-2));
     }
     answer(call, text);
+    if (res.picture) messages.push({ role: 'user', content: [{ type: 'text', text: 'The picture:' }, { type: 'image_url', image_url: { url: res.picture.url } }] });
     steps.push({ name: call.name, args: call.args, text: res.full, error: res.error, refused: res.refused, ms: now() - t0 });
   }
 }

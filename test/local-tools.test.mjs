@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startMcp } from '../tools/local-agent/mcp.mjs';
 import { createJournal } from '../tools/local-agent/journal.mjs';
-import { toolDefs, runTool } from '../tools/local-agent/tools.mjs';
+import { toolDefs, runTool, trimPage } from '../tools/local-agent/tools.mjs';
 import { tmp } from './helpers.mjs';
 
 const fakeMcp = fileURLToPath(new URL('./fixtures/fake-mcp.mjs', import.meta.url));
@@ -230,4 +230,277 @@ test('a bare program name that an install also has, but that would start another
   c.path = `${install}:${process.env.PATH}`;
   const own = await runTool({ name: 'shell', args: { command: 'mytool go' } }, c);
   assert.match(own.text, /^own go/);
+});
+
+const def = (defs, name) => defs.find((d) => d.function.name === name).function;
+
+test('stage a keeps its tool list; stage b adds the picture and the second browser', () => {
+  const servers = { 'cu-browser': {}, 'cu-browser-2': {} };
+  const a = toolDefs({ servers });
+  assert.deepEqual(names(a), ['shell', 'open_page', 'click', 'type_text', 'press_key', 'select', 'look', 'read_guide', 'remember', 'finish']);
+  assert.equal(def(a, 'click').parameters.properties.browser, undefined);
+  assert.deepEqual(def(a, 'finish').parameters.properties.score.enum, ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B']);
+
+  const b = toolDefs({ servers, stage: 'b' });
+  assert.ok(names(b).includes('see_page'));
+  for (const name of ['open_page', 'click', 'type_text', 'press_key', 'select', 'look', 'see_page']) {
+    assert.deepEqual(def(b, name).parameters.properties.browser.enum, ['1', '2'], name);
+    assert.equal(def(b, name).parameters.required.includes('browser'), false, name);
+  }
+  assert.deepEqual(def(b, 'finish').parameters.properties.score.enum, ['PASS', 'FAIL', 'BUG']);
+  assert.doesNotMatch(JSON.stringify(def(b, 'finish')), /STAGE-B/);
+
+  const one = toolDefs({ servers: { 'cu-browser': {} }, stage: 'b' });
+  assert.equal(def(one, 'click').parameters.properties.browser, undefined);
+  assert.ok(names(one).includes('see_page'));
+});
+
+test('see_page returns a picture of the page, fitted for the engine, and keeps the file', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m }, stage: 'b' });
+  c.evidenceDir = c.folders[0];
+  const r = await runTool({ name: 'see_page', args: {} }, c);
+  assert.equal(r.error, false);
+  assert.equal(r.via, 'browser');
+  assert.match(r.text, /^A picture of the page follows\./);
+  assert.deepEqual([r.picture.width, r.picture.height], [48, 48]);
+  const bytes = Buffer.from(r.picture.url.slice(r.picture.url.indexOf('base64,') + 7), 'base64');
+  assert.deepEqual([bytes.length, bytes[0], bytes[1], bytes[2]], [48 * 48 * 3, 200, 30, 30]);
+  assert.ok(existsSync(join(c.evidenceDir, 'A1-page-1.png')));
+  assert.match(r.full, /A1-page-1\.png/);
+  await runTool({ name: 'see_page', args: {} }, c);
+  assert.ok(existsSync(join(c.evidenceDir, 'A1-page-2.png')));
+});
+
+test('see_page is not a tool in stage a', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const r = await runTool({ name: 'see_page', args: {} }, context({ servers: { 'cu-browser': m } }));
+  assert.equal(r.error, true);
+  assert.equal(r.picture, undefined);
+});
+
+test('a picture that cannot be read is an error text, not a throw', async (t) => {
+  const m = await startMcp({ command: process.execPath, args: [fakeMcp], env: { FAKE_MCP_BAD_PICTURE: '1' } });
+  t.after(() => m.close());
+  const r = await runTool({ name: 'see_page', args: {} }, context({ servers: { 'cu-browser': m }, stage: 'b' }));
+  assert.equal(r.error, true);
+  assert.match(r.text, /The picture could not be read/);
+  assert.match(r.text, /look/);
+  assert.equal(r.picture, undefined);
+});
+
+test('the browser argument sends a page tool to the second browser, with its own start mark', async (t) => {
+  const one = await fake();
+  const two = await fake();
+  t.after(() => Promise.all([one.close(), two.close()]));
+  const c = context({ servers: { 'cu-browser': one, 'cu-browser-2': two }, stage: 'b' });
+  const opened = await runTool({ name: 'open_page', args: { url: 'https://localhost:1/second', browser: '2' } }, c);
+  assert.equal(opened.server, 'cu-browser-2');
+  const first = await runTool({ name: 'look', args: {} }, c);
+  const second = await runTool({ name: 'look', args: { browser: '2' } }, c);
+  assert.match(first.text, /about:blank/);
+  assert.match(second.text, /localhost:1\/second/);
+  assert.match(first.text, /A1-start\.md/);
+  // The same marker name in both: the click log reads only <row>-start.md, and each browser has its own folder.
+  assert.match(second.text, /browser_snapshot \{"filename":"A1-start\.md"\}/);
+  assert.doesNotMatch(second.text, /start-2/);
+  const third = await runTool({ name: 'look', args: { browser: '3' } }, c);
+  assert.equal(third.error, true);
+  assert.match(third.text, /"1" or "2"/);
+  // In stage a there is one browser.
+  const a = await runTool({ name: 'look', args: { browser: '2' } }, context({ servers: { 'cu-browser': one, 'cu-browser-2': two } }));
+  assert.equal(a.error, true);
+});
+
+test('upload gives the page files from the checkout or the evidence folder, and no others', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m }, stage: 'b' });
+  c.checkout = join(c.folders[0], 'checkout');
+  c.evidenceDir = join(c.folders[0], 'evidence');
+  mkdirSync(join(c.checkout, 'fixtures'), { recursive: true });
+  mkdirSync(c.evidenceDir);
+  writeFileSync(join(c.checkout, 'fixtures', 'data.csv'), 'a,b\n');
+  writeFileSync(join(c.evidenceDir, 'made.txt'), 'x');
+  const outside = join(tmp(), 'secret.txt');
+  writeFileSync(outside, 'secret');
+  symlinkSync(outside, join(c.checkout, 'link.txt'));
+
+  assert.ok(toolDefs({ servers: c.servers, stage: 'b' }).some((d) => d.function.name === 'upload'));
+  assert.equal(toolDefs({ servers: c.servers }).some((d) => d.function.name === 'upload'), false);
+
+  const rel = await runTool({ name: 'upload', args: { paths: ['fixtures/data.csv'] } }, c);
+  assert.equal(rel.error, false, rel.text);
+  assert.ok(rel.text.includes(`browser_file_upload {"paths":["${join(c.checkout, 'fixtures', 'data.csv')}"]}`), rel.text);
+  const abs = await runTool({ name: 'upload', args: { paths: [join(c.evidenceDir, 'made.txt')] } }, c);
+  assert.equal(abs.error, false, abs.text);
+
+  for (const path of [outside, '/etc/passwd', '~/.ssh/id_rsa', join(c.checkout, '..', 'evidence', '..', '..', 'x'), 'fixtures/none.csv', 'link.txt']) {
+    const r = await runTool({ name: 'upload', args: { paths: [path] } }, c);
+    assert.equal(r.error, true, path);
+    assert.match(r.text, /A file to upload must be in the checkout .* or in the evidence folder/, path);
+  }
+  const none = await runTool({ name: 'upload', args: { paths: [] } }, c);
+  assert.match(none.text, /upload needs "paths"/);
+  const page = await runTool({ name: 'look', args: {} }, c);
+  assert.equal(page.text.split('browser_file_upload').length - 1, 2, 'only the two allowed uploads reached the browser');
+});
+
+const PAGE = (tree) => ['### Page', '- Page URL: https://localhost:8444/studio/x', '- Page Title: T', '### Snapshot', '```yaml', ...tree, '```', '### Events', '- none'].join('\n');
+
+test('with a dialog open, only the dialog is shown to the model', () => {
+  const page = PAGE([
+    '- generic [ref=e1]:',
+    '  - generic [aria-hidden]:',
+    '    - navigation:',
+    '      - link "Dashboard"',
+    '  - dialog "Map facility" [ref=e40]:',
+    '    - heading "Map facility" [level=2] [ref=e41]',
+    '    - combobox "Facility" [ref=e42]',
+    '    - button "Save" [ref=e43] [cursor=pointer]',
+    '  - region "Notifications"',
+  ]);
+  const out = trimPage(page);
+  assert.match(out, /- Page URL: https:\/\/localhost:8444\/studio\/x/);
+  assert.match(out, /A dialog is open\. Only the dialog is shown:/);
+  assert.match(out, /^- dialog "Map facility" \[ref=e40\]:\n  - heading "Map facility" \[level=2\] \[ref=e41\]\n  - combobox "Facility" \[ref=e42\]\n  - button "Save" \[ref=e43\] \[cursor=pointer\]$/m);
+  assert.doesNotMatch(out, /Dashboard|Notifications/);
+  assert.match(out, /### Events/);
+});
+
+test('with no dialog, the page is whole but for what is hidden from a reader', () => {
+  const page = PAGE([
+    '- generic [ref=e1]:',
+    '  - generic [aria-hidden]:',
+    '    - img',
+    '    - generic: decoration',
+    '  - button "Go" [ref=e2]',
+    '- generic [aria-hidden]: one line',
+    '- link "Home" [ref=e3]',
+  ]);
+  const out = trimPage(page);
+  assert.equal(out, PAGE(['- generic [ref=e1]:', '  - button "Go" [ref=e2]', '- link "Home" [ref=e3]']));
+  assert.equal(trimPage('no snapshot here'), 'no snapshot here');
+  const plain = PAGE(['- button "Go" [ref=e2]']);
+  assert.equal(trimPage(plain), plain);
+});
+
+test('an empty dialog does not hide the page', () => {
+  const page = PAGE(['- button "Go" [ref=e2]', '- dialog [ref=e9]']);
+  assert.equal(trimPage(page), page);
+});
+
+test('a browser tool shows the model the trimmed page and keeps the whole one for the evidence', async (t) => {
+  const m = await startMcp({ command: process.execPath, args: [fakeMcp], env: { FAKE_MCP_DIALOG: '1' } });
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m } });
+  const r = await runTool({ name: 'look', args: {} }, c);
+  assert.match(r.text, /Only the dialog is shown/);
+  assert.doesNotMatch(r.text, /Username/);
+  assert.match(r.full, /Username/);
+  assert.match(r.text, /\[ref=d2\]/);
+});
+
+function fakeScreen() {
+  const calls = [];
+  const ok = (name) => async (...args) => { calls.push([name, ...args]); return { text: `${name} done`, error: false }; };
+  return {
+    calls,
+    look: async () => { calls.push(['look']); return { text: 'The screen is 96 x 48.', error: false, picture: { width: 48, height: 48, url: 'data:image/x-rgb;w=48;h=48;base64,AAAA' }, file: '/x/shot.png' }; },
+    clickText: ok('clickText'), clickAt: ok('clickAt'), type: ok('type'), key: ok('key'), start: ok('start'), run: ok('run'), stop: ok('stop'),
+  };
+}
+const SCREEN_TOOLS = ['screen_start', 'screen_run', 'screen_look', 'screen_click_text', 'screen_click_at', 'screen_type', 'screen_key', 'screen_stop'];
+
+test('the screen tools are offered only in stage b, and only when the run has a screen', () => {
+  const has = (defs) => SCREEN_TOOLS.filter((n) => names(defs).includes(n));
+  assert.deepEqual(has(toolDefs({ servers: {}, stage: 'b', screen: true })), SCREEN_TOOLS);
+  assert.deepEqual(has(toolDefs({ servers: {}, stage: 'b' })), []);
+  assert.deepEqual(has(toolDefs({ servers: {}, stage: 'a', screen: true })), []);
+});
+
+test('each screen tool reaches the screen with its arguments', async () => {
+  const screen = fakeScreen();
+  const c = context({ stage: 'b', screen });
+  const look = await runTool({ name: 'screen_look', args: {} }, c);
+  assert.equal(look.via, 'vscreen');
+  assert.equal(look.picture.width, 48);
+  assert.match(look.full, /\/x\/shot\.png/);
+  await runTool({ name: 'screen_click_text', args: { text: 'Sign in', button: 'right' } }, c);
+  await runTool({ name: 'screen_click_at', args: { x: 5, y: 6 } }, c);
+  await runTool({ name: 'screen_click_at', args: { x: '7', y: '8', button: 'double' } }, c);
+  await runTool({ name: 'screen_type', args: { text: 'hello' } }, c);
+  await runTool({ name: 'screen_key', args: { key: 'Return' } }, c);
+  await runTool({ name: 'screen_run', args: { command: 'app --x' } }, c);
+  await runTool({ name: 'screen_start', args: {} }, c);
+  const stop = await runTool({ name: 'screen_stop', args: {} }, c);
+  assert.equal(stop.text, 'stop done');
+  assert.deepEqual(screen.calls, [['look'], ['clickText', 'Sign in', { button: 'right' }], ['clickAt', 5, 6, { button: undefined }], ['clickAt', 7, 8, { button: 'double' }],
+    ['type', 'hello'], ['key', 'Return'], ['run', 'app --x'], ['start'], ['stop']]);
+});
+
+test('a screen tool without a screen, or in stage a, is an error text', async () => {
+  const none = await runTool({ name: 'screen_look', args: {} }, context({ stage: 'b' }));
+  assert.equal(none.error, true);
+  assert.match(none.text, /no desktop screen in this run/);
+  const a = await runTool({ name: 'screen_look', args: {} }, context({ stage: 'a', screen: fakeScreen() }));
+  assert.equal(a.error, true);
+});
+
+test('upload also takes a file from a folder the settings name', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const extra = tmp();
+  writeFileSync(join(extra, 'licensed.zip'), 'zip');
+  const c = context({ servers: { 'cu-browser': m }, stage: 'b' });
+  c.checkout = c.folders[0];
+  const no = await runTool({ name: 'upload', args: { paths: [join(extra, 'licensed.zip')] } }, c);
+  assert.equal(no.error, true);
+  c.uploadFolders = [extra];
+  const yes = await runTool({ name: 'upload', args: { paths: [join(extra, 'licensed.zip')] } }, c);
+  assert.equal(yes.error, false, yes.text);
+  assert.ok(yes.text.includes('licensed.zip'));
+  const still = await runTool({ name: 'upload', args: { paths: ['/etc/passwd'] } }, c);
+  assert.equal(still.error, true);
+  assert.ok(still.text.includes(extra), 'the refusal names the folders that are allowed');
+});
+
+test('with a dialog open, a message beside it (a toast, an alert) is still shown', () => {
+  const page = PAGE([
+    '- generic [ref=e1]:',
+    '  - button "Behind" [ref=e2]',
+    '- region "Notifications alt+T":',
+    '  - list:',
+    '    - listitem [ref=e50]: Could not save the mapping',
+    '- alert [ref=e60]: Session ends soon',
+    '- region "Empty"',
+    '- dialog "Map facility" [ref=e40]:',
+    '  - button "Save" [ref=e43]',
+  ]);
+  const out = trimPage(page);
+  assert.match(out, /Only the dialog is shown/);
+  assert.match(out, /- dialog "Map facility" \[ref=e40\]:\n  - button "Save" \[ref=e43\]/);
+  assert.match(out, /- region "Notifications alt\+T":\n  - list:\n    - listitem \[ref=e50\]: Could not save the mapping/);
+  assert.match(out, /- alert \[ref=e60\]: Session ends soon/);
+  assert.doesNotMatch(out, /Behind|Empty/);
+});
+
+test('screen_run goes through the same guard as the shell', async () => {
+  const screen = fakeScreen();
+  const c = context({ stage: 'b', screen });
+  for (const command of ['pkill -f node', 'sudo reboot', 'rm -rf /home/someone/Projects', 'docker rm -f x']) {
+    const r = await runTool({ name: 'screen_run', args: { command } }, c);
+    assert.equal(r.refused, true, command);
+    assert.match(r.text, /^Not run/);
+  }
+  assert.deepEqual(screen.calls, []);
+  await runTool({ name: 'screen_run', args: { command: 'app --x' } }, c);
+  assert.deepEqual(screen.calls, [['run', 'app --x']]);
+});
+
+test('no tool text of the screen names a key that a checklist row tests', () => {
+  const text = JSON.stringify(toolDefs({ servers: {}, stage: 'b', screen: true })) + readFileSync(fileURLToPath(new URL('../tools/local-agent/screen.mjs', import.meta.url)), 'utf8');
+  assert.doesNotMatch(text, /ctrl\+shift\+l|alt\+F4/i);
 });

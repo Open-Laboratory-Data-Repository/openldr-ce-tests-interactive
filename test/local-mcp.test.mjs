@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startMcp } from '../tools/local-agent/mcp.mjs';
+import { decodePng } from '../tools/local-agent/picture.mjs';
 import { tmp } from './helpers.mjs';
 
 const fakeMcp = fileURLToPath(new URL('./fixtures/fake-mcp.mjs', import.meta.url));
@@ -21,7 +22,7 @@ test('the tools are listed', async (t) => {
 test('a call returns the text', async (t) => {
   const m = await start();
   t.after(() => m.close());
-  assert.deepEqual(await m.call('echo', { text: 'hi' }), { text: 'hi', error: false });
+  assert.deepEqual(await m.call('echo', { text: 'hi' }), { text: 'hi', error: false, images: [] });
 });
 
 test('a tool that reports an error comes back with error true', async (t) => {
@@ -38,7 +39,7 @@ test('after the server dies the next call still answers', async (t) => {
   const dead = await m.call('die', {});
   assert.equal(dead.error, true);
   assert.match(dead.text, /server stopped/);
-  assert.deepEqual(await m.call('echo', { text: 'again' }), { text: 'again', error: false });
+  assert.deepEqual(await m.call('echo', { text: 'again' }), { text: 'again', error: false, images: [] });
 });
 
 test('a server that cannot come back gives an error text and no throw', async (t) => {
@@ -85,5 +86,17 @@ test('a call the server died in is not sent again', async (t) => {
   assert.match(r.text, /server stopped during this call/);
   assert.match(r.text, /Check what it did before you repeat it/);
   assert.equal(readFileSync(file, 'utf8'), 'called\n');
-  assert.deepEqual(await m.call('echo', { text: 'again' }), { text: 'again', error: false });
+  assert.deepEqual(await m.call('echo', { text: 'again' }), { text: 'again', error: false, images: [] });
+});
+
+test('a picture in a tool result comes back beside the text', async (t) => {
+  const m = await start();
+  t.after(() => m.close());
+  const r = await m.call('browser_take_screenshot', {});
+  assert.equal(r.error, false);
+  assert.match(r.text, /Took the screenshot/);
+  assert.equal(r.images.length, 1);
+  assert.equal(r.images[0].mimeType, 'image/png');
+  const p = decodePng(Buffer.from(r.images[0].data, 'base64'));
+  assert.deepEqual([p.width, p.height, ...p.rgb.subarray(0, 3)], [2, 2, 200, 30, 30]);
 });
