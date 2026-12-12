@@ -1,0 +1,133 @@
+// One checklist row: one conversation with the model, from the row's text to its score.
+// The help given here is general. None of it names a page, a command or a value of any row.
+import { ask } from './model.mjs';
+import { toolDefs, runTool } from './tools.mjs';
+
+const OLD_RESULT = 350;
+const EARLY = 8;
+const SCORES = ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B'];
+
+const USE_A_TOOL = 'Use a tool. If the row is done, call finish.';
+const GAVE_UP = 'Not accepted yet: you gave up after very few tries. Read the guide for this step, then try again another way. You may score FAIL or BUG only after that.';
+const NO_CHANGE = 'Not run: this did not change anything three times. It does not work. Think about why and do something different, or read your notes.';
+const SAME_RESULT = 'This gave the same result again: it did not change anything three times. It does not work. Think about why and do something different, or read your notes.';
+const proofText = (passWhen) => `Before PASS: the row passes when: ${passWhen} Say which result you saw that shows each part holds. Then call finish again with the score you now think is right.`;
+
+function firstMessage({ id, step, passWhen, sectionNote, notes }) {
+  return [
+    `Row ${id}`,
+    `Step: ${step}`,
+    `Pass when: ${passWhen}`,
+    ...(sectionNote ? ['', `Note for this section: ${sectionNote}`] : []),
+    '',
+    'Your notes from earlier rows:',
+    notes,
+    '',
+    'Do the step with the tools. Then call finish with the score.',
+  ].join('\n');
+}
+
+// Every tool result but the newest is cut: the model has read it, and the room is needed.
+function forModel(messages) {
+  const last = messages.findLastIndex((m) => m.role === 'tool');
+  return messages.map((m, i) => (m.role === 'tool' && i !== last && m.content.length > OLD_RESULT
+    ? { ...m, content: `${m.content.slice(0, OLD_RESULT)}\n[older result removed to save room]` }
+    : m));
+}
+
+export async function runRow({ id, step, passWhen, rules, sectionNote = '', model, ctx, help, limits, emit, now = Date.now }) {
+  ctx.rowId = id;
+  const tools = toolDefs({ servers: ctx.servers });
+  const messages = [
+    { role: 'system', content: rules },
+    { role: 'user', content: firstMessage({ id, step, passWhen, sectionNote, notes: ctx.journal.text() }) },
+  ];
+  const began = now();
+  const steps = [];
+  const counts = { steps: 0, refused: 0, repeats: 0, pushed: 0, proofAsked: 0 };
+  const vias = [];
+  const lastResults = new Map();
+  let lastKey = null;
+  let sameKey = 0;
+
+  const done = (score, note) => ({ score, note, via: [...new Set(vias)].join(', '), steps, counts });
+  const answer = (call, content) => messages.push({ role: 'tool', tool_call_id: call.id, content });
+
+  for (;;) {
+    if (counts.steps >= limits.steps) return done('FAIL: ran out of steps', '');
+    if (now() - began > limits.minutes * 60000) return done('FAIL: ran out of time', '');
+
+    const r = await ask({ ...model, messages: forModel(messages), tools });
+    counts.steps += 1;
+    emit.said(r.text);
+
+    if (!r.call) {
+      messages.push({ role: 'assistant', content: r.text || '' }, { role: 'user', content: USE_A_TOOL });
+      steps.push({ name: '(no tool)', args: {}, text: r.text, error: true, ms: r.ms });
+      continue;
+    }
+    const { call } = r;
+    messages.push({
+      role: 'assistant',
+      content: r.text || '',
+      tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }],
+    });
+    if (r.badArgs) {
+      answer(call, `The arguments were not readable. ${USE_A_TOOL}`);
+      steps.push({ name: call.name, args: {}, text: 'arguments not readable', error: true, ms: r.ms });
+      continue;
+    }
+
+    if (call.name === 'finish') {
+      const score = String(call.args.score ?? '').trim().toUpperCase();
+      const note = String(call.args.note ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+      steps.push({ name: 'finish', args: call.args, text: '', error: false, ms: r.ms });
+      if (!SCORES.includes(score)) {
+        answer(call, 'The score must be PASS, FAIL, BUG or NEEDS-STAGE-B.');
+        continue;
+      }
+      if (score === 'NEEDS-STAGE-B') return done(`NEEDS-STAGE-B: ${note}`, note);
+      if (counts.proofAsked === 0) {
+        if (score !== 'PASS' && help.noEarlyGiveUp && counts.pushed === 0 && counts.steps <= EARLY) {
+          counts.pushed += 1;
+          answer(call, GAVE_UP);
+          continue;
+        }
+        if (score === 'PASS' && help.proof) {
+          counts.proofAsked += 1;
+          answer(call, proofText(passWhen));
+          continue;
+        }
+      }
+      return done(score === 'PASS' ? 'PASS' : `${score}: ${note || 'no reason given'}`, note);
+    }
+
+    const key = `${call.name} ${JSON.stringify(call.args)}`;
+    sameKey = key === lastKey ? sameKey + 1 : 1;
+    lastKey = key;
+    if (help.repeatStop && sameKey >= 3) {
+      counts.repeats += 1;
+      answer(call, NO_CHANGE);
+      steps.push({ name: call.name, args: call.args, text: NO_CHANGE, error: true, notRun: true, ms: r.ms });
+      continue;
+    }
+
+    const t0 = now();
+    const res = await runTool(call, ctx);
+    emit.tool(res);
+    if (res.refused) counts.refused += 1;
+    if (res.via) vias.push(res.via);
+    let text = res.text;
+    // A tool that acts (not notes or guides) and returns the same text a third time has changed nothing.
+    if (help.repeatStop && res.via && sameKey < 3) {
+      const before = lastResults.get(call.name) ?? [];
+      if (before.length === 2 && before[0] === res.text && before[1] === res.text) {
+        counts.repeats += 1;
+        text = `${res.text}\n\n${SAME_RESULT}`;
+      }
+      lastResults.set(call.name, [...before, res.text].slice(-2));
+    }
+    answer(call, text);
+    steps.push({ name: call.name, args: call.args, text: res.full, error: res.error, refused: res.refused, ms: now() - t0 });
+  }
+}

@@ -1,0 +1,147 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { runRow } from '../tools/local-agent/row.mjs';
+import { emitter } from '../tools/local-agent/emit.mjs';
+import { createJournal } from '../tools/local-agent/journal.mjs';
+import { ModelDown } from '../tools/local-agent/model.mjs';
+import { mapLine } from '../src/events.mjs';
+import { fakeModel } from './fixtures/fake-model.mjs';
+import { tmp } from './helpers.mjs';
+
+const sh = (command) => ({ call: { name: 'shell', args: { command } } });
+const fin = (score, note = 'because') => ({ call: { name: 'finish', args: { score, note } } });
+const allOff = { noEarlyGiveUp: false, repeatStop: false, proof: false };
+
+async function row(t, script, { help = allOff, limits = { minutes: 60, steps: 80 }, sectionNote = '', seed, now } = {}) {
+  const m = await fakeModel(script);
+  t.after(() => m.close());
+  const dir = tmp();
+  const journal = createJournal(join(dir, 'notes.txt'));
+  if (seed) journal.add(seed);
+  const lines = [];
+  const out = await runRow({
+    id: 'A2', step: 'Run the thing.', passWhen: 'The thing ran.', rules: 'You are the tester.', sectionNote,
+    model: { url: m.url, key: 'k', model: 'x', thinkTokens: 0, retryMs: 0 },
+    ctx: { servers: {}, folders: [dir], guides: [], journal, cwd: dir, state: {} },
+    help, limits, emit: emitter((s) => lines.push(s)), now,
+  });
+  return { out, m, lines, journal };
+}
+const toolTexts = (body) => body.messages.filter((x) => x.role === 'tool').map((x) => x.content);
+
+test('the first request holds the rules, the row and the notes', async (t) => {
+  const { m, out } = await row(t, [fin('PASS')], { sectionNote: 'This run reuses an install.', seed: 'the port is 8444' });
+  const [system, user] = m.requests[0].messages;
+  assert.deepEqual(system, { role: 'system', content: 'You are the tester.' });
+  assert.equal(user.role, 'user');
+  for (const part of ['A2', 'Run the thing.', 'The thing ran.', 'This run reuses an install.', 'the port is 8444']) assert.ok(user.content.includes(part), part);
+  assert.ok(m.requests[0].tools.some((d) => d.function.name === 'finish'));
+  assert.equal(out.score, 'PASS');
+  assert.equal(out.note, 'because');
+});
+
+test('a tool runs and its result goes back to the model', async (t) => {
+  const { m, out } = await row(t, [sh('echo hello'), fin('PASS', 'it printed hello')]);
+  assert.match(toolTexts(m.requests[1])[0], /hello\n\n?\[exit code 0\]/);
+  assert.equal(m.requests[1].messages.at(-2).tool_calls[0].function.name, 'shell');
+  assert.equal(out.via, 'shell');
+  assert.equal(out.counts.steps, 2);
+  assert.equal(out.steps[0].name, 'shell');
+  assert.match(out.steps[0].text, /hello/);
+});
+
+test('older tool results are cut, the newest is whole', async (t) => {
+  const long = 'printf "%0600d" 7';
+  const { m } = await row(t, [sh(long), sh(`${long}; echo second`), fin('PASS')]);
+  const texts = toolTexts(m.requests[2]);
+  assert.ok(texts[0].length < 400, String(texts[0].length));
+  assert.match(texts[0], /older result removed to save room/);
+  assert.ok(texts[1].length > 600);
+});
+
+test('text with no tool call is answered with "Use a tool" and counts as a step', async (t) => {
+  const { m, out } = await row(t, [{ text: 'I think it works' }, { rawArgs: 'x' }, fin('PASS')]);
+  assert.equal(m.requests[1].messages.at(-1).content, 'Use a tool. If the row is done, call finish.');
+  assert.match(m.requests[2].messages.at(-1).content, /Use a tool/);
+  assert.equal(out.score, 'PASS');
+  assert.equal(out.counts.steps, 3);
+});
+
+test('an early FAIL is refused once, then stands', async (t) => {
+  const { m, out } = await row(t, [fin('FAIL', 'cannot'), sh('echo again'), fin('FAIL', 'still cannot')], { help: { ...allOff, noEarlyGiveUp: true } });
+  assert.match(toolTexts(m.requests[1])[0], /^Not accepted yet: you gave up after very few tries\./);
+  assert.equal(out.counts.pushed, 1);
+  assert.equal(out.score, 'FAIL: still cannot');
+});
+
+test('a FAIL after eight steps is not refused', async (t) => {
+  const script = [...Array.from({ length: 8 }, (_, i) => sh(`echo ${i}`)), fin('BUG', 'the page broke')];
+  const { out } = await row(t, script, { help: { ...allOff, noEarlyGiveUp: true } });
+  assert.equal(out.counts.pushed, 0);
+  assert.equal(out.score, 'BUG: the page broke');
+});
+
+test('the third identical call in a row is not run', async (t) => {
+  const { m, out } = await row(t, [sh('echo same'), sh('echo same'), sh('echo same'), fin('PASS')], { help: { ...allOff, repeatStop: true } });
+  assert.match(toolTexts(m.requests[3]).at(-1), /^Not run: this did not change anything three times\./);
+  assert.equal(out.counts.repeats, 1);
+  assert.equal(out.steps.filter((s) => s.notRun).length, 1);
+});
+
+test('the same result a third time from different calls is flagged too', async (t) => {
+  const { m, out } = await row(t, [sh('echo same'), sh('echo  same'), sh('echo   same'), fin('PASS')], { help: { ...allOff, repeatStop: true } });
+  assert.match(toolTexts(m.requests[3]).at(-1), /did not change anything three times/);
+  assert.equal(out.counts.repeats, 1);
+});
+
+test('with the repeat stop off, the same call runs every time', async (t) => {
+  const { out } = await row(t, [sh('echo same'), sh('echo same'), sh('echo same'), fin('PASS')]);
+  assert.equal(out.counts.repeats, 0);
+});
+
+test('the first PASS gets the proof question, the second finish stands', async (t) => {
+  const { m, out } = await row(t, [fin('PASS'), fin('BUG', 'on a second look it is wrong')], { help: { ...allOff, proof: true } });
+  assert.match(toolTexts(m.requests[1])[0], /^Before PASS: the row passes when: The thing ran\./);
+  assert.equal(out.counts.proofAsked, 1);
+  assert.equal(out.score, 'BUG: on a second look it is wrong');
+});
+
+test('NEEDS-STAGE-B is accepted at once', async (t) => {
+  const { out, m } = await row(t, [fin('NEEDS-STAGE-B', 'a picture of the screen')], { help: { noEarlyGiveUp: true, repeatStop: true, proof: true } });
+  assert.equal(out.score, 'NEEDS-STAGE-B: a picture of the screen');
+  assert.equal(m.requests.length, 1);
+});
+
+test('a score that is not one of the four is sent back', async (t) => {
+  const { out, m } = await row(t, [fin('DONE'), fin('PASS')]);
+  assert.match(toolTexts(m.requests[1])[0], /PASS, FAIL, BUG or NEEDS-STAGE-B/);
+  assert.equal(out.score, 'PASS');
+});
+
+test('the row ends when it runs out of steps', async (t) => {
+  const { out } = await row(t, [sh('echo 1'), sh('echo 2'), sh('echo 3')], { limits: { minutes: 60, steps: 2 } });
+  assert.equal(out.score, 'FAIL: ran out of steps');
+});
+
+test('the row ends when it runs out of time', async (t) => {
+  let clock = 0;
+  const { out } = await row(t, [sh('echo 1'), sh('echo 2')], { limits: { minutes: 1, steps: 80 }, now: () => { clock += 40000; return clock; } });
+  assert.equal(out.score, 'FAIL: ran out of time');
+});
+
+test('a dead model address rejects the row and scores nothing', async (t) => {
+  await assert.rejects(row(t, [sh('echo 1'), { status: 503 }, { status: 503 }, { status: 503 }]), ModelDown);
+});
+
+test('every printed line is one the page can read', async (t) => {
+  const { lines } = await row(t, [{ text: 'thinking aloud' }, sh('echo hi'), { call: { name: 'remember', args: { fact: 'x' } } }, sh('exit 2'), fin('PASS')]);
+  assert.ok(lines.length >= 4);
+  const events = lines.flatMap((l) => mapLine('codex', l));
+  assert.deepEqual(events.filter((e) => e.kind === 'unknown'), []);
+  assert.ok(events.some((e) => e.kind === 'say' && e.text === 'thinking aloud'));
+  const results = events.filter((e) => e.kind === 'result');
+  assert.ok(results.some((e) => /hi/.test(e.text) && e.error === false));
+  assert.ok(results.some((e) => e.error === true));
+  for (const l of lines) assert.ok(l.endsWith('\n') && !l.slice(0, -1).includes('\n'));
+});
