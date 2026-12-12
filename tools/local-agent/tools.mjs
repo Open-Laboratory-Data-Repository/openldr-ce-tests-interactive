@@ -335,8 +335,16 @@ async function upload(args, ctx) {
   }
   const first = await markRow(picked, ctx);
   const r = await picked.server.call(tool, { paths: files });
-  return pageResult(picked, ctx, { said: r.error ? `${r.text}\n\nThe page now:\n` : '', error: r.error, first, tool, toolArgs: { paths: files } });
+  // The browser takes a file only while a file chooser is open, and says so in words a small model
+  // does not act on. In row D2 Gemma uploaded once, was not told it worked, and uploaded again.
+  const said = !r.error ? `Done: uploaded ${files.map((f) => basename(f)).join(', ')}. The file chooser is closed; do not upload again. Look at the page to see whether it took the file.\n\n`
+    : /related modal state/.test(r.text) ? `Not done. No file chooser is open. To upload, first click the button that chooses a file, then call upload.\n\nThe page now:\n`
+      : `Not done. ${r.text}\n\nThe page now:\n`;
+  return pageResult(picked, ctx, { said, error: r.error, first, tool, toolArgs: { paths: files } });
 }
+
+const CHOOSER = /\[File chooser\]/;
+const CHOOSER_OPEN = 'A file chooser is open. Call upload with the file now; nothing else works until you do.';
 
 async function browser(name, args, ctx) {
   const [tool, toolArgs, needs] = ACTIONS[name](args);
@@ -353,6 +361,11 @@ async function browser(name, args, ctx) {
     const typedInto = name === 'type_text' ? on : null;
     const r = await server.call(tool, toolArgs);
     error = r.error;
+    if (CHOOSER.test(r.text)) {
+      // A file chooser is open. The page cannot be read until a file is given, so say only that.
+      const text = r.error ? `Not done. ${CHOOSER_OPEN}` : `Done: clicked ${on}. ${CHOOSER_OPEN}`;
+      return result({ text, full: `${text}\n\n${r.text}`, error: false, via: 'browser', server: picked.serverName, tool, toolArgs });
+    }
     if (r.error) said = `Not done. ${r.text}\n\nThe page now:\n`;
     else {
       if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);

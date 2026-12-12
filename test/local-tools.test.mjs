@@ -548,3 +548,25 @@ test('after an action the result lists what is new on the page, or says nothing 
   const key = await runTool({ name: 'press_key', args: { key: 'F13' } }, c);
   assert.match(key.text, /^Done: pressed F13\. Nothing on the page changed\.\n\n/);
 });
+
+test('a click that opens a file chooser says to upload now, and an upload says it is done', async (t) => {
+  const m = await startMcp({ command: process.execPath, args: [fakeMcp], env: { FAKE_MCP_CHOOSER: '1' } });
+  t.after(() => m.close());
+  const c = context({ stage: 'b', servers: { 'cu-browser': m } });
+  c.checkout = join(c.folders[0], 'checkout');
+  c.evidenceDir = join(c.folders[0], 'evidence');
+  mkdirSync(c.evidenceDir);
+  mkdirSync(join(c.checkout, 'fixtures'), { recursive: true });
+  writeFileSync(join(c.checkout, 'fixtures', 'logo.png'), 'x');
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/x' } }, c);
+  const opened = await runTool({ name: 'click', args: { ref: 'e5' } }, c);
+  assert.equal(opened.error, false, opened.text);
+  assert.match(opened.text, /^Done: clicked .*\. A file chooser is open\. Call upload with the file now; nothing else works until you do\./);
+  const again = await runTool({ name: 'click', args: { ref: 'e5' } }, c);
+  assert.match(again.text, /^Not done\. A file chooser is open\. Call upload with the file now/);
+  const up = await runTool({ name: 'upload', args: { paths: ['fixtures/logo.png'] } }, c);
+  assert.equal(up.error, false, up.text);
+  assert.match(up.text, /^Done: uploaded logo\.png\. The file chooser is closed; do not upload again\./);
+  const twice = await runTool({ name: 'upload', args: { paths: ['fixtures/logo.png'] } }, c);
+  assert.match(twice.text, /^Not done\. No file chooser is open\. To upload, first click the button that chooses a file, then call upload\./);
+});

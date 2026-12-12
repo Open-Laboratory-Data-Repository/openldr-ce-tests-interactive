@@ -29,7 +29,11 @@ function tinyPng([r, g, b]) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat([row, row]))), chunk('IEND', Buffer.alloc(0))]);
 }
 
-const page = { url: 'about:blank', log: [] };
+const page = { url: 'about:blank', log: [], chooser: false };
+// FAKE_MCP_CHOOSER: a click on e5 opens a file chooser, as the real browser does. While it is open,
+// every tool but browser_file_upload fails, and an upload with none open fails too.
+const chooserMode = Boolean(process.env.FAKE_MCP_CHOOSER);
+const MODAL = '\n### Modal state\n- [File chooser]: can be handled by browser_file_upload';
 const snapshot = () => [
   `- Page URL: ${page.url}`,
   '- Page Title: Fake page',
@@ -56,6 +60,17 @@ function call(name, args) {
   if (name === 'search_commands') return text(`found: users list (query ${args.query})`);
   if (name === 'describe_command') return text(`usage of ${args.path}`);
   if (name === 'run_command') return args.path === 'boom' ? text('exit 1: no such command', true) : text(`ran ${args.path} ${JSON.stringify(args.args ?? [])}`);
+  if (chooserMode) {
+    if (name === 'browser_file_upload') {
+      if (!page.chooser) return text('### Error\nError: The tool "browser_file_upload" can only be used when there is related modal state present.', true);
+      page.chooser = false;
+    } else if (page.chooser && name.startsWith('browser_')) {
+      return text(`### Error\nError: Tool "${name}" does not handle the modal state.${MODAL}`, true);
+    } else if (name === 'browser_click' && args.target === 'e5') {
+      page.chooser = true;
+      return text(`### Result\nClicked.${MODAL}`);
+    }
+  }
   if (name === 'browser_snapshot') {
     if (args.filename) page.log.push(`${name} ${JSON.stringify(args)}`);
     return text(snapshot());
