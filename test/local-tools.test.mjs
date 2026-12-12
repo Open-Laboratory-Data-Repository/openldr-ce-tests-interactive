@@ -504,3 +504,23 @@ test('no tool text of the screen names a key that a checklist row tests', () => 
   const text = JSON.stringify(toolDefs({ servers: {}, stage: 'b', screen: true })) + readFileSync(fileURLToPath(new URL('../tools/local-agent/screen.mjs', import.meta.url)), 'utf8');
   assert.doesNotMatch(text, /ctrl\+shift\+l|alt\+F4/i);
 });
+
+test('a browser action says what was done, before the page after it', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m } });
+  const opened = await runTool({ name: 'open_page', args: { url: 'https://localhost:1/x' } }, c);
+  assert.match(opened.text, /^Done: opened https:\/\/localhost:1\/x\. Do not repeat it; go on from the page below\.\n\n/);
+  const clicked = await runTool({ name: 'click', args: { ref: 'e4' } }, c);
+  assert.match(clicked.text, /^Done: clicked button "Sign in"\. Do not repeat it; go on from the page below\.\n\n/);
+  const typed = await runTool({ name: 'type_text', args: { ref: 'e2', text: 'someone' } }, c);
+  assert.match(typed.text, /^Done: typed into textbox "Username"\. /);
+  assert.doesNotMatch(typed.text.split('\n')[0], /someone/);
+  const key = await runTool({ name: 'press_key', args: { key: 'Escape' } }, c);
+  assert.match(key.text, /^Done: pressed Escape\. /);
+  const chosen = await runTool({ name: 'select', args: { ref: 'e2', values: ['a'] } }, c);
+  assert.match(chosen.text, /^Done: chose in textbox "Username"\. /);
+  const looked = await runTool({ name: 'look', args: {} }, c);
+  assert.doesNotMatch(looked.text, /^Done/);
+  assert.match(clicked.full, /^Done: clicked/);
+});

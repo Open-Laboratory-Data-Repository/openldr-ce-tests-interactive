@@ -332,11 +332,18 @@ async function browser(name, args, ctx) {
   let said = '';
   let error = false;
   if (name !== 'look') {
-    const typedInto = name === 'type_text' ? elementName(state.lastPage, args.ref) : null;
+    const on = args.ref ? elementName(state.lastPage, args.ref) : null;
+    const typedInto = name === 'type_text' ? on : null;
     const r = await server.call(tool, toolArgs);
     error = r.error;
-    if (r.error) said = `${r.text}\n\nThe page now:\n`;
-    else if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);
+    if (r.error) said = `Not done. ${r.text}\n\nThe page now:\n`;
+    else {
+      if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);
+      // A result that is only the new page does not say the action happened, and a small model then
+      // does it again. So the result opens with what was done.
+      const what = { open_page: `opened ${args.url}`, click: `clicked ${on}`, type_text: `typed into ${on}`, press_key: `pressed ${args.key}`, select: `chose in ${on}` }[name];
+      said = `Done: ${what}. Do not repeat it; go on from the page below.\n\n`;
+    }
   }
   return pageResult(picked, ctx, { said, error, first, tool, toolArgs });
 }

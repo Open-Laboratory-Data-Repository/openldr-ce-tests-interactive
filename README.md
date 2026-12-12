@@ -174,7 +174,10 @@ and with a dialog open only the dialog is shown. The whole page is kept in the r
 
 Limits of stage B: `upload` refuses a file outside the run's checkout, its evidence folder and the folders
 in `uploadFolders`. The other testers' browser may upload any file you can read; a small model gets less.
-The screen tools were tested with a stand-in kit, not yet on a real desktop app.
+The screen tools were tested with a stand-in kit, not yet on a real desktop app. With the real
+`tesseract` 5.5 on a drawn page (2026-12-12), dark words on a light page were read with their places;
+white words on a blue button and on a red bar were not. For those the model has the picture and
+`screen_click_at`.
 
 Limits of stage A: a run of chosen rows (`--rows`) does its setup rows as written, and `--reuse` gives
 the model no note about what an earlier run left. An operator's note reaches the model at the next row,
