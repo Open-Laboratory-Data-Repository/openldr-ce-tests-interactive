@@ -708,3 +708,15 @@ test('ti probe local says why it failed', async () => {
   assert.equal(code, 1);
   assert.match(w.text(), /^fail\n {2}the model did not call the tool/);
 });
+
+test('a local tester without an address is refused when the checklist is loaded', () => {
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ url: undefined })), /run agents local needs a url/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ url: 'not an address' })), /run agents local needs a url/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ start: 'kasi serve' })), /run agents local start must be a list of words/);
+});
+
+test('the engine placeholders are allowed in the start command only', () => {
+  loadChecklistFolder(localChecklistDir({ start: ['engine', '{{MODEL_FILE}}', '{{KEY_FILE}}', '{{STATE}}'] }));
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ start: ['engine', '{{NOPE}}'] })), /unknown placeholder \{\{NOPE\}\}/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ keyFile: '{{STATE}}/key' })), /unknown placeholder \{\{STATE\}\}/);
+});

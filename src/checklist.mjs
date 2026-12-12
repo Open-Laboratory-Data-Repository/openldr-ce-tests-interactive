@@ -127,6 +127,8 @@ export function loadChecklistFolder(dir) {
 export const PLACEHOLDERS = ['CHECKOUT', 'RUN', 'TESTS', 'RESULTS', 'CHECKLIST', 'SECTION', 'ROWS_TO_DO', 'SECTION_NOTE',
   'ROWS', 'LOG', 'MODEL', 'ADMIT', 'FIRST'];
 
+const ENGINE_PLACEHOLDERS = ['MODEL_FILE', 'KEY_FILE', 'STATE'];
+
 function unknownPlaceholders(text) {
   return [...text.matchAll(/\{\{([^}]*)\}\}/g)].map((m) => m[1]).filter((k) => !PLACEHOLDERS.includes(k));
 }
@@ -161,6 +163,12 @@ function checkRun(run, fail) {
   for (const [name, a] of agents) {
     if (!text(a?.model)) fail(`run agents ${name} needs a model`);
     if (a.bin !== undefined && !text(a.bin)) fail(`run agents ${name} bin must be a command or a path`);
+    if (name === 'local') {
+      let ok = false;
+      try { ok = /^https?:$/.test(new URL(a.url).protocol); } catch { /* not an address */ }
+      if (!ok) fail('run agents local needs a url: the address of the model, such as http://127.0.0.1:18431/v1/chat/completions');
+      if (a.start !== undefined && !(Array.isArray(a.start) && a.start.length > 0 && a.start.every(text))) fail('run agents local start must be a list of words: the command that starts the model engine');
+    }
     if (a.permissionMode !== undefined && (name !== 'claude' || !CLAUDE_PERMISSION_MODES.includes(a.permissionMode))) {
       fail(`run agents ${name} permissionMode must be one of ${CLAUDE_PERMISSION_MODES.join(', ')}, and only for claude`);
     }
@@ -193,6 +201,12 @@ function checkRun(run, fail) {
   }
   if (run.notes === undefined || typeof run.notes.resume !== 'string') fail('run notes needs a resume text');
   if (run.notes.reuse !== undefined && typeof run.notes.reuse !== 'string') fail('run notes reuse must be a text');
-  const bad = unknownPlaceholders(JSON.stringify(run));
+  // The engine's start command has its own three placeholders, filled when the engine starts.
+  const start = run.agents?.local?.start;
+  const rest = start === undefined ? run : { ...run, agents: { ...run.agents, local: { ...run.agents.local, start: undefined } } };
+  const bad = [
+    ...unknownPlaceholders(JSON.stringify(rest)),
+    ...unknownPlaceholders(JSON.stringify(start ?? [])).filter((k) => !ENGINE_PLACEHOLDERS.includes(k)),
+  ];
   if (bad.length) fail(`run holds an unknown placeholder {{${bad[0]}}}`);
 }
