@@ -9,6 +9,8 @@ import { loadChecklistFolder, parseChecklist } from './checklist.mjs';
 import { createRunFolder, readRun, writeRun } from './run-folder.mjs';
 import { takeLocks, reclaimLocks, freeRunLocks, listLocks, unlockLocks, resourceKey, locksFree } from './locks.mjs';
 import { runChecklist } from './runner.mjs';
+import { startEngine, stopEngine, portOf } from './engine.mjs';
+import { probeLocal, probeLocalOk } from './probe-local.mjs';
 import { kitBusy, environmentInTheWay } from './preflight.mjs';
 import { ownerNow, ownerAlive } from './owner.mjs';
 import { prepareHome } from './agent-home.mjs';
@@ -46,6 +48,7 @@ function runFolderOf(runDir, roots) {
 
 // Has the probe passed for exactly this setup? The fingerprint is built the way runProbe builds it.
 function probeStatus(agent, run, home) {
+  if (agent === 'local') return probeLocalOk(run.agents.local, home);
   const cwd = mkdtempSync(join(tmpdir(), 'ti-check-'));
   try {
     const c = probeCommand(agent, { run, home, cwd, prompt: PROBE_PROMPT });
@@ -83,6 +86,9 @@ export function realDeps({ kitDir = '~/cli-run' } = {}) {
       try { return await rl.question(`${question} `); } finally { rl.close(); }
     },
     probeAgent,
+    probeLocal,
+    startEngine,
+    stopEngine,
     admit,
     env: process.env,
     out: (line) => console.log(line),
@@ -90,9 +96,15 @@ export function realDeps({ kitDir = '~/cli-run' } = {}) {
 }
 
 // The lock keys a run's settings name: its folders and ports.
-export function lockKeys(run) {
+// A run of the local tester also holds the port of its model engine, so two such runs never share one.
+export function lockKeys(run, agent = null) {
   const lock = run.environment?.lock ?? {};
-  return [...(lock.folders ?? []).map((folder) => resourceKey({ folder })), ...(lock.ports ?? []).map((port) => resourceKey({ port }))];
+  const ports = [...(lock.ports ?? [])];
+  if (agent === 'local' && run.agents?.local?.url) {
+    const port = portOf(run.agents.local.url);
+    if (!ports.includes(port)) ports.push(port);
+  }
+  return [...(lock.folders ?? []).map((folder) => resourceKey({ folder })), ...ports.map((port) => resourceKey({ port }))];
 }
 
 // Processes that may still use the run's environment: recorded survivors and the open attempt's leader
@@ -120,12 +132,31 @@ async function drive({ dir, id, agent, home, owner, keepRaw, watch = false, root
   const off = deps.onStopSignal(() => controller.abort());
   let result = null;
   let error = null;
+  let engine = null;
   try {
+    if (agent === 'local') {
+      // The model engine lives for the run: started under the run's locks, stopped on every way out. An
+      // engine an earlier process of this run left is stopped first, by the identity saved in run.json.
+      const a = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')).run.agents.local;
+      try {
+        const left = readRunOrNull(dir)?.engine ?? null;
+        if (left) await deps.stopEngine(left);
+        engine = await deps.startEngine(a, { stateDir: home });
+        writeRun(dir, { engine });
+      } catch (e) {
+        const why = `the model engine could not start: ${String(e.message ?? e).split('\n')[0]}`;
+        writeRun(dir, { state: 'failed', failure: why, resumable: true, engine: null });
+        throw new Error(why);
+      }
+    }
     result = await deps.runChecklist({ dir, agent, home, kitBusy: deps.kitBusy, signal: controller.signal, keepRaw, watch });
   } catch (e) {
     error = e;
   } finally {
     off();
+    if (agent === 'local') {
+      try { await deps.stopEngine(engine); writeRun(dir, { engine: null }); } catch (e) { say(`The model engine could not be stopped: ${e.message}`); }
+    }
   }
   const code = error ? null : result.code;
   const live = stillAlive(dir, deps);
@@ -177,7 +208,7 @@ export async function startBlockers({ run, agent = null, model, install = 'clean
     if (busy) blockers.push(`Not started: the kit run is going: ${busy}`);
   }
   try {
-    const free = locksFree(roots.locks, lockKeys(run), { alive: deps.alive });
+    const free = locksFree(roots.locks, lockKeys(run, agent), { alive: deps.alive });
     if (!free.ok) blockers.push(locksText(free));
   } catch (e) { blockers.push(`Not started: ${e.message}`); }
   const obstacles = await deps.inTheWay(run.environment, { install });
@@ -226,7 +257,7 @@ export async function cmdRun({ checklistDir, agent, model, rows = null, install 
   const obstacles = await deps.inTheWay(run.environment, { install });
   if (obstacles.length) return refuseRun(deps, inTheWayText(obstacles));
   let keys;
-  try { keys = lockKeys(run); } catch (e) { return refuseRun(deps, `Not started: ${e.message}`); }
+  try { keys = lockKeys(run, agent); } catch (e) { return refuseRun(deps, `Not started: ${e.message}`); }
 
   const owner = deps.owner();
   let made;
@@ -278,7 +309,7 @@ function finishFinalStop({ dir, id, record, roots, deps }) {
   const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
   const owner = deps.owner();
   let r;
-  try { r = reclaimLocks(roots.locks, id, { keys: lockKeys(settings.run), owner, alive: deps.alive }); } catch (e) { r = { ok: false, reason: e.message }; }
+  try { r = reclaimLocks(roots.locks, id, { keys: lockKeys(settings.run, record.agent), owner, alive: deps.alive }); } catch (e) { r = { ok: false, reason: e.message }; }
   if (!r.ok) return refuse(deps, `Stopped at is not written yet: the locks cannot be taken back: ${r.reason}`);
   const fs = record.finalStop;
   const resultsPath = join(dir, 'results.md');
@@ -315,7 +346,7 @@ export async function cmdResume({ runDir, keepRaw = false, watch = false, env = 
   }
   const owner = deps.owner();
   let r;
-  try { r = reclaimLocks(roots.locks, id, { keys: lockKeys(run), owner, alive: deps.alive }); } catch (e) { r = { ok: false, reason: e.message }; }
+  try { r = reclaimLocks(roots.locks, id, { keys: lockKeys(run, agent), owner, alive: deps.alive }); } catch (e) { r = { ok: false, reason: e.message }; }
   if (!r.ok) return refuse(deps, `Not resumed: the locks cannot be taken back: ${r.reason}`);
   writeRun(dir, { owner, survivors: [] });
   deps.out(dir);
@@ -392,11 +423,31 @@ export async function cmdUnlock({ key, stale = false, roots, deps }) {
   return skipped.length ? 1 : 0;
 }
 
+// The local tester's probe needs the model engine running: it is started for the probe and stopped after,
+// unless the settings name no start command (the operator runs it).
+async function probeLocalCmd({ a, roots, deps }) {
+  const stateDir = deps.prepareHome('local', roots.homes);
+  let engine = null;
+  let r;
+  try {
+    engine = await deps.startEngine(a, { stateDir });
+    r = await deps.probeLocal(a, { stateDir });
+  } catch (e) {
+    r = { pass: false, reasons: [String(e.message ?? e).split('\n')[0]] };
+  } finally {
+    try { await deps.stopEngine(engine); } catch { /* the reasons below say what happened */ }
+  }
+  if (r.pass) { deps.out('pass'); return 0; }
+  deps.out(['fail', ...(r.reasons ?? []).map((x) => `  ${x}`)].join('\n'));
+  return 1;
+}
+
 export async function cmdProbe({ agent, model, checklistDir, roots, deps }) {
   let folder;
   try { folder = deps.loadFolder(checklistDir); } catch (e) { return refuse(deps, `ti probe: ${e.message}`); }
   const run = folder.settings.run;
   if (!run || !Object.hasOwn(run.agents ?? {}, agent)) return refuse(deps, `${agent} is not an agent of this checklist.`);
+  if (agent === 'local') return probeLocalCmd({ a: { ...run.agents.local, model: model ?? run.agents.local.model }, roots, deps });
   const r = await deps.probeAgent(agent, { run: withModel(run, agent, model ?? run.agents[agent].model), root: roots.homes });
   if (r.pass) { deps.out('pass'); return 0; }
   deps.out(['fail', ...(r.reasons ?? []).map((x) => `  ${x}`)].join('\n'));
