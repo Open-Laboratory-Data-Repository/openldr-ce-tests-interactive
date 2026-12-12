@@ -268,3 +268,25 @@ test('stage b tells the model about pictures and takes NEEDS-STAGE-B out of the 
   assert.doesNotMatch(systems.b, /NEEDS-STAGE-B/);
   assert.match(systems.b, /see_page/);
 });
+
+test("a row's own lines of the fixtures list go to the model with the row", async (t) => {
+  const m = await fakeModel([fin('PASS')]);
+  t.after(() => m.close());
+  const dir = runFolder({ rows: ['A1'] });
+  const checkout = join(dir, 'checkout');
+  mkdirSync(join(checkout, 'docs', 'testing', 'fixtures'), { recursive: true });
+  writeFileSync(join(checkout, 'docs', 'testing', 'fixtures', 'README.md'), [
+    '# Fixtures', '', '| Row | File | What |', '| --- | --- | --- |',
+    '| A1 | `examples/a.csv` | Three rows for A1. |',
+    '| A2 | `examples/b.csv` | Not this row. |',
+    '| A10 | `examples/c.csv` | Not this row either. |', '',
+  ].join('\n'));
+  writeFileSync(join(dir, 'local-A.json'), JSON.stringify({ url: m.url, keyFile: null, model: 'x', help: helpOff, mcpServers: {}, folders: [join(dir, 'evidence')], guides: [], rootIds: [], rows: ['A1'], checkout }));
+  const child = spawn(process.execPath, [mainPath], { env: { ...process.env, TI_RUN: dir, TI_ATTEMPT: 'A-1', TI_LOCAL: join(dir, 'local-A.json') } });
+  child.stdin.end('x');
+  await new Promise((done) => child.on('close', done));
+  const first = m.requests[0].messages[1].content;
+  assert.match(first, /Files for this row, from docs\/testing\/fixtures\/README\.md \(paths are inside the checkout, /);
+  assert.match(first, /\| A1 \| `examples\/a\.csv` \| Three rows for A1\. \|/);
+  assert.doesNotMatch(first, /Not this row/);
+});

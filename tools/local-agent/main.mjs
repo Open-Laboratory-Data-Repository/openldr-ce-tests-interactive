@@ -50,6 +50,15 @@ export function partText(md, heading) {
 // The text of the checklist's "Before each run" part, or '' when it has none.
 export const preflightText = (md) => partText(md, 'Before each run');
 
+/** The lines of the fixtures list that name this row. A small model does not open the list itself: in
+ *  rows E6 and E9 it said the files did not exist, and both are listed there. */
+export function fixtureLines(md, id) {
+  return md.split('\n').filter((l) => {
+    const first = l.startsWith('|') ? l.split('|')[1] ?? '' : '';
+    return first.split(/,|\band\b|\bto\b/).some((c) => c.trim() === id);
+  });
+}
+
 // The compose projects docker knows, each with the folder it was started from. Empty when docker cannot say.
 export function composeProjects(bin = 'docker') {
   try {
@@ -134,6 +143,8 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
   const own = join(runDir, 'local-rules.md');
   // The parts of the checklist that hold for every row (the install folder and ports, what a tester may do)
   // go with the rules: a row alone does not say them.
+  const fixturesFile = cfg.checkout ? join(cfg.checkout, 'docs', 'testing', 'fixtures', 'README.md') : '';
+  const fixturesText = fixturesFile && existsSync(fixturesFile) ? readFileSync(fixturesFile, 'utf8') : '';
   const briefFile = join(runDir, 'brief.md');
   const briefText = existsSync(briefFile) ? readFileSync(briefFile, 'utf8') : '';
   const context = (cfg.context ?? []).map((h) => partText(checklistText, h) || partText(briefText, h)).filter(Boolean).join('\n\n');
@@ -205,7 +216,9 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
       const timer = setInterval(() => { waits += 1; book.wait(id, `the tester is still on this row (${waits * 5} minutes)`); }, WAIT_MS);
       let out;
       try {
-        out = await runRow({ id, step: row.step, passWhen: row.passWhen, rules, sectionNote: cfg.sectionNote ?? '', model, ctx, help, limits: limits(id), emit });
+        const fixtures = fixtureLines(fixturesText, id);
+        const files = fixtures.length ? `Files for this row, from docs/testing/fixtures/README.md (paths are inside the checkout, ${cfg.checkout}, unless they start with /):\n${fixtures.join('\n')}` : '';
+        out = await runRow({ id, step: row.step, passWhen: row.passWhen, rules, sectionNote: cfg.sectionNote ?? '', files, model, ctx, help, limits: limits(id), emit });
       } finally {
         clearInterval(timer);
       }

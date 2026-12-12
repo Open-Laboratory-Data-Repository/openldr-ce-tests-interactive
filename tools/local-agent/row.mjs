@@ -15,11 +15,12 @@ const NO_CHANGE = 'Not run: this did not change anything three times. It does no
 const SAME_RESULT = 'This gave the same result again: it did not change anything three times. It does not work. Think about why and do something different, or read your notes.';
 const proofText = (passWhen) => `Before PASS: the row passes when: ${passWhen} Say which result you saw that shows each part holds. Then call finish again with the score you now think is right.`;
 
-function firstMessage({ id, step, passWhen, sectionNote, notes }) {
+function firstMessage({ id, step, passWhen, sectionNote, notes, files }) {
   return [
     `Row ${id}`,
     `Step: ${step}`,
     `Pass when: ${passWhen}`,
+    ...(files ? ['', files] : []),
     ...(sectionNote ? ['', `Note for this section: ${sectionNote}`] : []),
     '',
     'Your notes from earlier rows:',
@@ -61,14 +62,14 @@ function forModel(messages, maxChars = DEFAULT_CHARS) {
 }
 
 // tool: what runs a tool call. Tests pass a stand-in.
-export async function runRow({ id, step, passWhen, rules, sectionNote = '', model, ctx, help, limits, emit, now = Date.now, tool = runTool }) {
+export async function runRow({ id, step, passWhen, rules, sectionNote = '', files = '', model, ctx, help, limits, emit, now = Date.now, tool = runTool }) {
   ctx.rowId = id;
   const tools = toolDefs({ servers: ctx.servers, stage: ctx.stage, screen: Boolean(ctx.screen) });
   // Stage b has the tools a NEEDS-STAGE-B row was waiting for, so that score is gone there.
   const scores = ctx.stage === 'b' ? SCORES.filter((x) => x !== 'NEEDS-STAGE-B') : SCORES;
   const messages = [
     { role: 'system', content: rules },
-    { role: 'user', content: firstMessage({ id, step, passWhen, sectionNote, notes: ctx.journal.text() }) },
+    { role: 'user', content: firstMessage({ id, step, passWhen, sectionNote, notes: ctx.journal.text(), files }) },
   ];
   const began = now();
   const steps = [];
