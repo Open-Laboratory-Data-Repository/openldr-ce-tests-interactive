@@ -250,3 +250,39 @@ test('the Where block keeps its current values when the rows are restored', () =
   const r = restoreLostRows(now, good, mini.ids);
   assert.equal(whereRunIs(r.md)['Last row done'], 'A2');
 });
+
+// A row's score written by a program (the local tester), not by an agent's edit.
+import { setRowScore, setWhere } from '../src/results.mjs';
+
+test('setRowScore fills the score, Via and Note of one row', () => {
+  const md = head + row('A1') + row('A2');
+  const out = setRowScore(md, 'A2', { score: 'PASS', via: 'CLI', note: 'ok' });
+  assert.deepEqual(readScores(out).get('A2'), { score: 'PASS', via: 'CLI', note: 'ok' });
+  assert.equal(readScores(out).get('A1').score, '');
+  assert.match(out, /\| A2 \| PASS \| PASS \| CLI \| ok \|/);
+});
+
+test('setRowScore escapes a pipe and flattens a newline', () => {
+  const out = setRowScore(head + row('A1'), 'A1', { score: 'BUG: saw a|b', via: 'shell', note: 'line one\nline two' });
+  assert.deepEqual(problems(out, ['A1']), []);
+  assert.equal(readScores(out).get('A1').score, 'BUG: saw a|b');
+  assert.equal(readScores(out).get('A1').note, 'line one line two');
+});
+
+test('setRowScore keeps Via and Note when they are not given', () => {
+  const out = setRowScore(head + row('A1', '', 'browser', 'earlier'), 'A1', { score: 'FAIL: x' });
+  assert.deepEqual(readScores(out).get('A1'), { score: 'FAIL: x', via: 'browser', note: 'earlier' });
+});
+
+test('setRowScore refuses a row that is missing or doubled', () => {
+  assert.throws(() => setRowScore(head + row('A1'), 'A9', { score: 'PASS' }), /A9/);
+  assert.throws(() => setRowScore(head + row('A1') + row('A1'), 'A1', { score: 'PASS' }), /A1/);
+});
+
+test('setWhere fills one value of the Where a run is block', () => {
+  const md = buildResults(parseChecklist(real));
+  const out = setWhere(md, 'Preflight', 'ok | fine\nnext');
+  assert.equal(whereRunIs(out).Preflight, 'ok | fine next');
+  assert.equal(whereRunIs(out)['Last row done'], '');
+  assert.throws(() => setWhere(md, 'No such line', 'x'), /No such line/);
+});
