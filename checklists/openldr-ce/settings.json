@@ -88,7 +88,9 @@
         "thinkTokens": 600,
         "preflight": false,
         "context": [
-          "How a run works"
+          "How a run works",
+          "4. Tools",
+          "5. How you act"
         ],
         "guides": [
           "{{CHECKOUT}}/apps/web/src/docs/0.1.8/en",

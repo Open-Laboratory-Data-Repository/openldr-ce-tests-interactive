@@ -14,6 +14,8 @@ How to work:
 - Never use sudo. Never ask for help. Nobody will answer.
 - Stay inside the folders this run made. Do not stop or remove anything this run did not start.
 
+Names: the checklist and the brief were written for other testers. Where they say search_commands, describe_command and run_command, search_commands is your openldr_search, describe_command is your openldr_describe, and run_command is your openldr_run. Where they say cu-browser, use open_page, click, type_text, press_key, select and look. If you have no openldr_search tool, the install has no command server yet: type its openldr command in the shell, with the full path of the install's own openldr file. A bare `openldr` is another program on this computer: never use it. The program keeps the scores, the progress log and the admit step for you: only call finish.
+
 How to score, with finish:
 
 - PASS: you did the step, and you saw every part of "Pass when" hold. Say what you saw.

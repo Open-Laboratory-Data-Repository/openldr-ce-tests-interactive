@@ -122,7 +122,9 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
   const own = join(runDir, 'local-rules.md');
   // The parts of the checklist that hold for every row (the install folder and ports, what a tester may do)
   // go with the rules: a row alone does not say them.
-  const context = (cfg.context ?? []).map((h) => partText(checklistText, h)).filter(Boolean).join('\n\n');
+  const briefFile = join(runDir, 'brief.md');
+  const briefText = existsSync(briefFile) ? readFileSync(briefFile, 'utf8') : '';
+  const context = (cfg.context ?? []).map((h) => partText(checklistText, h) || partText(briefText, h)).filter(Boolean).join('\n\n');
   const rules = readFileSync(existsSync(own) ? own : fileURLToPath(new URL('./rules.md', import.meta.url)), 'utf8')
     .replaceAll('{{GUIDES}}', guides.length ? guides.join(', ') : '(this run has no guides)')
     .replaceAll('{{CHECKOUT}}', cfg.checkout ?? '(this run has no checkout)')

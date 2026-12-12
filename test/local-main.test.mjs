@@ -233,3 +233,18 @@ test('containers inside the run folders, or there before the run, are fine', asy
   assert.equal(readScores(readFileSync(join(dir, 'results.md'), 'utf8')).get('A2').score, 'PASS');
   void dirOf;
 });
+
+test('a part named in context may come from the brief, which a row alone does not show', async (t) => {
+  const m = await fakeModel([fin('PASS')]);
+  t.after(() => m.close());
+  const dir = runFolder({ rows: ['A1'] });
+  writeFileSync(join(dir, 'brief.md'), '# Brief\n\n## 4. Tools\n\nFor the site, use ~/cu-test/site/openldr.\n\n## 5. Other\n\nNot named.\n');
+  writeFileSync(join(dir, 'local-A.json'), JSON.stringify({ url: m.url, keyFile: null, model: 'x', help: helpOff, mcpServers: {}, folders: [join(dir, 'evidence')], guides: [], rootIds: [], rows: ['A1'], retryMs: 0, context: ['4. Tools'] }));
+  const child = spawn(process.execPath, [mainPath], { env: { ...process.env, TI_RUN: dir, TI_ATTEMPT: 'A-1', TI_LOCAL: join(dir, 'local-A.json') } });
+  child.stdin.end('x');
+  await new Promise((done) => child.on('close', done));
+  const system = m.requests[0].messages[0].content;
+  assert.match(system, /use ~\/cu-test\/site\/openldr/);
+  assert.doesNotMatch(system, /Not named/);
+  assert.match(system, /search_commands is your openldr_search/);
+});
