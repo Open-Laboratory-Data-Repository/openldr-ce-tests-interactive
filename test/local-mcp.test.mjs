@@ -26,7 +26,7 @@ test('a call returns the text', async (t) => {
 test('a tool that reports an error comes back with error true', async (t) => {
   const m = await start();
   t.after(() => m.close());
-  const r = await m.call('run_command', { command: 'boom' });
+  const r = await m.call('run_command', { path: 'boom' });
   assert.equal(r.error, true);
   assert.match(r.text, /no such command/);
 });

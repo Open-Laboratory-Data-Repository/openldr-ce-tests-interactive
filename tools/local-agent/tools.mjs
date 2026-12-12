@@ -1,0 +1,231 @@
+// The tools the model may call, and running one call.
+// Stage A: a shell, OpenLDR's own MCP tools, one test browser read as an element list, the guides,
+// notes, and finish. No tool text names a page, a command or a value of any checklist row.
+import { spawn } from 'node:child_process';
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { join, relative, basename } from 'node:path';
+import { allowed } from './shell-guard.mjs';
+
+const BROWSER = 'cu-browser';
+const fn = (name, description, properties = {}, required = []) => ({
+  type: 'function',
+  function: { name, description, parameters: { type: 'object', properties, required } },
+});
+const str = (description) => ({ type: 'string', description });
+
+const openldrServers = (servers) => Object.keys(servers).filter((n) => n.startsWith('openldr-'));
+
+export function toolDefs({ servers = {} } = {}) {
+  const defs = [
+    fn('shell', 'Run one shell command on this computer and get its output and exit code.', { command: str('The command line.') }, ['command']),
+  ];
+  const installs = openldrServers(servers);
+  if (installs.length) {
+    const which = installs.length > 1 ? { install: { type: 'string', enum: installs, description: 'Which install to use.' } } : {};
+    const need = installs.length > 1 ? ['install'] : [];
+    defs.push(
+      fn('openldr_search', "Find commands of an install's own command line. Every word must appear in the command's path or description.", { query: str('Words to look for.'), ...which }, ['query', ...need]),
+      fn('openldr_describe', 'Show one command in full: its arguments and options.', { path: str('The command path, as openldr_search gave it.'), ...which }, ['path', ...need]),
+      fn('openldr_run', 'Run one command of an install, as the signed-in account. Returns its exit code and output.', {
+        path: str('The command path.'),
+        args: { type: 'array', items: { type: 'string' }, description: 'The words after the path.' },
+        confirm: { type: 'boolean', description: 'True for a command that removes data or access, when the step asks for it.' },
+        ...which,
+      }, ['path', ...need]),
+    );
+  }
+  if (servers[BROWSER]) {
+    const ref = str('The ref of the element, from the last page you were shown, such as e12.');
+    defs.push(
+      fn('open_page', 'Open an address in the test browser. Returns the page as a list of elements, each with a ref.', { url: str('The full address.') }, ['url']),
+      fn('click', 'Click one element. Returns the page after the click.', { ref }, ['ref']),
+      fn('type_text', 'Type into one field. Returns the page after it.', { ref, text: str('The text to type.'), submit: { type: 'boolean', description: 'Press Enter after typing.' } }, ['ref', 'text']),
+      fn('press_key', 'Press one key, such as Enter, Escape or Tab. Returns the page after it.', { key: str('The key name.') }, ['key']),
+      fn('select', 'Choose in a dropdown. Returns the page after it.', { ref, values: { type: 'array', items: { type: 'string' }, description: 'The options to choose.' } }, ['ref', 'values']),
+      fn('look', 'Show the page as it is now, as a list of elements.'),
+    );
+  }
+  defs.push(
+    fn('read_guide', 'Read the product guides. With no name: the list of guides. With a name: that guide. With find: only the parts that hold that word.', { name: str('A guide from the list.'), find: str('A word to look for.') }),
+    fn('remember', 'Keep one fact for the rows that come later, such as a password you set or an address.', { fact: str('The fact, in one line.') }, ['fact']),
+    fn('finish', 'End this row with its score.', {
+      score: { type: 'string', enum: ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B'], description: 'PASS: every part of "Pass when" holds. FAIL: you could not do the step. BUG: the product did something wrong. NEEDS-STAGE-B: the step needs a picture of the screen, a file upload, a second browser or a desktop app window.' },
+      note: str('One or two lines: what you saw that decides the score.'),
+    }, ['score', 'note']),
+  );
+  return defs;
+}
+
+const result = (over) => ({ text: '', full: '', error: false, refused: false, via: '', server: null, tool: '', toolArgs: {}, ...over });
+const fault = (text, over = {}) => result({ text, full: text, error: true, ...over });
+
+function capped(text, cap) {
+  if (text.length <= cap) return text;
+  return `${text.slice(0, cap)}\n[${text.length - cap} characters cut. The whole result is in the evidence file.]`;
+}
+
+const HEAD = 1200;
+const TAIL = 2200;
+function headTail(text) {
+  if (text.length <= HEAD + TAIL) return text;
+  return `${text.slice(0, HEAD)}\n[... ${text.length - HEAD - TAIL} characters cut ...]\n${text.slice(-TAIL)}`;
+}
+
+function runShell(command, { cwd, shellSecs }) {
+  return new Promise((done) => {
+    const child = spawn('bash', ['-lc', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let late = false;
+    const take = (c) => { if (out.length < 5_000_000) out += c; };
+    child.stdout.on('data', take);
+    child.stderr.on('data', take);
+    // The whole process group, by the ID this call started.
+    const timer = setTimeout(() => { late = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }, shellSecs * 1000);
+    child.on('error', (e) => { clearTimeout(timer); done({ out: `could not start the shell: ${e.message}`, code: 127, late }); });
+    child.on('close', (code) => { clearTimeout(timer); done({ out, code: code ?? 137, late }); });
+  });
+}
+
+async function shell(args, ctx) {
+  const command = args.command;
+  if (typeof command !== 'string' || !command.trim()) return fault('shell needs a "command" text.', { tool: 'shell' });
+  const base = { tool: 'shell', toolArgs: { command }, via: /(^|\/)openldr$/.test(command.trim().split(/\s+/)[0]) ? 'CLI' : 'shell' };
+  const ok = allowed(command, { folders: ctx.folders ?? [] });
+  if (!ok.ok) return result({ ...base, text: `Not run: ${ok.why}.`, full: `Not run: ${ok.why}.`, error: true, refused: true, via: '' });
+  const shellSecs = ctx.shellSecs ?? 900;
+  const { out, code, late } = await runShell(command, { cwd: ctx.cwd, shellSecs });
+  const tail = late ? `\n[stopped after ${shellSecs} s]` : `\n[exit code ${code}]`;
+  return result({ ...base, text: headTail(out) + tail, full: out + tail, error: late || code !== 0, exitCode: code });
+}
+
+async function openldr(name, args, ctx) {
+  const tool = { openldr_search: 'search_commands', openldr_describe: 'describe_command', openldr_run: 'run_command' }[name];
+  const installs = openldrServers(ctx.servers);
+  if (!installs.length) return fault('No install answers yet. Use the shell.', { tool });
+  const { install, ...toolArgs } = args;
+  const server = install ?? (installs.length === 1 ? installs[0] : null);
+  if (!server || !ctx.servers[server]) return fault(`Say which install to use with "install": ${installs.join(' or ')}.`, { tool });
+  const r = await ctx.servers[server].call(tool, toolArgs);
+  return result({ text: capped(r.text, ctx.cap ?? 30000), full: r.text, error: r.error, via: 'MCP', server, tool, toolArgs });
+}
+
+const ACTIONS = {
+  open_page: (a) => ['browser_navigate', { url: a.url }, 'url'],
+  click: (a) => ['browser_click', { target: a.ref }, 'ref'],
+  type_text: (a) => ['browser_type', { target: a.ref, text: a.text, ...(a.submit ? { submit: true } : {}) }, 'ref'],
+  press_key: (a) => ['browser_press_key', { key: a.key }, 'key'],
+  select: (a) => ['browser_select_option', { target: a.ref, values: a.values }, 'ref'],
+  look: () => ['browser_snapshot', {}, null],
+};
+
+// The line of the last shown page that holds this ref, without the ref itself.
+function elementName(page, ref) {
+  const line = (page ?? '').split('\n').find((l) => l.includes(`[ref=${ref}]`));
+  return line ? line.replace(/^\s*-\s*/, '').replace(/\s*\[ref=[^\]]+\]/, '').replace(/:$/, '').trim() : `element ${ref}`;
+}
+
+async function browser(name, args, ctx) {
+  const server = ctx.servers[BROWSER];
+  const [tool, toolArgs, needs] = ACTIONS[name](args);
+  if (!server) return fault('There is no browser in this run.', { tool });
+  if (needs && (args[needs] === undefined || args[needs] === '')) return fault(`${name} needs "${needs}".`, { tool });
+  if (name === 'type_text' && typeof args.text !== 'string') return fault('type_text needs "text".', { tool });
+  const state = ctx.state ?? (ctx.state = {});
+  // The first browser call of a row saves a named snapshot: the run page finds the row's clicks after it.
+  const first = ctx.rowId && state.markedRow !== ctx.rowId;
+  if (first) {
+    state.markedRow = ctx.rowId;
+    state.startPage = null;
+    await server.call('browser_snapshot', { filename: `${ctx.rowId}-start.md` });
+  }
+  let said = '';
+  let error = false;
+  if (name !== 'look') {
+    const typedInto = name === 'type_text' ? elementName(state.lastPage, args.ref) : null;
+    const r = await server.call(tool, toolArgs);
+    error = r.error;
+    if (r.error) said = `${r.text}\n\nThe page now:\n`;
+    else if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}`);
+  }
+  const page = await server.call('browser_snapshot', {});
+  const full = said + page.text;
+  state.lastPage = page.text;
+  const text = capped(full, ctx.cap ?? 30000);
+  if (first) state.startPage = text;
+  return result({ text, full, error: error || page.error, via: 'browser', server: BROWSER, tool, toolArgs });
+}
+
+function guideFiles(guides) {
+  const out = [];
+  const walk = (root, dir) => {
+    for (const name of readdirSync(dir).sort()) {
+      if (out.length >= 400) return;
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(root, path);
+      else if (/\.(md|mdx|txt)$/.test(name)) out.push({ name: relative(root, path), path });
+    }
+  };
+  for (const g of guides ?? []) {
+    if (!existsSync(g)) continue;
+    if (statSync(g).isDirectory()) walk(g, g);
+    else out.push({ name: basename(g), path: g });
+  }
+  return out;
+}
+
+// The paragraphs that hold the word, each under the heading it sits below.
+function partsWith(text, word) {
+  const want = word.toLowerCase();
+  const out = [];
+  let heading = '';
+  let shown = null;
+  for (const para of text.split(/\n\s*\n/)) {
+    const p = para.trim();
+    if (!p) continue;
+    if (/^#{1,6}\s/.test(p)) { heading = p; if (p.toLowerCase().includes(want)) { out.push(p); shown = heading; } continue; }
+    if (!p.toLowerCase().includes(want)) continue;
+    if (heading && shown !== heading) { out.push(heading); shown = heading; }
+    out.push(p);
+  }
+  return out.join('\n\n');
+}
+
+function readGuide(args, ctx) {
+  const files = guideFiles(ctx.guides);
+  const base = { tool: 'read_guide', toolArgs: args };
+  const cap = ctx.cap ?? 30000;
+  if (!files.length) return fault('This run has no guides.', base);
+  if (!args.name) {
+    if (!args.find) return result({ ...base, text: capped(files.map((f) => f.name).join('\n'), cap), full: files.map((f) => f.name).join('\n') });
+    const hits = files.flatMap((f) => {
+      const part = partsWith(readFileSync(f.path, 'utf8'), args.find);
+      return part ? [`=== ${f.name} ===\n${part}`] : [];
+    });
+    const full = hits.length ? hits.join('\n\n') : `No guide holds "${args.find}".`;
+    return result({ ...base, text: capped(full, cap), full });
+  }
+  const file = files.find((f) => f.name === args.name) ?? files.find((f) => basename(f.name) === basename(args.name));
+  if (!file) return fault(`No guide named "${args.name}". Call read_guide with no name for the list.`, base);
+  const whole = readFileSync(file.path, 'utf8');
+  const full = args.find ? (partsWith(whole, args.find) || `"${args.find}" is not in ${file.name}.`) : whole;
+  return result({ ...base, text: capped(full, cap), full });
+}
+
+// Runs one tool call. Never throws for a fault of the tool or of the model's arguments.
+export async function runTool(call, ctx) {
+  const args = call.args && typeof call.args === 'object' ? call.args : {};
+  try {
+    if (call.name === 'shell') return await shell(args, ctx);
+    if (call.name.startsWith('openldr_') && ['openldr_search', 'openldr_describe', 'openldr_run'].includes(call.name)) return await openldr(call.name, args, ctx);
+    if (Object.hasOwn(ACTIONS, call.name)) return await browser(call.name, args, ctx);
+    if (call.name === 'read_guide') return readGuide(args, ctx);
+    if (call.name === 'remember') {
+      if (typeof args.fact !== 'string' || !args.fact.trim()) return fault('remember needs a "fact" text.', { tool: 'remember' });
+      ctx.journal.add(args.fact);
+      return result({ text: 'Noted.', full: 'Noted.', tool: 'remember', toolArgs: args });
+    }
+    return fault(`There is no tool named "${call.name}".`, { tool: String(call.name) });
+  } catch (e) {
+    return fault(`The tool failed: ${e.message}`, { tool: String(call.name), toolArgs: args });
+  }
+}

@@ -38,9 +38,12 @@ function call(name, args) {
   }
   if (name === 'slow') return null;
   if (name === 'search_commands') return text(`found: users list (query ${args.query})`);
-  if (name === 'describe_command') return text(`usage of ${args.command}`);
-  if (name === 'run_command') return args.command === 'boom' ? text('exit 1: no such command', true) : text(`ran ${args.command} ${JSON.stringify(args.args ?? [])}`);
-  if (name === 'browser_snapshot') return text(snapshot());
+  if (name === 'describe_command') return text(`usage of ${args.path}`);
+  if (name === 'run_command') return args.path === 'boom' ? text('exit 1: no such command', true) : text(`ran ${args.path} ${JSON.stringify(args.args ?? [])}`);
+  if (name === 'browser_snapshot') {
+    if (args.filename) page.log.push(`${name} ${JSON.stringify(args)}`);
+    return text(snapshot());
+  }
   if (name.startsWith('browser_')) {
     if (name === 'browser_navigate') page.url = args.url;
     page.log.push(`${name} ${JSON.stringify(args)}`);
