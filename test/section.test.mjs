@@ -26,7 +26,7 @@ function scoreRows(md, scores) {
 
 test('section A lists its rows in order, with the preflight note and no placeholder left', () => {
   const p = prompt('A');
-  assert.match(p, /these rows, in order: A1, A2, A3, A4, A5, A6, A7, A9, A8\./);
+  assert.match(p, /these rows, in order: A1, A2, A3, A4, A6, A7, A5, A9, A8\./);
   assert.match(p, /preflight/i);
   assert.doesNotMatch(p, /\{\{/);
   assert.match(p, new RegExp(`${RUN}/results\\.md`));
@@ -46,7 +46,7 @@ test('the section prompt has no pointer to the goal audit', () => {
 
 test('a half-done section resumes at its first unscored row, with the resume note and its extra', () => {
   const p = prompt('A', { resultsMd: scoreRows(fresh, { A1: 'PASS', A2: 'PASS' }) });
-  assert.match(p, /these rows, in order: A3, A4, A5, A6, A7, A9, A8\./);
+  assert.match(p, /these rows, in order: A3, A4, A6, A7, A5, A9, A8\./);
   assert.match(p, /Before you score A3, check what A3 may have changed/);
   assert.match(p, /If "Where a run is" shows no preflight result/);
 });

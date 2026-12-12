@@ -150,6 +150,10 @@ runs found three more: Studio could show a role added with the CLI and replace i
 named a sign-in failure by its code (B3), and "Write a plugin" could not be followed with the Docker
 launcher (Y3). 0.1.29 carries all three fixes.
 
+Later on 2026-12-12 rows A6 and A7 moved before A5. With A5 first, Codex skipped First run to sign
+out, did not find the second place to load sample data, and scored A7 FAIL, which blocked E1, E2, E3
+and E7. A7 now names both places. The scores above were given in the old order.
+
 Run order is the order of this file. "Needs" lists the rows a row depends on; A rows are needed by
 everything.
 
@@ -163,9 +167,9 @@ everything.
 | A2 | Install the server edition: `install.sh --version 0.1.29 --auth local --seedless` with the folder and ports below. **root** | The installer finishes with no error and prints the address. | A1 | PASS | PASS |
 | A3 | Open Studio at the printed address in a browser. **root** | The Studio sign-in or setup page shows. The certificate warning, if any, is handled as the guide says. | A2 | PASS | PASS |
 | A4 | Get a setup code (`openldr auth setup-code`) and create the first administrator. **root** | The admin is created and lands in Studio. | A3 | PASS | PASS |
+| A6 | First run: name the laboratory. | The name shows where the guide says. | A4 | PASS | PASS |
+| A7 | First run: load the sample data (the install was seedless). Do it before A5 signs out. If First run was closed or skipped, load it from Settings → Setup checks, ⋯ menu, Load sample data (in-app guide "Setup checks"). | Sample data loads; dashboards show numbers. | A4 | PASS | PASS |
 | A5 | Sign out, then sign in again as the admin. **root** | Sign-in works; the dashboard shows. | A4 | PASS | PASS |
-| A6 | First run: name the laboratory. | The name shows where the guide says. | A5 | PASS | PASS |
-| A7 | First run: load the sample data (the install was seedless). | Sample data loads; dashboards show numbers. | A5 | PASS | PASS |
 | A9 | Sign in to the CLI as the admin (web guide "CLI access", `openldr login`). | `openldr whoami` names the admin. | A5 | PASS | PASS |
 | A8 | Read the setup checks, follow one warning, run the checks again. | The report shows; the fixed warning clears. | A5 | PASS (ran after G6: mapping all four facilities cleared the one warning; Setup checks show All checks passed) | PASS |
 
