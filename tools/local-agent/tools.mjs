@@ -3,7 +3,7 @@
 // notes, and finish. No tool text names a page, a command or a value of any checklist row.
 import { spawn } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, relative, basename } from 'node:path';
+import { join, relative, basename, isAbsolute, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { allowed } from './shell-guard.mjs';
 import { decodePng, fitForModel } from './picture.mjs';
@@ -50,6 +50,10 @@ export function toolDefs({ servers = {}, stage = 'a' } = {}) {
       fn('select', 'Choose in a dropdown. Returns the page after it.', { ref, values: { type: 'array', items: { type: 'string' }, description: 'The options to choose.' }, ...which }, ['ref', 'values']),
       fn('look', 'Show the page as it is now, as a list of elements.', { ...which }),
     );
+    if (b) defs.push(fn('upload', 'Give the page one or more files, after you clicked its upload or browse button. Returns the page after it.', {
+      paths: { type: 'array', items: { type: 'string' }, description: 'The files. A file in the checkout may be named from the checkout root.' },
+      ...which,
+    }, ['paths']));
     if (b) defs.push(fn('see_page', 'Take a picture of the page as it looks now. Only for what the list of elements cannot show, such as a colour, a chart or a logo.', { ...which }));
   }
   defs.push(
@@ -229,6 +233,72 @@ async function seePage(args, ctx) {
   return result({ ...base, text, full: `${text}${kept}`, picture });
 }
 
+// What the model is shown of a page. Parts hidden from a reader (aria-hidden) are left out. With a
+// dialog open, only the dialog is shown: the rest of the page cannot be used until it is closed, and
+// on a large page the dialog's own elements were lost behind it. The refs are unchanged.
+export function trimPage(text) {
+  const lines = text.split('\n');
+  const open = lines.indexOf('```yaml');
+  if (open < 0) return text;
+  let close = lines.indexOf('```', open + 1);
+  if (close < 0) close = lines.length;
+  const indent = (l) => l.length - l.trimStart().length;
+  const under = (list, i) => { let n = i; while (n + 1 < list.length && list[n + 1].trim() && indent(list[n + 1]) > indent(list[i])) n += 1; return n; };
+  const body = lines.slice(open + 1, close);
+  const tree = [];
+  for (let i = 0; i < body.length; i += 1) {
+    if (/^\s*- [^"]*\[aria-hidden(=[^\]]*)?\]/.test(body[i])) { i = under(body, i); continue; }
+    tree.push(body[i]);
+  }
+  const dialogs = [];
+  for (let i = 0; i < tree.length; i += 1) {
+    if (!/^\s*- (dialog|alertdialog)\b/.test(tree[i])) continue;
+    const end = under(tree, i);
+    if (end > i) dialogs.push(...tree.slice(i, end + 1).map((l) => l.slice(indent(tree[i]))));
+    i = end;
+  }
+  return [
+    ...lines.slice(0, open),
+    ...(dialogs.length ? ['A dialog is open. Only the dialog is shown: (close it to see the rest of the page)'] : []),
+    '```yaml',
+    ...(dialogs.length ? dialogs : tree),
+    ...lines.slice(close),
+  ].join('\n');
+}
+
+// The page after an action, as the model sees it (trimmed) and as the evidence keeps it (whole).
+async function pageResult(picked, ctx, { said = '', error = false, first = false, tool, toolArgs }) {
+  const page = await picked.server.call('browser_snapshot', {});
+  picked.state.lastPage = page.text;
+  const text = capped(said + trimPage(page.text), ctx.cap ?? 30000);
+  if (first) picked.state.startPage = text;
+  return result({ text, full: said + page.text, error: error || page.error, via: 'browser', server: picked.serverName, tool, toolArgs });
+}
+
+async function upload(args, ctx) {
+  const tool = 'browser_file_upload';
+  if (ctx.stage !== 'b') return fault('There is no tool named upload.', { tool: 'upload' });
+  const picked = pickBrowser(args, ctx, tool);
+  if (picked.fault) return picked.fault;
+  const paths = Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === 'string' && p.trim()) : [];
+  if (!paths.length) return fault('upload needs "paths": a list of files.', { tool });
+  // Only the product's own test files and what this run made: never a file of the person whose computer this is.
+  const roots = [ctx.checkout, ctx.evidenceDir].filter(Boolean).map(real);
+  const where = `A file to upload must be in the checkout (${ctx.checkout ?? 'this run has none'}) or in the evidence folder (${ctx.evidenceDir ?? 'this run has none'}).`;
+  const files = [];
+  for (const p of paths) {
+    const given = p.startsWith('~/') ? join(homedir(), p.slice(2)) : p;
+    const tries = isAbsolute(given) ? [given] : [ctx.checkout, ctx.evidenceDir, ctx.cwd].filter(Boolean).map((d) => join(d, given));
+    const found = tries.find((f) => { try { return statSync(f).isFile(); } catch { return false; } });
+    const file = found ? real(found) : null;
+    if (!file || !roots.some((root) => file.startsWith(root + sep))) return fault(`Not sent: ${p}. ${where}`, { tool });
+    files.push(file);
+  }
+  const first = await markRow(picked, ctx);
+  const r = await picked.server.call(tool, { paths: files });
+  return pageResult(picked, ctx, { said: r.error ? `${r.text}\n\nThe page now:\n` : '', error: r.error, first, tool, toolArgs: { paths: files } });
+}
+
 async function browser(name, args, ctx) {
   const [tool, toolArgs, needs] = ACTIONS[name](args);
   const picked = pickBrowser(args, ctx, tool);
@@ -246,12 +316,7 @@ async function browser(name, args, ctx) {
     if (r.error) said = `${r.text}\n\nThe page now:\n`;
     else if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);
   }
-  const page = await server.call('browser_snapshot', {});
-  const full = said + page.text;
-  state.lastPage = page.text;
-  const text = capped(full, ctx.cap ?? 30000);
-  if (first) state.startPage = text;
-  return result({ text, full, error: error || page.error, via: 'browser', server: picked.serverName, tool, toolArgs });
+  return pageResult(picked, ctx, { said, error, first, tool, toolArgs });
 }
 
 function guideFiles(guides) {
@@ -318,6 +383,7 @@ export async function runTool(call, ctx) {
     if (call.name.startsWith('openldr_') && ['openldr_search', 'openldr_describe', 'openldr_run'].includes(call.name)) return await openldr(call.name, args, ctx);
     if (Object.hasOwn(ACTIONS, call.name)) return await browser(call.name, args, ctx);
     if (call.name === 'see_page') return await seePage(args, ctx);
+    if (call.name === 'upload') return await upload(args, ctx);
     if (call.name === 'read_guide') return readGuide(args, ctx);
     if (call.name === 'remember') {
       if (typeof args.fact !== 'string' || !args.fact.trim()) return fault('remember needs a "fact" text.', { tool: 'remember' });

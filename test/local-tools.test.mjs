@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startMcp } from '../tools/local-agent/mcp.mjs';
 import { createJournal } from '../tools/local-agent/journal.mjs';
-import { toolDefs, runTool } from '../tools/local-agent/tools.mjs';
+import { toolDefs, runTool, trimPage } from '../tools/local-agent/tools.mjs';
 import { tmp } from './helpers.mjs';
 
 const fakeMcp = fileURLToPath(new URL('./fixtures/fake-mcp.mjs', import.meta.url));
@@ -311,4 +311,93 @@ test('the browser argument sends a page tool to the second browser, with its own
   // In stage a there is one browser.
   const a = await runTool({ name: 'look', args: { browser: '2' } }, context({ servers: { 'cu-browser': one, 'cu-browser-2': two } }));
   assert.equal(a.error, true);
+});
+
+test('upload gives the page files from the checkout or the evidence folder, and no others', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m }, stage: 'b' });
+  c.checkout = join(c.folders[0], 'checkout');
+  c.evidenceDir = join(c.folders[0], 'evidence');
+  mkdirSync(join(c.checkout, 'fixtures'), { recursive: true });
+  mkdirSync(c.evidenceDir);
+  writeFileSync(join(c.checkout, 'fixtures', 'data.csv'), 'a,b\n');
+  writeFileSync(join(c.evidenceDir, 'made.txt'), 'x');
+  const outside = join(tmp(), 'secret.txt');
+  writeFileSync(outside, 'secret');
+  symlinkSync(outside, join(c.checkout, 'link.txt'));
+
+  assert.ok(toolDefs({ servers: c.servers, stage: 'b' }).some((d) => d.function.name === 'upload'));
+  assert.equal(toolDefs({ servers: c.servers }).some((d) => d.function.name === 'upload'), false);
+
+  const rel = await runTool({ name: 'upload', args: { paths: ['fixtures/data.csv'] } }, c);
+  assert.equal(rel.error, false, rel.text);
+  assert.ok(rel.text.includes(`browser_file_upload {"paths":["${join(c.checkout, 'fixtures', 'data.csv')}"]}`), rel.text);
+  const abs = await runTool({ name: 'upload', args: { paths: [join(c.evidenceDir, 'made.txt')] } }, c);
+  assert.equal(abs.error, false, abs.text);
+
+  for (const path of [outside, '/etc/passwd', '~/.ssh/id_rsa', join(c.checkout, '..', 'evidence', '..', '..', 'x'), 'fixtures/none.csv', 'link.txt']) {
+    const r = await runTool({ name: 'upload', args: { paths: [path] } }, c);
+    assert.equal(r.error, true, path);
+    assert.match(r.text, /A file to upload must be in the checkout .* or in the evidence folder/, path);
+  }
+  const none = await runTool({ name: 'upload', args: { paths: [] } }, c);
+  assert.match(none.text, /upload needs "paths"/);
+  const page = await runTool({ name: 'look', args: {} }, c);
+  assert.equal(page.text.split('browser_file_upload').length - 1, 2, 'only the two allowed uploads reached the browser');
+});
+
+const PAGE = (tree) => ['### Page', '- Page URL: https://localhost:8444/studio/x', '- Page Title: T', '### Snapshot', '```yaml', ...tree, '```', '### Events', '- none'].join('\n');
+
+test('with a dialog open, only the dialog is shown to the model', () => {
+  const page = PAGE([
+    '- generic [ref=e1]:',
+    '  - generic [aria-hidden]:',
+    '    - navigation:',
+    '      - link "Dashboard"',
+    '  - dialog "Map facility" [ref=e40]:',
+    '    - heading "Map facility" [level=2] [ref=e41]',
+    '    - combobox "Facility" [ref=e42]',
+    '    - button "Save" [ref=e43] [cursor=pointer]',
+    '  - region "Notifications"',
+  ]);
+  const out = trimPage(page);
+  assert.match(out, /- Page URL: https:\/\/localhost:8444\/studio\/x/);
+  assert.match(out, /A dialog is open\. Only the dialog is shown:/);
+  assert.match(out, /^- dialog "Map facility" \[ref=e40\]:\n  - heading "Map facility" \[level=2\] \[ref=e41\]\n  - combobox "Facility" \[ref=e42\]\n  - button "Save" \[ref=e43\] \[cursor=pointer\]$/m);
+  assert.doesNotMatch(out, /Dashboard|Notifications/);
+  assert.match(out, /### Events/);
+});
+
+test('with no dialog, the page is whole but for what is hidden from a reader', () => {
+  const page = PAGE([
+    '- generic [ref=e1]:',
+    '  - generic [aria-hidden]:',
+    '    - img',
+    '    - generic: decoration',
+    '  - button "Go" [ref=e2]',
+    '- generic [aria-hidden]: one line',
+    '- link "Home" [ref=e3]',
+  ]);
+  const out = trimPage(page);
+  assert.equal(out, PAGE(['- generic [ref=e1]:', '  - button "Go" [ref=e2]', '- link "Home" [ref=e3]']));
+  assert.equal(trimPage('no snapshot here'), 'no snapshot here');
+  const plain = PAGE(['- button "Go" [ref=e2]']);
+  assert.equal(trimPage(plain), plain);
+});
+
+test('an empty dialog does not hide the page', () => {
+  const page = PAGE(['- button "Go" [ref=e2]', '- dialog [ref=e9]']);
+  assert.equal(trimPage(page), page);
+});
+
+test('a browser tool shows the model the trimmed page and keeps the whole one for the evidence', async (t) => {
+  const m = await startMcp({ command: process.execPath, args: [fakeMcp], env: { FAKE_MCP_DIALOG: '1' } });
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m } });
+  const r = await runTool({ name: 'look', args: {} }, c);
+  assert.match(r.text, /Only the dialog is shown/);
+  assert.doesNotMatch(r.text, /Username/);
+  assert.match(r.full, /Username/);
+  assert.match(r.text, /\[ref=d2\]/);
 });
