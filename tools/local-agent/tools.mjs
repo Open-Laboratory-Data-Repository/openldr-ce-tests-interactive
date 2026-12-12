@@ -2,7 +2,7 @@
 // Stage A: a shell, OpenLDR's own MCP tools, one test browser read as an element list, the guides,
 // notes, and finish. No tool text names a page, a command or a value of any checklist row.
 import { spawn } from 'node:child_process';
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs';
 import { join, relative, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { allowed } from './shell-guard.mjs';
@@ -72,10 +72,38 @@ function headTail(text) {
   return `${text.slice(0, HEAD)}\n[... ${text.length - HEAD - TAIL} characters cut ...]\n${text.slice(-TAIL)}`;
 }
 
-function runShell(command, { cwd, shellSecs }) {
+// Not a login shell: the operator's profile would print into every result. Their own programs folder is added by hand.
+const shellPath = () => [join(homedir(), '.local/bin'), process.env.PATH ?? ''].join(':');
+
+const isProgram = (file) => { try { return statSync(file).isFile() && (statSync(file).mode & 0o111) !== 0; } catch { return false; } };
+const real = (file) => { try { return realpathSync(file); } catch { return file; } };
+
+// A bare program name that an install of this run has (in one of the run's folders, or one folder
+// below), but that the shell would find somewhere else first. The other program is not the one under
+// test, so the command is not run. Returns null, or { word, found, own }.
+function otherProgram(command, { folders, path }) {
+  const dirs = path.split(':').filter(Boolean);
+  for (const part of command.split(/&&|\|\||[;|&\n]/)) {
+    const words = part.trim().split(/\s+/);
+    while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+    const word = words[0] ?? '';
+    if (!/^[\w.-]+$/.test(word)) continue;
+    let own = null;
+    for (const folder of folders) {
+      const below = (() => { try { return readdirSync(folder, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(folder, d.name)); } catch { return []; } })();
+      own = [folder, ...below].map((d) => join(d, word)).find(isProgram) ?? null;
+      if (own) break;
+    }
+    if (!own) continue;
+    const found = dirs.map((d) => join(d, word)).find(isProgram);
+    if (found && real(found) !== real(own)) return { word, found, own };
+  }
+  return null;
+}
+
+function runShell(command, { cwd, shellSecs, path }) {
   return new Promise((done) => {
-    // Not a login shell: the operator's profile would print into every result. Their own programs folder is added by hand.
-    const env = { ...process.env, PATH: [join(homedir(), '.local/bin'), process.env.PATH ?? ''].join(':') };
+    const env = { ...process.env, PATH: path };
     const child = spawn('bash', ['-c', command], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let late = false;
@@ -95,8 +123,14 @@ async function shell(args, ctx) {
   const base = { tool: 'shell', toolArgs: { command }, via: /(^|\/)openldr$/.test(command.trim().split(/\s+/)[0]) ? 'CLI' : 'shell' };
   const ok = allowed(command, { folders: ctx.folders ?? [], cwd: ctx.cwd });
   if (!ok.ok) return result({ ...base, text: `Not run: ${ok.why}.`, full: `Not run: ${ok.why}.`, error: true, refused: true, via: '' });
+  const path = ctx.path ?? shellPath();
+  const other = otherProgram(command, { folders: ctx.folders ?? [], path });
+  if (other) {
+    const why = `Not run: "${other.word}" typed like this would start another program on this computer (${other.found}), not the one under test. The install's own is ${other.own}. Type that full path.`;
+    return result({ ...base, text: why, full: why, error: true, refused: true, via: '' });
+  }
   const shellSecs = ctx.shellSecs ?? 900;
-  const { out, code, late } = await runShell(command, { cwd: ctx.cwd, shellSecs });
+  const { out, code, late } = await runShell(command, { cwd: ctx.cwd, shellSecs, path });
   const tail = late ? `\n[stopped after ${shellSecs} s]` : `\n[exit code ${code}]`;
   return result({ ...base, text: headTail(out) + tail, full: out + tail, error: late || code !== 0, exitCode: code });
 }
