@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+// The local tester: one section of a checklist, row by row, with a model served at an OpenAI-style
+// address. The runner starts it once per section, as it starts claude or codex.
+//   env: TI_RUN (the run folder), TI_ATTEMPT, TI_LOCAL (a JSON settings file the runner wrote)
+//   stdin: the section prompt (read and not used: the rows come from TI_LOCAL)
+//   stdout: one JSON line per step, in the shape of Codex's stream
+//   exit: 0 the section ended in order, 1 a fault of this program, 3 the model's address is down
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { parseChecklist } from '../../src/checklist.mjs';
+import { readScores, scoreKind, whereRunIs } from '../../src/results.mjs';
+import { admit } from '../../src/admit.mjs';
+import { kitBusy } from '../../src/preflight.mjs';
+import { expandHome } from '../../src/paths.mjs';
+import { ModelDown } from './model.mjs';
+import { startMcp } from './mcp.mjs';
+import { createBook } from './book.mjs';
+import { createJournal } from './journal.mjs';
+import { emitter } from './emit.mjs';
+import { runRow } from './row.mjs';
+
+const WAIT_MS = 5 * 60000;
+const NOT_PASSED = ['fail', 'bug', 'blocked'];
+const helpAllOn = { noEarlyGiveUp: true, repeatStop: true, proof: true };
+
+// The text of the checklist's "Before each run" part, or '' when it has none.
+export function preflightText(md) {
+  const lines = md.split('\n');
+  const start = lines.findIndex((l) => /^## Before each run\b/.test(l));
+  if (start < 0) return '';
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => l.startsWith('## '));
+  return (end < 0 ? rest : rest.slice(0, end)).join('\n').trim();
+}
+
+// Why a row cannot run: the first row it needs that did not pass. A row blocked by another keeps that cause.
+export function blockedBy(row, scores) {
+  for (const need of row.needs) {
+    const score = scores.get(need)?.score ?? '';
+    const kind = scoreKind(score);
+    if (!NOT_PASSED.includes(kind)) continue;
+    const clean = score.replace(/[`*]/g, '').trim();
+    if (kind === 'blocked' && /^BLOCKED by \S+ \(.*\)$/i.test(clean)) return clean;
+    const why = clean.replace(/^(FAIL|BUG|BLOCKED)\b:?\s*/i, '') || kind.toUpperCase();
+    return `BLOCKED by ${need} (${why})`;
+  }
+  return null;
+}
+
+function stepsFile(id, out) {
+  const lines = [`# ${id}: the steps`, '', `Score: ${out.score}`, `Note: ${out.note}`, ''];
+  out.steps.forEach((s, i) => {
+    lines.push(`## ${i + 1}. ${s.name}${s.notRun ? ' (not run)' : ''}${s.refused ? ' (refused)' : ''}`, '',
+      '```json', JSON.stringify(s.args ?? {}), '```', '', '```text', String(s.text ?? ''), '```', '');
+  });
+  return lines.join('\n');
+}
+
+function totals(ids, scores) {
+  const n = { pass: 0, fail: 0, bug: 0, blocked: 0 };
+  for (const id of ids) {
+    const k = scoreKind(scores.get(id)?.score ?? '');
+    if (k in n) n[k] += 1;
+  }
+  return { total: n.pass - n.fail, counts: `${n.pass} / ${n.fail} / ${n.bug} / ${n.blocked}` };
+}
+
+async function drain(stream) {
+  for await (const chunk of stream) void chunk;
+}
+
+export async function main({ env = process.env, write = (s) => process.stdout.write(s), warn = (s) => process.stderr.write(`${s}\n`) } = {}) {
+  const runDir = env.TI_RUN;
+  const attempt = env.TI_ATTEMPT;
+  if (!runDir || !attempt || !env.TI_LOCAL) { warn('The local tester needs TI_RUN, TI_ATTEMPT and TI_LOCAL.'); return 1; }
+  const cfg = JSON.parse(readFileSync(env.TI_LOCAL, 'utf8'));
+  const checklistText = readFileSync(join(runDir, 'checklist.md'), 'utf8');
+  const checklist = parseChecklist(checklistText);
+  const settings = JSON.parse(readFileSync(join(runDir, 'settings.json'), 'utf8'));
+  const book = createBook({ runDir });
+  const journal = createJournal(join(runDir, 'notes.txt'));
+  const emit = emitter(write);
+  emit.started(`local-${attempt}-${randomBytes(4).toString('hex')}`);
+
+  const keyPath = cfg.keyFile ? expandHome(cfg.keyFile) : null;
+  const model = {
+    url: cfg.url,
+    key: keyPath && existsSync(keyPath) ? readFileSync(keyPath, 'utf8').trim() : '',
+    model: cfg.model,
+    thinkTokens: cfg.thinkTokens ?? 0,
+    ...(cfg.retryMs !== undefined ? { retryMs: cfg.retryMs } : {}),
+  };
+  const help = { ...helpAllOn, ...cfg.help };
+  const guides = (cfg.guides ?? []).map(expandHome);
+  const own = join(runDir, 'local-rules.md');
+  const rules = readFileSync(existsSync(own) ? own : fileURLToPath(new URL('./rules.md', import.meta.url)), 'utf8')
+    .replaceAll('{{GUIDES}}', guides.length ? guides.join(', ') : '(this run has no guides)')
+    .replaceAll('{{CHECKOUT}}', cfg.checkout ?? '(this run has no checkout)');
+
+  const servers = {};
+  for (const [name, s] of Object.entries(cfg.mcpServers ?? {})) {
+    try {
+      servers[name] = await startMcp({ command: s.command, args: s.args ?? [], env: s.env ?? {} });
+    } catch (e) {
+      emit.said(`The tool server ${name} did not start: ${e.message}`);
+    }
+  }
+  const ctx = { servers, folders: (cfg.folders ?? [runDir]).map(expandHome), guides, journal, cwd: runDir, state: {}, ...(cfg.cap ? { cap: cfg.cap } : {}) };
+  const limits = (id) => ({
+    minutes: Math.max(cfg.rowMinutes ?? 60, settings.timeLimits?.[id] ?? settings.timeLimits?.default ?? 0),
+    steps: cfg.maxSteps ?? 80,
+  });
+  const close = async () => { await Promise.all(Object.values(servers).map((s) => s.close().catch(() => {}))); };
+
+  try {
+    const pre = cfg.preflight ? preflightText(checklistText) : '';
+    if (pre && !(whereRunIs(readFileSync(join(runDir, 'results.md'), 'utf8')).Preflight ?? '').trim()) {
+      const out = await runRow({
+        id: 'preflight', step: `Do these checks before the run, with the tools:\n\n${pre}`,
+        passWhen: 'Each check is done and you say what you found.', rules, sectionNote: '', model, ctx,
+        help: { noEarlyGiveUp: false, repeatStop: help.repeatStop, proof: false }, limits: limits('preflight'), emit,
+      });
+      book.evidence('preflight', 'steps.md', stepsFile('preflight', out));
+      const kind = scoreKind(out.score);
+      book.where('Preflight', out.note || out.score);
+      if (kind !== 'pass') {
+        book.stoppedAt(`preflight: ${out.note || out.score}`);
+        emit.turn();
+        return 0;
+      }
+    }
+
+    for (const id of cfg.rows ?? []) {
+      const row = checklist.rows.get(id);
+      if (!row) { warn(`${id} is not a row of the checklist.`); return 1; }
+      if (book.scored().has(id)) continue;
+      const asked = admit({ runDir, attempt, row: id, kitBusy: () => kitBusy({ kitDir: expandHome('~/cli-run') }) });
+      if (!asked.ok) {
+        if (/^the operator skipped /.test(asked.reason)) continue;
+        emit.said(`Row ${id} may not start: ${asked.reason}. The section stops here.`);
+        emit.turn();
+        return 0;
+      }
+
+      const blocked = blockedBy(row, book.scored());
+      if (blocked) {
+        book.end(id, blocked, { via: '', note: 'Not tried: a row it needs did not pass.' });
+        book.where('Last row done', id);
+        emit.said(`${id}: ${blocked}`);
+        continue;
+      }
+
+      ctx.state.startPage = null;
+      let waits = 0;
+      const timer = setInterval(() => { waits += 1; book.wait(id, `the tester is still on this row (${waits * 5} minutes)`); }, WAIT_MS);
+      let out;
+      try {
+        out = await runRow({ id, step: row.step, passWhen: row.passWhen, rules, sectionNote: cfg.sectionNote ?? '', model, ctx, help, limits: limits(id), emit });
+      } finally {
+        clearInterval(timer);
+      }
+      book.evidence(id, 'steps.md', stepsFile(id, out));
+      if (ctx.state.startPage) book.evidence(id, 'start.md', ctx.state.startPage);
+      const stageB = /^NEEDS-STAGE-B:\s*(.*)$/.exec(out.score);
+      const score = stageB ? `BLOCKED by stage A (${stageB[1] || 'needs a tool stage A does not have'})` : out.score;
+      book.end(id, score, { via: out.via, note: out.note });
+      book.where('Last row done', id);
+      journal.add(`Row ${id} ended ${score}${out.note ? `: ${out.note}` : ''}`);
+      emit.said(`${id}: ${score}`);
+
+      if ((cfg.rootIds ?? checklist.roots).includes(id) && ['fail', 'bug'].includes(scoreKind(score))) {
+        book.stoppedAt(`${id} ${score}`);
+        emit.turn();
+        return 0;
+      }
+    }
+
+    const scores = book.scored();
+    if (checklist.ids.every((id) => scores.has(id))) {
+      const t = totals(checklist.ids, scores);
+      book.where('Total score', String(t.total));
+      book.where('PASS / FAIL / BUG / BLOCKED counts', t.counts);
+      book.runEnd(t.total);
+    }
+    emit.turn();
+    return 0;
+  } catch (e) {
+    if (e instanceof ModelDown) {
+      warn(`The model stopped answering: ${e.message}. The open row is left without a score.`);
+      return 3;
+    }
+    warn(`The local tester failed: ${e.stack ?? e.message}`);
+    return 1;
+  } finally {
+    await close();
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  // Stdin is drained while the section runs, so the runner's write never blocks.
+  drain(process.stdin).catch(() => {});
+  main().then((code) => { process.exitCode = code; process.stdin.destroy(); }, (e) => { process.stderr.write(`${e.stack ?? e}\n`); process.exitCode = 1; process.stdin.destroy(); });
+}
