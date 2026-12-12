@@ -107,6 +107,19 @@ test('the first PASS gets the proof question, the second finish stands', async (
   assert.equal(out.score, 'BUG: on a second look it is wrong');
 });
 
+test('a PASS whose proof comes back as text, with no second finish, still stands', async (t) => {
+  // Row F13 on 2026-12-13: Gemma gave its proof in words, then said the row was done, 74 times.
+  const { out } = await row(t, [fin('PASS', 'it printed Indexed 60 orders'), { text: 'It printed Indexed 60 orders, as the guide says.' }, { text: 'I have already called finish.' }, { text: 'Done.' }], { help: { ...allOff, proof: true } });
+  assert.equal(out.score, 'PASS');
+  assert.ok(out.counts.steps <= 3, `took ${out.counts.steps} steps`);
+});
+
+test('a reply with no tool before any finish still gets "use a tool"', async (t) => {
+  const { out, m } = await row(t, [{ text: 'thinking' }, fin('FAIL', 'no')], { help: { ...allOff, proof: true } });
+  assert.equal(out.score, 'FAIL: no');
+  assert.match(JSON.stringify(m.requests[1].messages.at(-1)), /Use a tool\. If the row is done, call finish\./);
+});
+
 test('NEEDS-STAGE-B is accepted at once', async (t) => {
   const { out, m } = await row(t, [fin('NEEDS-STAGE-B', 'a picture of the screen')], { help: { noEarlyGiveUp: true, repeatStop: true, proof: true } });
   assert.equal(out.score, 'NEEDS-STAGE-B: a picture of the screen');

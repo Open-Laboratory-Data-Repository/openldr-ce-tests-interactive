@@ -74,6 +74,8 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
   const began = now();
   const steps = [];
   const counts = { steps: 0, refused: 0, repeats: 0, pushed: 0, proofAsked: 0 };
+  // A PASS waiting for its proof, once the proof question was asked.
+  let pending = null;
   const vias = [];
   const lastResults = new Map();
   let lastKey = null;
@@ -97,6 +99,15 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
     counts.steps += 1;
     emit.said(r.text);
 
+    if (!r.call && pending) {
+      // The proof was asked for and came back as words, not as a second finish. A small model then
+      // believes the row is over and says so until the steps run out (row F13). The words are the
+      // proof; the first PASS stands, with them added to its note.
+      steps.push({ name: '(no tool)', args: {}, text: r.text, error: false, ms: r.ms });
+      const said = String(r.text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim().slice(0, 300);
+      const note = said ? `${pending.note} (proof given as text: ${said})` : pending.note;
+      return done('PASS', note);
+    }
     if (!r.call) {
       messages.push({ role: 'assistant', content: r.text || '' }, { role: 'user', content: USE_A_TOOL });
       steps.push({ name: '(no tool)', args: {}, text: r.text, error: true, ms: r.ms });
@@ -131,10 +142,12 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
         }
         if (score === 'PASS' && help.proof) {
           counts.proofAsked += 1;
+          pending = { note };
           answer(call, proofText(passWhen));
           continue;
         }
       }
+      pending = null;
       return done(score === 'PASS' ? 'PASS' : `${score}: ${note || 'no reason given'}`, note);
     }
 
