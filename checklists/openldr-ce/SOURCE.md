@@ -1,7 +1,7 @@
 # Where this checklist comes from
 
 `checklist.md` is a copy of `docs/testing/computer-use-checklist.md` in the openldr_ce repo, at
-commit `5b2ccbaed` (tag `v0.1.27`), taken on 2026-12-11 with `git show` (first taken at `cc5160760` on 2026-12-08). This repo never writes back to openldr_ce.
+commit `25389b5dc` (tag `v0.1.29`), taken on 2026-12-12 with `git show` (first taken at `cc5160760` on 2026-12-08). This repo never writes back to openldr_ce.
 To take a newer copy, run the same `git show` at the new commit and update the commit here.
 
 `settings.json` is this repo's own:
@@ -39,7 +39,7 @@ fixed model name and `{{RUN}}/brief.md` for the brief's path in the checkout.
 
 `settings.json` `run`:
 
-- `checkout.commit` is `5b2ccbaed`, the `v0.1.27` release, so the fixture check against `v0.1.27` holds.
+- `checkout.commit` is `25389b5dc`, the `v0.1.29` release, so the fixture check against `v0.1.29` holds.
 
 - `notes` are the kit's `section.mjs` texts, word for word, with `{{FIRST}}` for the first row to do.
 - `environment.lock` is every host resource the rows share with another run: the ports of "Before
