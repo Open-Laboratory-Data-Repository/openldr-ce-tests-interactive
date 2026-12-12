@@ -167,6 +167,7 @@ function checkRun(run, fail) {
       let ok = false;
       try { ok = /^https?:$/.test(new URL(a.url).protocol); } catch { /* not an address */ }
       if (!ok) fail('run agents local needs a url: the address of the model, such as http://127.0.0.1:18431/v1/chat/completions');
+      if (a.stage !== undefined && a.stage !== 'a' && a.stage !== 'b') fail('run agents local stage must be "a" or "b"');
       if (a.start !== undefined && !(Array.isArray(a.start) && a.start.length > 0 && a.start.every(text))) fail('run agents local start must be a list of words: the command that starts the model engine');
     }
     if (a.permissionMode !== undefined && (name !== 'claude' || !CLAUDE_PERMISSION_MODES.includes(a.permissionMode))) {

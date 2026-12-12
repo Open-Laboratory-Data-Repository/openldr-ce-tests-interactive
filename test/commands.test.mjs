@@ -713,6 +713,8 @@ test('a local tester without an address is refused when the checklist is loaded'
   assert.throws(() => loadChecklistFolder(localChecklistDir({ url: undefined })), /run agents local needs a url/);
   assert.throws(() => loadChecklistFolder(localChecklistDir({ url: 'not an address' })), /run agents local needs a url/);
   assert.throws(() => loadChecklistFolder(localChecklistDir({ start: 'kasi serve' })), /run agents local start must be a list of words/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ stage: 'c' })), /run agents local stage must be "a" or "b"/);
+  assert.equal(loadChecklistFolder(localChecklistDir({ stage: 'b' })).settings.run.agents.local.stage, 'b');
 });
 
 test('the engine placeholders are allowed in the start command only', () => {

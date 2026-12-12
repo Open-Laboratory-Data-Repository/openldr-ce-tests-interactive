@@ -26,6 +26,16 @@ const WAIT_MS = 5 * 60000;
 const NOT_PASSED = ['fail', 'bug', 'blocked'];
 const helpAllOn = { noEarlyGiveUp: true, repeatStop: true, proof: true };
 
+// Added to the rules in stage b. It names no page, command or value of any row.
+const STAGE_B_RULES = [
+  'More tools:',
+  '',
+  '- When the list of elements cannot show what "Pass when" asks, such as a colour, a chart, a logo or how a page is laid out, call see_page and look at the picture. A picture takes room, so use it only then.',
+  '- To give a page a file, click its upload or browse button first, then call upload with the file.',
+  '- Where a step needs a second person or a second computer, use the second browser: add "browser": "2" to the page tool.',
+  '- A desktop app runs on a screen of its own. Use the screen tools for it. Call screen_look before every click there: windows move.',
+].join('\n');
+
 // The text under one "## " heading of the checklist, or '' when it has none.
 export function partText(md, heading) {
   const lines = md.split('\n');
@@ -118,6 +128,7 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
     ...(cfg.retryMs !== undefined ? { retryMs: cfg.retryMs } : {}),
   };
   const help = { ...helpAllOn, ...cfg.help };
+  const stage = cfg.stage === 'b' ? 'b' : 'a';
   const guides = (cfg.guides ?? []).map(expandHome);
   const own = join(runDir, 'local-rules.md');
   // The parts of the checklist that hold for every row (the install folder and ports, what a tester may do)
@@ -128,6 +139,8 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
   const rules = readFileSync(existsSync(own) ? own : fileURLToPath(new URL('./rules.md', import.meta.url)), 'utf8')
     .replaceAll('{{GUIDES}}', guides.length ? guides.join(', ') : '(this run has no guides)')
     .replaceAll('{{CHECKOUT}}', cfg.checkout ?? '(this run has no checkout)')
+    .replace(/^- NEEDS-STAGE-B:.*\n/m, stage === 'b' ? '' : '$&')
+    + (stage === 'b' ? `\n${STAGE_B_RULES}\n` : '')
     + (context ? `\n\nWhat the checklist says about every run:\n\n${context}\n` : '');
 
   const servers = {};
@@ -138,7 +151,7 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
       emit.said(`The tool server ${name} did not start: ${e.message}`);
     }
   }
-  const ctx = { servers, folders: (cfg.folders ?? [join(runDir, 'evidence')]).map(expandHome), guides, journal, cwd: runDir, state: {}, ...(cfg.cap ? { cap: cfg.cap } : {}) };
+  const ctx = { servers, folders: (cfg.folders ?? [join(runDir, 'evidence')]).map(expandHome), guides, journal, cwd: runDir, state: {}, stage, checkout: cfg.checkout ?? null, evidenceDir: join(runDir, 'evidence'), ...(cfg.cap ? { cap: cfg.cap } : {}) };
   const limits = (id) => ({
     minutes: Math.max(cfg.rowMinutes ?? 60, settings.timeLimits?.[id] ?? settings.timeLimits?.default ?? 0),
     steps: cfg.maxSteps ?? 80,

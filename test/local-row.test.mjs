@@ -13,7 +13,7 @@ const sh = (command) => ({ call: { name: 'shell', args: { command } } });
 const fin = (score, note = 'because') => ({ call: { name: 'finish', args: { score, note } } });
 const allOff = { noEarlyGiveUp: false, repeatStop: false, proof: false };
 
-async function row(t, script, { help = allOff, limits = { minutes: 60, steps: 80 }, sectionNote = '', seed, now, tool } = {}) {
+async function row(t, script, { help = allOff, limits = { minutes: 60, steps: 80 }, sectionNote = '', seed, now, tool, stage } = {}) {
   const m = await fakeModel(script);
   t.after(() => m.close());
   const dir = tmp();
@@ -23,7 +23,7 @@ async function row(t, script, { help = allOff, limits = { minutes: 60, steps: 80
   const out = await runRow({
     id: 'A2', step: 'Run the thing.', passWhen: 'The thing ran.', rules: 'You are the tester.', sectionNote,
     model: { url: m.url, key: 'k', model: 'x', thinkTokens: 0, retryMs: 0 },
-    ctx: { servers: {}, folders: [dir], guides: [], journal, cwd: dir, state: {} },
+    ctx: { servers: {}, folders: [dir], guides: [], journal, cwd: dir, state: {}, ...(stage ? { stage } : {}) },
     help, limits, emit: emitter((s) => lines.push(s)), now, ...(tool ? { tool } : {}),
   });
   return { out, m, lines, journal };
@@ -210,4 +210,11 @@ test('a picture counts as 1,200 characters of the conversation, not as its bytes
   assert.match(JSON.stringify(tight.m.requests[2].messages), REMOVED_STEPS);
   const roomy = await row(t, [see, see, fin('PASS')], { tool: async () => ({ text: 'ok', full: 'ok', error: false, via: 'browser' }), limits: { minutes: 60, steps: 80, chars: 1000 } });
   assert.doesNotMatch(JSON.stringify(roomy.m.requests[2].messages), REMOVED_STEPS);
+});
+
+test('in stage b there is no NEEDS-STAGE-B score: it is sent back, and the row goes on', async (t) => {
+  const { m, out } = await row(t, [fin('NEEDS-STAGE-B', 'needs a picture'), fin('FAIL', 'could not')], { stage: 'b' });
+  assert.equal(toolTexts(m.requests[1])[0], 'The score must be PASS, FAIL or BUG.');
+  assert.equal(out.score, 'FAIL: could not');
+  assert.deepEqual(m.requests[0].tools.find((d) => d.function.name === 'finish').function.parameters.properties.score.enum, ['PASS', 'FAIL', 'BUG']);
 });

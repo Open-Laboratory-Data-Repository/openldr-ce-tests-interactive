@@ -2,12 +2,14 @@
 // Stage A: a shell, OpenLDR's own MCP tools, one test browser read as an element list, the guides,
 // notes, and finish. No tool text names a page, a command or a value of any checklist row.
 import { spawn } from 'node:child_process';
-import { readFileSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, relative, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { allowed } from './shell-guard.mjs';
+import { decodePng, fitForModel } from './picture.mjs';
 
 const BROWSER = 'cu-browser';
+const BROWSER_2 = 'cu-browser-2';
 const fn = (name, description, properties = {}, required = []) => ({
   type: 'function',
   function: { name, description, parameters: { type: 'object', properties, required } },
@@ -16,7 +18,9 @@ const str = (description) => ({ type: 'string', description });
 
 const openldrServers = (servers) => Object.keys(servers).filter((n) => n.startsWith('openldr-'));
 
-export function toolDefs({ servers = {} } = {}) {
+// stage 'b' adds what stage 'a' lacks: a picture of the page, and the second browser.
+export function toolDefs({ servers = {}, stage = 'a' } = {}) {
+  const b = stage === 'b';
   const defs = [
     fn('shell', 'Run one shell command on this computer and get its output and exit code.', { command: str('The command line.') }, ['command']),
   ];
@@ -37,20 +41,24 @@ export function toolDefs({ servers = {} } = {}) {
   }
   if (servers[BROWSER]) {
     const ref = str('The ref of the element, from the last page you were shown, such as e12.');
+    const which = b && servers[BROWSER_2] ? { browser: { type: 'string', enum: ['1', '2'], description: 'Which test browser. 1 is yours. 2 is a second person on a second computer. Leave out for 1.' } } : {};
     defs.push(
-      fn('open_page', 'Open an address in the test browser. Returns the page as a list of elements, each with a ref.', { url: str('The full address.') }, ['url']),
-      fn('click', 'Click one element. Returns the page after the click.', { ref }, ['ref']),
-      fn('type_text', 'Type into one field. Returns the page after it.', { ref, text: str('The text to type.'), submit: { type: 'boolean', description: 'Press Enter after typing.' } }, ['ref', 'text']),
-      fn('press_key', 'Press one key, such as Enter, Escape or Tab. Returns the page after it.', { key: str('The key name.') }, ['key']),
-      fn('select', 'Choose in a dropdown. Returns the page after it.', { ref, values: { type: 'array', items: { type: 'string' }, description: 'The options to choose.' } }, ['ref', 'values']),
-      fn('look', 'Show the page as it is now, as a list of elements.'),
+      fn('open_page', 'Open an address in the test browser. Returns the page as a list of elements, each with a ref.', { url: str('The full address.'), ...which }, ['url']),
+      fn('click', 'Click one element. Returns the page after the click.', { ref, ...which }, ['ref']),
+      fn('type_text', 'Type into one field. Returns the page after it.', { ref, text: str('The text to type.'), submit: { type: 'boolean', description: 'Press Enter after typing.' }, ...which }, ['ref', 'text']),
+      fn('press_key', 'Press one key, such as Enter, Escape or Tab. Returns the page after it.', { key: str('The key name.'), ...which }, ['key']),
+      fn('select', 'Choose in a dropdown. Returns the page after it.', { ref, values: { type: 'array', items: { type: 'string' }, description: 'The options to choose.' }, ...which }, ['ref', 'values']),
+      fn('look', 'Show the page as it is now, as a list of elements.', { ...which }),
     );
+    if (b) defs.push(fn('see_page', 'Take a picture of the page as it looks now. Only for what the list of elements cannot show, such as a colour, a chart or a logo.', { ...which }));
   }
   defs.push(
     fn('read_guide', 'Read the product guides. With no name: the list of guides. With a name: that guide. With find: only the parts that hold that word.', { name: str('A guide from the list.'), find: str('A word to look for.') }),
     fn('remember', 'Keep one fact for the rows that come later, such as a password you set or an address.', { fact: str('The fact, in one line.') }, ['fact']),
     fn('finish', 'End this row with its score.', {
-      score: { type: 'string', enum: ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B'], description: 'PASS: every part of "Pass when" holds. FAIL: you could not do the step. BUG: the product did something wrong. NEEDS-STAGE-B: the step needs a picture of the screen, a file upload, a second browser or a desktop app window.' },
+      score: b
+        ? { type: 'string', enum: ['PASS', 'FAIL', 'BUG'], description: 'PASS: every part of "Pass when" holds. FAIL: you could not do the step. BUG: the product did something wrong.' }
+        : { type: 'string', enum: ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B'], description: 'PASS: every part of "Pass when" holds. FAIL: you could not do the step. BUG: the product did something wrong. NEEDS-STAGE-B: the step needs a picture of the screen, a file upload, a second browser or a desktop app window.' },
       note: str('One or two lines: what you saw that decides the score.'),
     }, ['score', 'note']),
   );
@@ -161,20 +169,74 @@ function elementName(page, ref) {
   return line ? line.replace(/^\s*-\s*/, '').replace(/\s*\[ref=[^\]]+\]/, '').replace(/:$/, '').trim() : `element ${ref}`;
 }
 
-async function browser(name, args, ctx) {
-  const server = ctx.servers[BROWSER];
-  const [tool, toolArgs, needs] = ACTIONS[name](args);
-  if (!server) return fault('There is no browser in this run.', { tool });
-  if (needs && (args[needs] === undefined || args[needs] === '')) return fault(`${name} needs "${needs}".`, { tool });
-  if (name === 'type_text' && typeof args.text !== 'string') return fault('type_text needs "text".', { tool });
-  const state = ctx.state ?? (ctx.state = {});
-  // The first browser call of a row saves a named snapshot: the run page finds the row's clicks after it.
-  const first = ctx.rowId && state.markedRow !== ctx.rowId;
+// Which browser a call is for, and what the program remembers about that browser.
+// { server, serverName, state, second } or { fault }.
+function pickBrowser(args, ctx, tool) {
+  const want = args.browser === undefined || args.browser === '' ? '1' : String(args.browser);
+  const all = ctx.state ?? (ctx.state = {});
+  if (want === '1') {
+    if (!ctx.servers[BROWSER]) return { fault: fault('There is no browser in this run.', { tool }) };
+    return { server: ctx.servers[BROWSER], serverName: BROWSER, state: all, second: false };
+  }
+  if (ctx.stage !== 'b' || !ctx.servers[BROWSER_2]) return { fault: fault('This run has one browser. Leave "browser" out.', { tool }) };
+  if (want !== '2') return { fault: fault('"browser" is "1" or "2".', { tool }) };
+  return { server: ctx.servers[BROWSER_2], serverName: BROWSER_2, state: all.second ?? (all.second = {}), second: true };
+}
+
+// The first call to a browser in a row saves a named snapshot: the run page finds the row's clicks after it.
+async function markRow({ server, state, second }, ctx) {
+  const first = Boolean(ctx.rowId) && state.markedRow !== ctx.rowId;
   if (first) {
     state.markedRow = ctx.rowId;
     state.startPage = null;
-    await server.call('browser_snapshot', { filename: `${ctx.rowId}-start.md` });
+    state.pictures = 0;
+    await server.call('browser_snapshot', { filename: `${ctx.rowId}-start${second ? '-2' : ''}.md` });
   }
+  return first;
+}
+
+async function seePage(args, ctx) {
+  const tool = 'browser_take_screenshot';
+  if (ctx.stage !== 'b') return fault('There is no tool named see_page.', { tool: 'see_page' });
+  const picked = pickBrowser(args, ctx, tool);
+  if (picked.fault) return picked.fault;
+  await markRow(picked, ctx);
+  const r = await picked.server.call(tool, { type: 'png' });
+  const base = { via: 'browser', server: picked.serverName, tool, toolArgs: {} };
+  if (r.error) return fault(r.text || 'The browser gave no picture.', base);
+  let png = null;
+  const sent = (r.images ?? []).find((i) => i.mimeType === 'image/png') ?? (r.images ?? [])[0];
+  if (sent) png = Buffer.from(sent.data, 'base64');
+  else {
+    // Some browsers save the picture and only say where.
+    const named = /(\/[^\s)"'\]]+\.png)/.exec(r.text ?? '');
+    if (named && existsSync(named[1])) png = readFileSync(named[1]);
+  }
+  let picture;
+  try {
+    if (!png) throw new Error('the browser sent no picture');
+    picture = fitForModel(decodePng(png));
+  } catch (e) {
+    return fault(`The picture could not be read (${e.message}). Use look for the list of elements.`, base);
+  }
+  picked.state.pictures = (picked.state.pictures ?? 0) + 1;
+  let kept = '';
+  if (ctx.evidenceDir && ctx.rowId) {
+    const file = join(ctx.evidenceDir, `${ctx.rowId}-page${picked.second ? '-2' : ''}-${picked.state.pictures}.png`);
+    try { mkdirSync(ctx.evidenceDir, { recursive: true }); writeFileSync(file, png); kept = ` It is kept as ${file}.`; } catch { /* the picture still goes to the model */ }
+  }
+  const text = 'A picture of the page follows.';
+  return result({ ...base, text, full: `${text}${kept}`, picture });
+}
+
+async function browser(name, args, ctx) {
+  const [tool, toolArgs, needs] = ACTIONS[name](args);
+  const picked = pickBrowser(args, ctx, tool);
+  if (picked.fault) return picked.fault;
+  const { server, state } = picked;
+  if (needs && (args[needs] === undefined || args[needs] === '')) return fault(`${name} needs "${needs}".`, { tool });
+  if (name === 'type_text' && typeof args.text !== 'string') return fault('type_text needs "text".', { tool });
+  const first = await markRow(picked, ctx);
   let said = '';
   let error = false;
   if (name !== 'look') {
@@ -182,14 +244,14 @@ async function browser(name, args, ctx) {
     const r = await server.call(tool, toolArgs);
     error = r.error;
     if (r.error) said = `${r.text}\n\nThe page now:\n`;
-    else if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}`);
+    else if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);
   }
   const page = await server.call('browser_snapshot', {});
   const full = said + page.text;
   state.lastPage = page.text;
   const text = capped(full, ctx.cap ?? 30000);
   if (first) state.startPage = text;
-  return result({ text, full, error: error || page.error, via: 'browser', server: BROWSER, tool, toolArgs });
+  return result({ text, full, error: error || page.error, via: 'browser', server: picked.serverName, tool, toolArgs });
 }
 
 function guideFiles(guides) {
@@ -255,6 +317,7 @@ export async function runTool(call, ctx) {
     if (call.name === 'shell') return await shell(args, ctx);
     if (call.name.startsWith('openldr_') && ['openldr_search', 'openldr_describe', 'openldr_run'].includes(call.name)) return await openldr(call.name, args, ctx);
     if (Object.hasOwn(ACTIONS, call.name)) return await browser(call.name, args, ctx);
+    if (call.name === 'see_page') return await seePage(args, ctx);
     if (call.name === 'read_guide') return readGuide(args, ctx);
     if (call.name === 'remember') {
       if (typeof args.fact !== 'string' || !args.fact.trim()) return fault('remember needs a "fact" text.', { tool: 'remember' });

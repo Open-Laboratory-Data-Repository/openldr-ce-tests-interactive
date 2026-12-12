@@ -63,7 +63,9 @@ function forModel(messages, maxChars = DEFAULT_CHARS) {
 // tool: what runs a tool call. Tests pass a stand-in.
 export async function runRow({ id, step, passWhen, rules, sectionNote = '', model, ctx, help, limits, emit, now = Date.now, tool = runTool }) {
   ctx.rowId = id;
-  const tools = toolDefs({ servers: ctx.servers });
+  const tools = toolDefs({ servers: ctx.servers, stage: ctx.stage });
+  // Stage b has the tools a NEEDS-STAGE-B row was waiting for, so that score is gone there.
+  const scores = ctx.stage === 'b' ? SCORES.filter((x) => x !== 'NEEDS-STAGE-B') : SCORES;
   const messages = [
     { role: 'system', content: rules },
     { role: 'user', content: firstMessage({ id, step, passWhen, sectionNote, notes: ctx.journal.text() }) },
@@ -115,8 +117,8 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', mode
       const score = String(call.args.score ?? '').trim().toUpperCase();
       const note = String(call.args.note ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
       steps.push({ name: 'finish', args: call.args, text: '', error: false, ms: r.ms });
-      if (!SCORES.includes(score)) {
-        answer(call, 'The score must be PASS, FAIL, BUG or NEEDS-STAGE-B.');
+      if (!scores.includes(score)) {
+        answer(call, ctx.stage === 'b' ? 'The score must be PASS, FAIL or BUG.' : 'The score must be PASS, FAIL, BUG or NEEDS-STAGE-B.');
         continue;
       }
       if (score === 'NEEDS-STAGE-B') return done(`NEEDS-STAGE-B: ${note}`, note);

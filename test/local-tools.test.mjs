@@ -231,3 +231,84 @@ test('a bare program name that an install also has, but that would start another
   const own = await runTool({ name: 'shell', args: { command: 'mytool go' } }, c);
   assert.match(own.text, /^own go/);
 });
+
+const def = (defs, name) => defs.find((d) => d.function.name === name).function;
+
+test('stage a keeps its tool list; stage b adds the picture and the second browser', () => {
+  const servers = { 'cu-browser': {}, 'cu-browser-2': {} };
+  const a = toolDefs({ servers });
+  assert.deepEqual(names(a), ['shell', 'open_page', 'click', 'type_text', 'press_key', 'select', 'look', 'read_guide', 'remember', 'finish']);
+  assert.equal(def(a, 'click').parameters.properties.browser, undefined);
+  assert.deepEqual(def(a, 'finish').parameters.properties.score.enum, ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B']);
+
+  const b = toolDefs({ servers, stage: 'b' });
+  assert.ok(names(b).includes('see_page'));
+  for (const name of ['open_page', 'click', 'type_text', 'press_key', 'select', 'look', 'see_page']) {
+    assert.deepEqual(def(b, name).parameters.properties.browser.enum, ['1', '2'], name);
+    assert.equal(def(b, name).parameters.required.includes('browser'), false, name);
+  }
+  assert.deepEqual(def(b, 'finish').parameters.properties.score.enum, ['PASS', 'FAIL', 'BUG']);
+  assert.doesNotMatch(JSON.stringify(def(b, 'finish')), /STAGE-B/);
+
+  const one = toolDefs({ servers: { 'cu-browser': {} }, stage: 'b' });
+  assert.equal(def(one, 'click').parameters.properties.browser, undefined);
+  assert.ok(names(one).includes('see_page'));
+});
+
+test('see_page returns a picture of the page, fitted for the engine, and keeps the file', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m }, stage: 'b' });
+  c.evidenceDir = c.folders[0];
+  const r = await runTool({ name: 'see_page', args: {} }, c);
+  assert.equal(r.error, false);
+  assert.equal(r.via, 'browser');
+  assert.match(r.text, /^A picture of the page follows\./);
+  assert.deepEqual([r.picture.width, r.picture.height], [48, 48]);
+  const bytes = Buffer.from(r.picture.url.slice(r.picture.url.indexOf('base64,') + 7), 'base64');
+  assert.deepEqual([bytes.length, bytes[0], bytes[1], bytes[2]], [48 * 48 * 3, 200, 30, 30]);
+  assert.ok(existsSync(join(c.evidenceDir, 'A1-page-1.png')));
+  assert.match(r.full, /A1-page-1\.png/);
+  await runTool({ name: 'see_page', args: {} }, c);
+  assert.ok(existsSync(join(c.evidenceDir, 'A1-page-2.png')));
+});
+
+test('see_page is not a tool in stage a', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const r = await runTool({ name: 'see_page', args: {} }, context({ servers: { 'cu-browser': m } }));
+  assert.equal(r.error, true);
+  assert.equal(r.picture, undefined);
+});
+
+test('a picture that cannot be read is an error text, not a throw', async (t) => {
+  const m = await startMcp({ command: process.execPath, args: [fakeMcp], env: { FAKE_MCP_BAD_PICTURE: '1' } });
+  t.after(() => m.close());
+  const r = await runTool({ name: 'see_page', args: {} }, context({ servers: { 'cu-browser': m }, stage: 'b' }));
+  assert.equal(r.error, true);
+  assert.match(r.text, /The picture could not be read/);
+  assert.match(r.text, /look/);
+  assert.equal(r.picture, undefined);
+});
+
+test('the browser argument sends a page tool to the second browser, with its own start mark', async (t) => {
+  const one = await fake();
+  const two = await fake();
+  t.after(() => Promise.all([one.close(), two.close()]));
+  const c = context({ servers: { 'cu-browser': one, 'cu-browser-2': two }, stage: 'b' });
+  const opened = await runTool({ name: 'open_page', args: { url: 'https://localhost:1/second', browser: '2' } }, c);
+  assert.equal(opened.server, 'cu-browser-2');
+  const first = await runTool({ name: 'look', args: {} }, c);
+  const second = await runTool({ name: 'look', args: { browser: '2' } }, c);
+  assert.match(first.text, /about:blank/);
+  assert.match(second.text, /localhost:1\/second/);
+  assert.match(first.text, /A1-start\.md/);
+  assert.match(second.text, /A1-start-2\.md/);
+  assert.doesNotMatch(first.text, /start-2/);
+  const third = await runTool({ name: 'look', args: { browser: '3' } }, c);
+  assert.equal(third.error, true);
+  assert.match(third.text, /"1" or "2"/);
+  // In stage a there is one browser.
+  const a = await runTool({ name: 'look', args: { browser: '2' } }, context({ servers: { 'cu-browser': one, 'cu-browser-2': two } }));
+  assert.equal(a.error, true);
+});

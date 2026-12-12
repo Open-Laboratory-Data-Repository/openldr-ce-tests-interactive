@@ -61,7 +61,7 @@ function call(name, args) {
   }
   if (name === 'browser_take_screenshot') {
     page.log.push(`${name} ${JSON.stringify(args)}`);
-    return { content: [{ type: 'text', text: '### Result\nTook the screenshot of the page.' }, { type: 'image', mimeType: 'image/png', data: tinyPng([200, 30, 30]).toString('base64') }], isError: false };
+    return { content: [{ type: 'text', text: '### Result\nTook the screenshot of the page.' }, { type: 'image', mimeType: 'image/png', data: process.env.FAKE_MCP_BAD_PICTURE ? Buffer.from('not a picture').toString('base64') : tinyPng([200, 30, 30]).toString('base64') }], isError: false };
   }
   if (name.startsWith('browser_')) {
     if (name === 'browser_navigate') page.url = args.url;
