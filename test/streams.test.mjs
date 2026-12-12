@@ -199,4 +199,11 @@ test('the local tester settings take their defaults and the run\'s own values', 
   assert.deepEqual(o.help, { noEarlyGiveUp: true, repeatStop: true, proof: false });
   assert.deepEqual(o.guides, ['/runs/r1/checkout/docs']);
   assert.equal(o.preflight, true);
+  assert.equal(o.kit, undefined);
+  const b = local.localSettings({ ...base, a: { model: 'm', url: 'u', stage: 'b', kit: '{{CHECKOUT}}/kit/vscreen', tesseract: '/opt/tesseract' } });
+  assert.equal(b.stage, 'b');
+  assert.equal(b.kit, '/runs/r1/checkout/kit/vscreen');
+  assert.equal(b.tesseract, '/opt/tesseract');
+  assert.equal(b.uploadFolders, undefined);
+  assert.deepEqual(local.localSettings({ ...base, a: { model: 'm', url: 'u', uploadFolders: ['/data/licensed'] } }).uploadFolders, ['/data/licensed']);
 });

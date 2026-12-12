@@ -296,8 +296,9 @@ async function upload(args, ctx) {
   const paths = Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === 'string' && p.trim()) : [];
   if (!paths.length) return fault('upload needs "paths": a list of files.', { tool });
   // Only the product's own test files and what this run made: never a file of the person whose computer this is.
-  const roots = [ctx.checkout, ctx.evidenceDir].filter(Boolean).map(real);
-  const where = `A file to upload must be in the checkout (${ctx.checkout ?? 'this run has none'}) or in the evidence folder (${ctx.evidenceDir ?? 'this run has none'}).`;
+  const more = ctx.uploadFolders ?? [];
+  const roots = [ctx.checkout, ctx.evidenceDir, ...more].filter(Boolean).map(real);
+  const where = `A file to upload must be in the checkout (${ctx.checkout ?? 'this run has none'}) or in the evidence folder (${ctx.evidenceDir ?? 'this run has none'})${more.length ? `, or in ${more.join(' or ')}` : ''}.`;
   const files = [];
   for (const p of paths) {
     const given = p.startsWith('~/') ? join(homedir(), p.slice(2)) : p;

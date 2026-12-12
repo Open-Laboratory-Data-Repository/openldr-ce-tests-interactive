@@ -68,6 +68,8 @@
           "{{MODEL_FILE}}",
           "--draft",
           "~/Projects/Repositories/custom-mobile-project/devices/samsung-c2s/data/models/mtp-gemma-4-E4B-it-Q8_0.gguf",
+          "--mmproj",
+          "{{MMPROJ_FILE}}",
           "--ctx",
           "32768",
           "--host",
@@ -84,6 +86,12 @@
           "16"
         ],
         "stage": "a",
+        "mmprojFile": "~/Projects/Repositories/custom-mobile-project/devices/samsung-c2s/data/models/mmproj-gemma-4-E4B-it-Q8_0.gguf",
+        "kit": "{{CHECKOUT}}/docs/testing/vscreen/vscreen",
+        "uploadFolders": [
+          "~/Projects/Repositories/corlix/fixtures/Loinc",
+          "~/Projects/Repositories/corlix/fixtures/SnomedCT"
+        ],
         "rowMinutes": 60,
         "thinkTokens": 600,
         "preflight": false,

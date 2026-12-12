@@ -111,7 +111,11 @@ The settings are `run.agents.local` in the checklist's `settings.json`:
 | `model`, `url` | The model's name and the address that serves it. Both are needed. |
 | `keyFile` | A file with the key for that address. It is made with a random key when missing. |
 | `start`, `modelFile` | The command that starts the model engine, as a list of words, and the model's file. `{{MODEL_FILE}}`, `{{KEY_FILE}}` and `{{STATE}}` are filled in. Leave `start` out when you run the engine yourself. |
-| `stage` | `a` gives the model a shell, OpenLDR's command tools and a browser it reads as a list of elements. Stage B (screenshots, uploads, a second browser, the desktop app) is not built yet. |
+| `stage` | `a` gives the model a shell, OpenLDR's command tools and a browser it reads as a list of elements. `b` adds a picture of the page, file upload, the second browser and the desktop app's screen. See "Stage B" below. |
+| `mmprojFile` | Stage B: the file that lets the model read pictures. It fills `{{MMPROJ_FILE}}` in `start`. The start is refused when the file is missing. Its size is added to the memory check. |
+| `kit` | Stage B: the path of the checklist's screen kit (`vscreen`), for a desktop app. `{{CHECKOUT}}` may be used. With no kit, the model gets no screen tools. |
+| `tesseract` | Stage B: the program that reads the words off a picture of the screen. Default `tesseract`, found on the path. |
+| `uploadFolders` | Stage B: more folders the model may upload a file from, beside the run's checkout and evidence folder. For test files that may not be copied into the checkout. |
 | `rowMinutes` | The least time a row may take. The default is 60, because a small model is slow. |
 | `thinkTokens`, `maxSteps` | How much the model may think before each step, and the most steps a row may take. |
 | `guides` | Folders of guides the model may read with its `read_guide` tool. |
@@ -140,6 +144,37 @@ folders, the row is a FAIL whatever the model scored, and the run stops there. T
 A row the model cannot do with stage A's tools is scored `BLOCKED by stage A (<what is missing>)`.
 For each row the program writes `evidence/<row>-steps.md`: every step the model took and what came
 back. Read it before you trust a PASS.
+
+#### Stage B
+
+Stage B gives the model what stage A scores `BLOCKED by stage A`:
+
+| Tool | What it does |
+|------|--------------|
+| `see_page` | A screenshot of the page, sent to the model as a picture. For what the element list cannot show: a colour, a chart, a logo. The file is kept in the run's evidence as `<row>-page-<n>.png`. |
+| `upload` | Gives the page files, after the model clicked the page's upload button. Only files in the run's checkout or evidence folder are sent. |
+| `"browser": "2"` on a page tool | The second test browser, with its own sign-in. |
+| `screen_start`, `screen_run`, `screen_look`, `screen_click_text`, `screen_click_at`, `screen_type`, `screen_key`, `screen_stop` | The desktop app's screen, through the checklist's kit. `screen_look` returns a picture and the words on the screen with the place of each. `screen_click_text` clicks a word from that list. Each click, key and typed text returns the screen after it. |
+
+In stage B the score `NEEDS-STAGE-B` is gone: the model must score PASS, FAIL or BUG.
+
+What stage B needs on this computer:
+
+- A model that reads pictures. For Gemma on `kasi`, set `mmprojFile` and put `--mmproj`, `{{MMPROJ_FILE}}` in `start`.
+  A picture goes to the engine as raw RGB with sides in multiples of 48 (`data:image/x-rgb;w=..;h=..;base64,`),
+  which is `kasi`'s own form. Another engine may need another form.
+- `tesseract` for the word list of the desktop screen: `sudo apt install tesseract-ocr`. Without it
+  `screen_look` still returns the picture, and the model must click by position, which a small model does badly.
+
+Only the newest picture stays in the conversation. A page screenshot is 1296 x 720 and costs Gemma about
+400 tokens and 8 seconds to read (measured 2026-12-12).
+
+In both stages the model is shown a trimmed page: parts hidden from a reader (`aria-hidden`) are left out,
+and with a dialog open only the dialog is shown. The whole page is kept in the row's steps file.
+
+Limits of stage B: `upload` refuses a file outside the run's checkout, its evidence folder and the folders
+in `uploadFolders`. The other testers' browser may upload any file you can read; a small model gets less.
+The screen tools were tested with a stand-in kit, not yet on a real desktop app.
 
 Limits of stage A: a run of chosen rows (`--rows`) does its setup rows as written, and `--reuse` gives
 the model no note about what an earlier run left. An operator's note reaches the model at the next row,

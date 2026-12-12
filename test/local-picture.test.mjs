@@ -88,7 +88,6 @@ test('each row filter is undone', () => {
 test('a file this reader does not know is refused with a reason', () => {
   const good = png({ width: 4, height: 2, colorType: 2, rows: RGB_4x2 });
   assert.throws(() => decodePng(png({ width: 4, height: 2, colorType: 2, rows: RGB_4x2, interlace: 1 })), /not a PNG this reader knows: interlaced/);
-  assert.throws(() => decodePng(png({ width: 4, height: 2, colorType: 2, depth: 16, rows: RGB_4x2 })), /not a PNG this reader knows: 16 bits/);
   assert.throws(() => decodePng(good.subarray(0, good.length >> 1)), /not a PNG this reader knows/);
   assert.throws(() => decodePng(Buffer.from('GIF89a, not a png at all')), /not a PNG this reader knows/);
   assert.throws(() => decodePng(png({ width: 4, height: 2, colorType: 2, rows: [RGB_4x2[0]] })), /not a PNG this reader knows/);
@@ -134,4 +133,16 @@ test('shrinking averages what is under each pixel', () => {
   assert.deepEqual([f.width, f.height], [48, 48]);
   assert.equal(bytes[0], 0);
   assert.equal(bytes[(47) * 3], 255);
+});
+
+test('16 bits a channel is read by its high byte (ImageMagick writes such files)', () => {
+  // Two RGBA pixels, 8 bytes each: high byte then low byte of every channel.
+  const row = Buffer.from([10, 99, 20, 99, 30, 99, 255, 255, 200, 1, 100, 1, 0, 1, 0, 0]);
+  const p = decodePng(png({ width: 2, height: 1, colorType: 6, depth: 16, rows: [row] }));
+  assert.deepEqual([...p.rgb], [10, 20, 30, 255, 255, 255]);
+  const rgb = decodePng(png({ width: 1, height: 2, colorType: 2, depth: 16, rows: [Buffer.from([1, 0, 2, 0, 3, 0]), Buffer.from([4, 0, 5, 0, 6, 0])] }));
+  assert.deepEqual([...rgb.rgb], [1, 2, 3, 4, 5, 6]);
+  const grey = decodePng(png({ width: 2, height: 1, colorType: 0, depth: 16, rows: [Buffer.from([7, 200, 250, 3])] }));
+  assert.deepEqual([...grey.rgb], [7, 7, 7, 250, 250, 250]);
+  assert.throws(() => decodePng(png({ width: 1, height: 1, colorType: 3, depth: 16, rows: [Buffer.from([0, 0])], palette: Buffer.from([1, 2, 3]) })), /not a PNG this reader knows/);
 });

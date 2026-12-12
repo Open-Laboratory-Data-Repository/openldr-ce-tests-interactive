@@ -34,10 +34,12 @@ export function decodePng(buffer) {
   const depth = head[8];
   const colorType = head[9];
   if (head[12] !== 0) throw bad('interlaced');
-  if (depth === 16) throw bad('16 bits a channel');
   const channels = CHANNELS[colorType];
   if (!channels) throw bad(`colour type ${colorType}`);
-  if (depth !== 8 && !((colorType === 0 || colorType === 3) && [1, 2, 4].includes(depth))) throw bad(`${depth} bits with colour type ${colorType}`);
+  // 16 bits a channel is read by its high byte. Fewer than 8 bits only for grey and palette pictures.
+  const wide = depth === 16 && colorType !== 3;
+  if (depth !== 8 && !wide && !((colorType === 0 || colorType === 3) && [1, 2, 4].includes(depth))) throw bad(`${depth} bits with colour type ${colorType}`);
+  const step = wide ? 2 : 1;
   if (colorType === 3 && !palette) throw bad('a palette picture with no palette');
   if (!width || !height || width * height > 40_000_000) throw bad('its size');
 
@@ -74,9 +76,11 @@ export function decodePng(buffer) {
     prev = row;
     for (let x = 0; x < width; x += 1) {
       let r; let g; let bl; let alpha = 255;
-      if (colorType === 2) { r = row[x * 3]; g = row[x * 3 + 1]; bl = row[x * 3 + 2]; }
-      else if (colorType === 6) { r = row[x * 4]; g = row[x * 4 + 1]; bl = row[x * 4 + 2]; alpha = row[x * 4 + 3]; }
-      else if (colorType === 4) { r = g = bl = row[x * 2]; alpha = row[x * 2 + 1]; }
+      const at = x * channels * step;
+      if (colorType === 2) { r = row[at]; g = row[at + step]; bl = row[at + 2 * step]; }
+      else if (colorType === 6) { r = row[at]; g = row[at + step]; bl = row[at + 2 * step]; alpha = row[at + 3 * step]; }
+      else if (colorType === 4) { r = g = bl = row[at]; alpha = row[at + step]; }
+      else if (wide) { r = g = bl = row[at]; }
       else {
         // One sample a pixel, perhaps fewer than 8 bits: a grey level or a palette index.
         const v = depth === 8 ? row[x] : (row[(x * depth) >> 3] >> (8 - depth - ((x * depth) & 7))) & ((1 << depth) - 1);

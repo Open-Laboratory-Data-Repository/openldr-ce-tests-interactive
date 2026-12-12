@@ -47,16 +47,19 @@ export async function startEngine(a, {
   const port = portOf(a.url);
   if (await portTaken(port)) throw new Error(`port ${port} is in use: another model engine or program holds it`);
   const modelFile = a.modelFile ? expandHome(a.modelFile) : null;
+  // The file that lets the model read pictures, when the settings name one.
+  const mmprojFile = a.mmprojFile ? expandHome(a.mmprojFile) : null;
+  if (mmprojFile && !existsSync(mmprojFile)) throw new Error(`the picture model file ${mmprojFile} is missing`);
   if (modelFile) {
     if (!existsSync(modelFile)) throw new Error(`the model file ${modelFile} is missing`);
-    const needKb = Math.ceil(statSync(modelFile).size / 1024) + SPARE_KB;
+    const needKb = Math.ceil((statSync(modelFile).size + (mmprojFile ? statSync(mmprojFile).size : 0)) / 1024) + SPARE_KB;
     const haveKb = availableKb();
     if (needKb > haveKb) throw new Error(`not enough free memory for the model: it needs about ${Math.ceil(needKb / 1048576)} GB and ${Math.floor(haveKb / 1048576)} GB is free`);
   }
   const keyFile = ensureKey(a.keyFile);
   const state = expandHome(stateDir);
   mkdirSync(join(state, 'local-engine'), { recursive: true, mode: 0o700 });
-  const values = { MODEL_FILE: modelFile ?? '', KEY_FILE: keyFile ?? '', STATE: state };
+  const values = { MODEL_FILE: modelFile ?? '', MMPROJ_FILE: mmprojFile ?? '', KEY_FILE: keyFile ?? '', STATE: state };
   // Only a word written with ~ is a path to expand: expandHome would turn a flag into a path.
   const word = (w) => { const f = fill(String(w), values); return f === '~' || f.startsWith('~/') ? expandHome(f) : f; };
   const [bin, ...args] = a.start.map(word);

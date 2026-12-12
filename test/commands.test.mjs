@@ -718,7 +718,7 @@ test('a local tester without an address is refused when the checklist is loaded'
 });
 
 test('the engine placeholders are allowed in the start command only', () => {
-  loadChecklistFolder(localChecklistDir({ start: ['engine', '{{MODEL_FILE}}', '{{KEY_FILE}}', '{{STATE}}'] }));
+  loadChecklistFolder(localChecklistDir({ start: ['engine', '{{MODEL_FILE}}', '{{KEY_FILE}}', '{{STATE}}', '{{MMPROJ_FILE}}'] }));
   assert.throws(() => loadChecklistFolder(localChecklistDir({ start: ['engine', '{{NOPE}}'] })), /unknown placeholder \{\{NOPE\}\}/);
   assert.throws(() => loadChecklistFolder(localChecklistDir({ keyFile: '{{STATE}}/key' })), /unknown placeholder \{\{STATE\}\}/);
 });

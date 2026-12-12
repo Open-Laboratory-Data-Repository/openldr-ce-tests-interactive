@@ -127,7 +127,7 @@ export function loadChecklistFolder(dir) {
 export const PLACEHOLDERS = ['CHECKOUT', 'RUN', 'TESTS', 'RESULTS', 'CHECKLIST', 'SECTION', 'ROWS_TO_DO', 'SECTION_NOTE',
   'ROWS', 'LOG', 'MODEL', 'ADMIT', 'FIRST'];
 
-const ENGINE_PLACEHOLDERS = ['MODEL_FILE', 'KEY_FILE', 'STATE'];
+const ENGINE_PLACEHOLDERS = ['MODEL_FILE', 'MMPROJ_FILE', 'KEY_FILE', 'STATE'];
 
 function unknownPlaceholders(text) {
   return [...text.matchAll(/\{\{([^}]*)\}\}/g)].map((m) => m[1]).filter((k) => !PLACEHOLDERS.includes(k));

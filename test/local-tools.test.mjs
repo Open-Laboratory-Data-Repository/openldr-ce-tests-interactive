@@ -447,3 +447,21 @@ test('a screen tool without a screen, or in stage a, is an error text', async ()
   const a = await runTool({ name: 'screen_look', args: {} }, context({ stage: 'a', screen: fakeScreen() }));
   assert.equal(a.error, true);
 });
+
+test('upload also takes a file from a folder the settings name', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const extra = tmp();
+  writeFileSync(join(extra, 'licensed.zip'), 'zip');
+  const c = context({ servers: { 'cu-browser': m }, stage: 'b' });
+  c.checkout = c.folders[0];
+  const no = await runTool({ name: 'upload', args: { paths: [join(extra, 'licensed.zip')] } }, c);
+  assert.equal(no.error, true);
+  c.uploadFolders = [extra];
+  const yes = await runTool({ name: 'upload', args: { paths: [join(extra, 'licensed.zip')] } }, c);
+  assert.equal(yes.error, false, yes.text);
+  assert.ok(yes.text.includes('licensed.zip'));
+  const still = await runTool({ name: 'upload', args: { paths: ['/etc/passwd'] } }, c);
+  assert.equal(still.error, true);
+  assert.ok(still.text.includes(extra), 'the refusal names the folders that are allowed');
+});
