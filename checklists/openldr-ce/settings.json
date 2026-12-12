@@ -86,7 +86,7 @@
         "stage": "a",
         "rowMinutes": 60,
         "thinkTokens": 600,
-        "preflight": true,
+        "preflight": false,
         "guides": [
           "{{CHECKOUT}}/apps/web/src/docs/0.1.8/en",
           "{{CHECKOUT}}/docs/testing/fixtures"
