@@ -288,9 +288,26 @@ export function trimPage(text) {
 }
 
 // The page after an action, as the model sees it (trimmed) and as the evidence keeps it (whole).
-async function pageResult(picked, ctx, { said = '', error = false, first = false, tool, toolArgs }) {
+const pageLines = (text) => (text ?? '').split('\n').map((l) => l.replace(/ \[(ref|active|cursor)[^\]]*\]/g, '').trim()).filter((l) => l.startsWith('- ') && !/^- Page (URL|Title|Snapshot)/.test(l));
+
+function whatIsNew(before, after, fallback) {
+  if (before == null) return fallback;
+  const old = new Set(pageLines(before));
+  const fresh = [...new Set(pageLines(after))].filter((l) => !old.has(l));
+  if (!fresh.length) return pageLines(after).length === old.size ? ' Nothing on the page changed.\n\n' : fallback;
+  const shown = fresh.slice(0, 6).map((l) => `  ${l.slice(0, 160)}`).join('\n');
+  return ` Do not repeat it; go on from the page below.\nNew on the page (${fresh.length} line${fresh.length === 1 ? '' : 's'}):\n${shown}\n\n`;
+}
+
+async function pageResult(picked, ctx, { said = '', error = false, first = false, done = false, tool, toolArgs }) {
   const page = await picked.server.call('browser_snapshot', {});
+  const before = picked.state.lastPage;
   picked.state.lastPage = page.text;
+  // A small model does not compare two pages by itself: it clicked "Français", got a French page and
+  // clicked again. So an action's result says what is new, or that nothing is.
+  if (done && !error) said = said.replace(/ Do not repeat it; go on from the page below\.\n\n$/, (m) => whatIsNew(before, page.text, m));
+  // A new section starts with an empty browser, and the model then looks at it again and again.
+  if (/^- Page URL: about:blank\s*$/m.test(page.text)) said += 'No page is open in this browser yet. Open the site with open_page before anything else.\n\n';
   const text = capped(said + trimPage(page.text), ctx.cap ?? 30000);
   if (first) picked.state.startPage = text;
   return result({ text, full: said + page.text, error: error || page.error, via: 'browser', server: picked.serverName, tool, toolArgs });
@@ -345,7 +362,7 @@ async function browser(name, args, ctx) {
       said = `Done: ${what}. Do not repeat it; go on from the page below.\n\n`;
     }
   }
-  return pageResult(picked, ctx, { said, error, first, tool, toolArgs });
+  return pageResult(picked, ctx, { said, error, first, done: name !== 'look', tool, toolArgs });
 }
 
 function guideFiles(guides) {

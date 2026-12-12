@@ -512,7 +512,7 @@ test('a browser action says what was done, before the page after it', async (t) 
   const opened = await runTool({ name: 'open_page', args: { url: 'https://localhost:1/x' } }, c);
   assert.match(opened.text, /^Done: opened https:\/\/localhost:1\/x\. Do not repeat it; go on from the page below\.\n\n/);
   const clicked = await runTool({ name: 'click', args: { ref: 'e4' } }, c);
-  assert.match(clicked.text, /^Done: clicked button "Sign in"\. Do not repeat it; go on from the page below\.\n\n/);
+  assert.match(clicked.text, /^Done: clicked button "Sign in"\. Do not repeat it; go on from the page below\.\n/);
   const typed = await runTool({ name: 'type_text', args: { ref: 'e2', text: 'someone' } }, c);
   assert.match(typed.text, /^Done: typed into textbox "Username"\. /);
   assert.doesNotMatch(typed.text.split('\n')[0], /someone/);
@@ -523,4 +523,28 @@ test('a browser action says what was done, before the page after it', async (t) 
   const looked = await runTool({ name: 'look', args: {} }, c);
   assert.doesNotMatch(looked.text, /^Done/);
   assert.match(clicked.full, /^Done: clicked/);
+});
+
+test('a browser with no page open says so, and how to open one', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m } });
+  const blank = await runTool({ name: 'look', args: {} }, c);
+  assert.match(blank.text, /^No page is open in this browser yet\. Open the site with open_page before anything else\.\n\n/);
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/x' } }, c);
+  const open = await runTool({ name: 'look', args: {} }, c);
+  assert.doesNotMatch(open.text, /No page is open/);
+});
+
+test('after an action the result lists what is new on the page, or says nothing changed', async (t) => {
+  const m = await fake();
+  t.after(() => m.close());
+  const c = context({ servers: { 'cu-browser': m } });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/x' } }, c);
+  const clicked = await runTool({ name: 'click', args: { ref: 'e4' } }, c);
+  assert.match(clicked.text, /^Done: clicked button "Sign in"\. Do not repeat it; go on from the page below\.\nNew on the page \(1 line\):\n  - text: browser_click \{[^\n]*\n\n/);
+  const looked = await runTool({ name: 'look', args: {} }, c);
+  assert.doesNotMatch(looked.text, /New on the page|Nothing on the page changed/);
+  const key = await runTool({ name: 'press_key', args: { key: 'F13' } }, c);
+  assert.match(key.text, /^Done: pressed F13\. Nothing on the page changed\.\n\n/);
 });

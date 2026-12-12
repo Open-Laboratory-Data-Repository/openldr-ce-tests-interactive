@@ -66,7 +66,8 @@ function call(name, args) {
   }
   if (name.startsWith('browser_')) {
     if (name === 'browser_navigate') page.url = args.url;
-    page.log.push(`${name} ${JSON.stringify(args)}`);
+    // F13 stands for a key the page does not react to.
+    if (args.key !== 'F13') page.log.push(`${name} ${JSON.stringify(args)}`);
     return text('### Result\nDone. See the snapshot file.');
   }
   return text(`no tool named ${name}`, true);
