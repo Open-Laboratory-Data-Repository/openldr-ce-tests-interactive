@@ -35,7 +35,7 @@ function makeRun({ environment, agent = 'claude' } = {}) {
   const src = tmp();
   writeFileSync(join(src, 'checklist.md'), CHECKLIST);
   const run = {
-    agents: { claude: { model: 'claude-sonnet-5-5' }, codex: { model: 'gpt-6.2-sol', bin: 'codex' } },
+    agents: { claude: { model: 'claude-sonnet-5-5' }, codex: { model: 'gpt-6.2-sol', bin: 'codex' }, local: { model: 'x', url: 'http://127.0.0.1:1/v1/chat/completions', guides: ['{{CHECKOUT}}/docs'] } },
     addDirs: [], allowedTools: ['Bash', 'Read'], mcpServers: {},
     notes: { start: { A: 'Start note for A.' }, resume: 'Resume note: begin at {{FIRST}}.', resumeExtra: {} },
     secretCommands: ['auth setup-code'],
@@ -47,7 +47,7 @@ function makeRun({ environment, agent = 'claude' } = {}) {
   writeFileSync(join(src, 'brief.md'), 'Brief for {{RUN}}: ask {{ADMIT}} first.\n');
   writeFileSync(join(src, 'section-prompt.md'), 'Model {{MODEL}}. Results {{RESULTS}}.\nSection {{SECTION}}. Rows: {{ROWS_TO_DO}}.\n\n{{SECTION_NOTE}}\n\n{{ROWS}}\n');
   const root = tmp();
-  const { dir } = createRunFolder({ folder: loadChecklistFolder(src), agent, model: agent === 'codex' ? 'gpt-6.2-sol' : 'claude-sonnet-5-5', runsRoot: join(root, 'runs'), operatorRoot: join(root, 'operator') });
+  const { dir } = createRunFolder({ folder: loadChecklistFolder(src), agent, model: { codex: 'gpt-6.2-sol', local: 'x' }[agent] ?? 'claude-sonnet-5-5', runsRoot: join(root, 'runs'), operatorRoot: join(root, 'operator') });
   return dir;
 }
 
@@ -1334,4 +1334,74 @@ test('a root setup row that fails stops a partial run, as in a whole run', async
 test('the runner fills {{TESTS}} with this repo, where the browser launcher lives', async () => {
   const { TESTS_HOME } = await import('../src/runner.mjs');
   assert.equal(TESTS_HOME, fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, ''));
+});
+
+// The local tester: a program of this repo, started with a settings file in place of a prompt it reads.
+const goLocal = (dir, agent) => runChecklist({ dir, agent: 'local', home: '/agent-home/local', startAgent: agent.start, pollMs: 10, base: { PATH: '/usr/bin' } });
+
+test('a local tester run starts the program with its settings file', async () => {
+  const dir = makeRun({ agent: 'local' });
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  const r = await goLocal(dir, a);
+  assert.equal(r.code, 0);
+  const first = a.calls[0];
+  assert.match(first.args[0], /tools\/local-agent\/main\.mjs$/);
+  assert.equal(first.env.TI_LOCAL, join(dir, 'local-A.json'));
+  assert.equal(first.env.TI_RUN, dir);
+  assert.equal('CLAUDE_CONFIG_DIR' in first.env, false);
+  assert.equal('CODEX_HOME' in first.env, false);
+  assert.equal(first.keepInput, false);
+  assert.match(first.input, /Section A\. Root/);
+  const cfg = JSON.parse(readFileSync(join(dir, 'local-A.json'), 'utf8'));
+  assert.deepEqual(cfg.rows, ['A1', 'A2']);
+  assert.deepEqual(cfg.rootIds, ['A1']);
+  assert.equal(cfg.model, 'x');
+  assert.equal(cfg.url, 'http://127.0.0.1:1/v1/chat/completions');
+  assert.equal(cfg.rowMinutes, 60);
+  assert.equal(cfg.maxSteps, 80);
+  assert.equal(cfg.thinkTokens, 600);
+  assert.deepEqual(cfg.help, { noEarlyGiveUp: true, repeatStop: true, proof: true });
+  assert.ok(cfg.folders.includes(join(dir, 'evidence')));
+  assert.equal(cfg.folders.includes(dir), false, 'the run folder holds the scores: the model may not change it');
+  assert.deepEqual(cfg.guides, [join(dir, 'checkout', 'docs')]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'local-B.json'), 'utf8')).rows, ['B1', 'B2']);
+});
+
+test('a local tester section gets at least an hour a row', async () => {
+  const dir = makeRun({ agent: 'local' });
+  const a = fakeAgent([passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  await goLocal(dir, a);
+  assert.equal(a.calls[0].limitMs, 120 * 60000);
+  assert.equal(a.calls[1].limitMs, 120 * 60000);
+});
+
+test('a local tester that exits 3 leaves the section for a second try', async () => {
+  const dir = makeRun({ agent: 'local' });
+  const a = fakeAgent([async () => ({ code: 3 }), passAll(['A1', 'A2']), passAll(['B1', 'B2'])]);
+  const r = await goLocal(dir, a);
+  assert.equal(r.code, 0);
+  assert.equal(a.calls.length, 3);
+  assert.match(runnerText(dir), /section A try 1 end, exit 3: the model stopped answering\n/);
+  assert.equal(a.calls[1].env.TI_ATTEMPT, 'A-2');
+});
+
+test('a note from the operator reaches the local tester in its settings file, at the next row', async () => {
+  const dir = makeRun({ agent: 'local' });
+  let nid;
+  const a = fakeAgent([
+    async (c) => {
+      c.log('START A1'); nid = c.request('note', 'A1', 'the port is 9000');
+      await c.until(() => outcome(dir, nid) === 'waiting');
+      c.score('A1', 'PASS'); c.log('END A1 PASS');
+      c.admit('A2');
+      await c.stopped;
+    },
+    async (c) => { c.admit('A2'); await c.until(() => outcome(dir, nid) === 'delivered'); c.score('A2', 'PASS'); c.log('END A2 PASS'); },
+    passAll(['B1', 'B2']),
+  ]);
+  const r = await goLocal(dir, a);
+  assert.equal(r.code, 0);
+  const cfg = JSON.parse(readFileSync(join(dir, 'local-A.json'), 'utf8'));
+  assert.equal(cfg.sectionNote, 'A note from the operator: the port is 9000');
+  assert.deepEqual(cfg.rows, ['A2']);
 });

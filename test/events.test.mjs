@@ -258,3 +258,13 @@ test('a tool, server, type or field name that looks like a secret is written as 
   const fine = cleanEvent(tool({ command: 'ls' }, 't9', { tool: 'Bash', server: 'claude-in-chrome' }));
   assert.deepEqual([fine.tool, fine.server], ['Bash', 'claude-in-chrome']);
 });
+
+// The local tester prints Codex-shaped lines, so its stream is read the same way.
+import { sessionIdOf as sessionOf } from '../src/events.mjs';
+
+test('a line from the local tester maps as a Codex line does', () => {
+  const line = JSON.stringify({ type: 'item.completed', item: { id: 's1', type: 'command_execution', command: 'ls', aggregated_output: 'a\n', exit_code: 0, status: 'completed' } });
+  assert.deepEqual(mapLine('local', line), mapLine('codex', line));
+  assert.equal(mapLine('local', line)[0].kind, 'tool');
+  assert.equal(sessionOf('local', { type: 'thread.started', thread_id: 'local-A-1-ab12cd34' }), 'local-A-1-ab12cd34');
+});

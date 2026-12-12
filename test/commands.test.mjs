@@ -617,3 +617,106 @@ test('run --watch and resume --watch hand watch to the runner, and refuse withou
   assert.equal(await cmdResume({ runDir: dir, watch: true, env: { WAYLAND_DISPLAY: 'wayland-0' }, deps: w3.deps, roots: w3.roots }), 0);
   assert.equal(w3.calls.runner[0].watch, true);
 });
+
+// The local tester: its engine port is a lock, its engine is started for the run and stopped after it.
+import { lockKeys as keysOf } from '../src/commands.mjs';
+
+function localChecklistDir(extra = {}) {
+  const dir = checklistDir({ environment: env(tmp()) });
+  const file = join(dir, 'settings.json');
+  const s = JSON.parse(readFileSync(file, 'utf8'));
+  s.run.agents.local = { model: 'x', url: 'http://127.0.0.1:18431/v1/chat/completions', start: ['engine'], ...extra };
+  writeFileSync(file, JSON.stringify(s));
+  return dir;
+}
+function withEngine(w, { fail = null } = {}) {
+  const seen = { started: [], stopped: [], during: null };
+  w.deps.startEngine = async (a, o) => { if (fail) throw new Error(fail); seen.started.push([a, o]); return { pid: 777, owner: { pid: 777, bootId: 'boot', start: 9 } }; };
+  w.deps.stopEngine = async (h) => { seen.stopped.push(h); };
+  return seen;
+}
+
+test('the local tester holds its engine port as a lock, the other testers do not', () => {
+  const run = loadChecklistFolder(localChecklistDir()).settings.run;
+  assert.ok(keysOf(run, 'local').includes('port:18431'));
+  assert.equal(keysOf(run, 'claude').includes('port:18431'), false);
+  assert.deepEqual(keysOf(run), keysOf(run, 'claude'));
+});
+
+test('a local run starts the engine before the runner and stops it after', async () => {
+  const w = world({ runner: (o) => { seen.during = readRun(o.dir).engine; return { code: 0, reason: 'done' }; } });
+  const seen = withEngine(w);
+  const code = await cmdRun({ checklistDir: localChecklistDir(), agent: 'local', roots: w.roots, deps: w.deps });
+  assert.equal(code, 0);
+  assert.equal(seen.started.length, 1);
+  assert.equal(seen.started[0][0].model, 'x');
+  assert.equal(seen.started[0][1].stateDir, join(w.roots.homes, 'local'));
+  assert.deepEqual(seen.during, { pid: 777, owner: { pid: 777, bootId: 'boot', start: 9 } });
+  assert.deepEqual(seen.stopped, [seen.during]);
+  assert.equal(readRun(runDirs(w)[0]).engine, null);
+  assert.deepEqual(heldKeys(w), []);
+});
+
+test('a local run whose engine cannot start does not run, says why, and frees the locks', async () => {
+  const w = world();
+  withEngine(w, { fail: 'port 18431 is in use: another model engine or program holds it' });
+  const code = await cmdRun({ checklistDir: localChecklistDir(), agent: 'local', roots: w.roots, deps: w.deps });
+  assert.equal(code, 1);
+  assert.match(w.text(), /the model engine could not start: port 18431 is in use/);
+  assert.equal(w.calls.runner.length, 0);
+  assert.deepEqual(heldKeys(w), []);
+  const record = readRun(runDirs(w)[0]);
+  assert.equal(record.state, 'failed');
+  assert.equal(record.resumable, true);
+});
+
+test('the engine is stopped even when the runner throws', async () => {
+  const w = world({ runner: () => { throw new Error('boom'); } });
+  const seen = withEngine(w);
+  const code = await cmdRun({ checklistDir: localChecklistDir(), agent: 'local', roots: w.roots, deps: w.deps });
+  assert.equal(code, 1);
+  assert.equal(seen.stopped.length, 1);
+});
+
+test('a run of another tester starts no engine', async () => {
+  const w = world();
+  const seen = withEngine(w);
+  await cmdRun({ checklistDir: localChecklistDir(), agent: 'claude', roots: w.roots, deps: w.deps });
+  assert.equal(seen.started.length, 0);
+});
+
+test('ti probe local starts the engine, asks the model, and stops the engine', async () => {
+  const w = world();
+  const seen = withEngine(w);
+  const probed = [];
+  w.deps.probeLocal = async (a, o) => { probed.push([a, o]); return { pass: true, reasons: [] }; };
+  const code = await cmdProbe({ agent: 'local', checklistDir: localChecklistDir(), deps: w.deps, roots: w.roots });
+  assert.equal(code, 0);
+  assert.equal(w.text(), 'pass');
+  assert.equal(probed[0][0].model, 'x');
+  assert.equal(probed[0][1].stateDir, join(w.roots.homes, 'local'));
+  assert.equal(seen.started.length, 1);
+  assert.equal(seen.stopped.length, 1);
+  assert.equal(w.calls.probeAgent.length, 0);
+});
+
+test('ti probe local says why it failed', async () => {
+  const w = world();
+  withEngine(w);
+  w.deps.probeLocal = async () => ({ pass: false, reasons: ['the model did not call the tool: it answered in text'] });
+  const code = await cmdProbe({ agent: 'local', checklistDir: localChecklistDir(), deps: w.deps, roots: w.roots });
+  assert.equal(code, 1);
+  assert.match(w.text(), /^fail\n {2}the model did not call the tool/);
+});
+
+test('a local tester without an address is refused when the checklist is loaded', () => {
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ url: undefined })), /run agents local needs a url/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ url: 'not an address' })), /run agents local needs a url/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ start: 'kasi serve' })), /run agents local start must be a list of words/);
+});
+
+test('the engine placeholders are allowed in the start command only', () => {
+  loadChecklistFolder(localChecklistDir({ start: ['engine', '{{MODEL_FILE}}', '{{KEY_FILE}}', '{{STATE}}'] }));
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ start: ['engine', '{{NOPE}}'] })), /unknown placeholder \{\{NOPE\}\}/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ keyFile: '{{STATE}}/key' })), /unknown placeholder \{\{STATE\}\}/);
+});

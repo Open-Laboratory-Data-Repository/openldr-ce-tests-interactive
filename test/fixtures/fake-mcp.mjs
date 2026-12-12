@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// A stand-in MCP server over stdio, for tests. One JSON-RPC object per line.
+// Tools: echo, die, slow, the three OpenLDR tools, and the test browser's tools.
+// Set FAKE_MCP_FLAG to a file path: "die" with { forever: true } makes that file, and a start that
+// finds it exits at once. That is how a test makes a server that cannot come back.
+import { createInterface } from 'node:readline';
+import { existsSync, writeFileSync, appendFileSync } from 'node:fs';
+
+const flag = process.env.FAKE_MCP_FLAG;
+if (flag && existsSync(flag)) process.exit(1);
+
+const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
+const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
+
+const names = ['echo', 'die', 'mark_die', 'slow', 'big', 'search_commands', 'describe_command', 'run_command',
+  'browser_navigate', 'browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_snapshot'];
+
+const page = { url: 'about:blank', log: [] };
+const snapshot = () => [
+  `- Page URL: ${page.url}`,
+  '- Page Title: Fake page',
+  '- Page Snapshot:',
+  '```yaml',
+  '- heading "Sign in" [level=1] [ref=e1]',
+  '- textbox "Username" [ref=e2]',
+  '- textbox "Password" [ref=e3]',
+  '- button "Sign in" [ref=e4]',
+  ...page.log.map((l) => `- text: ${l}`),
+  '```',
+].join('\n');
+
+function call(name, args) {
+  if (name === 'echo') return text(String(args.text ?? ''));
+  if (name === 'big') return text('x'.repeat(args.size ?? 100000));
+  if (name === 'die') {
+    if (args.forever && flag) writeFileSync(flag, 'dead');
+    process.exit(1);
+  }
+  if (name === 'mark_die') { appendFileSync(args.file, 'called\n'); process.exit(1); }
+  if (name === 'slow') return null;
+  if (name === 'search_commands') return text(`found: users list (query ${args.query})`);
+  if (name === 'describe_command') return text(`usage of ${args.path}`);
+  if (name === 'run_command') return args.path === 'boom' ? text('exit 1: no such command', true) : text(`ran ${args.path} ${JSON.stringify(args.args ?? [])}`);
+  if (name === 'browser_snapshot') {
+    if (args.filename) page.log.push(`${name} ${JSON.stringify(args)}`);
+    return text(snapshot());
+  }
+  if (name.startsWith('browser_')) {
+    if (name === 'browser_navigate') page.url = args.url;
+    page.log.push(`${name} ${JSON.stringify(args)}`);
+    return text('### Result\nDone. See the snapshot file.');
+  }
+  return text(`no tool named ${name}`, true);
+}
+
+createInterface({ input: process.stdin }).on('line', (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.id === undefined) return;
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' } } });
+  } else if (msg.method === 'tools/list') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { tools: names.map((name) => ({ name, description: `fake ${name}`, inputSchema: { type: 'object', properties: {} } })) } });
+  } else if (msg.method === 'tools/call') {
+    const result = call(msg.params.name, msg.params.arguments ?? {});
+    if (result) send({ jsonrpc: '2.0', id: msg.id, result });
+  } else {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'method not found' } });
+  }
+}).on('close', () => process.exit(0));

@@ -1,0 +1,206 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { startMcp } from '../tools/local-agent/mcp.mjs';
+import { createJournal } from '../tools/local-agent/journal.mjs';
+import { toolDefs, runTool } from '../tools/local-agent/tools.mjs';
+import { tmp } from './helpers.mjs';
+
+const fakeMcp = fileURLToPath(new URL('./fixtures/fake-mcp.mjs', import.meta.url));
+const fake = () => startMcp({ command: process.execPath, args: [fakeMcp] });
+
+function context(extra = {}) {
+  const dir = tmp();
+  return { servers: {}, folders: [dir], guides: [], journal: createJournal(join(dir, 'notes.txt')), cwd: dir, rowId: 'A1', state: {}, ...extra };
+}
+const names = (defs) => defs.map((d) => d.function.name);
+
+test('the journal keeps facts between uses and returns the newest lines', () => {
+  const file = join(tmp(), 'notes.txt');
+  const j = createJournal(file);
+  assert.equal(j.text(), '(none yet)');
+  j.add('the admin password is\nhunter2');
+  for (let i = 0; i < 5; i += 1) j.add(`fact ${i}`);
+  assert.equal(createJournal(file).text(3), 'fact 2\nfact 3\nfact 4');
+  assert.match(createJournal(file).text(), /^the admin password is hunter2\n/);
+});
+
+test('with no servers the model gets the shell, the guides, notes and finish', () => {
+  assert.deepEqual(names(toolDefs({ stage: 'a', servers: {} })), ['shell', 'read_guide', 'remember', 'finish']);
+});
+
+test('the browser and OpenLDR tools appear only with their servers', () => {
+  const all = names(toolDefs({ stage: 'a', servers: { 'cu-browser': {}, 'openldr-site': {} } }));
+  for (const n of ['open_page', 'click', 'type_text', 'press_key', 'select', 'look', 'openldr_search', 'openldr_describe', 'openldr_run']) assert.ok(all.includes(n), n);
+  const one = toolDefs({ stage: 'a', servers: { 'openldr-site': {} } });
+  assert.equal(names(one).includes('open_page'), false);
+  assert.equal('install' in one.find((d) => d.function.name === 'openldr_run').function.parameters.properties, false);
+  const two = toolDefs({ stage: 'a', servers: { 'openldr-site': {}, 'openldr-central': {} } });
+  assert.deepEqual(two.find((d) => d.function.name === 'openldr_run').function.parameters.properties.install.enum, ['openldr-site', 'openldr-central']);
+});
+
+test('finish offers the four scores', () => {
+  const finish = toolDefs({ stage: 'a', servers: {} }).find((d) => d.function.name === 'finish');
+  assert.deepEqual(finish.function.parameters.properties.score.enum, ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B']);
+});
+
+test('a shell command runs in the run folder and reports its exit code', async () => {
+  const ctx = context();
+  const r = await runTool({ name: 'shell', args: { command: 'pwd; exit 3' } }, ctx);
+  assert.match(r.text, new RegExp(ctx.cwd));
+  assert.match(r.text, /\[exit code 3\]/);
+  assert.equal(r.exitCode, 3);
+  assert.equal(r.error, true);
+  assert.equal(r.via, 'shell');
+  assert.equal(r.refused, false);
+});
+
+test('a refused shell command runs nothing', async () => {
+  const ctx = context();
+  const marker = join(ctx.cwd, 'made');
+  const r = await runTool({ name: 'shell', args: { command: `sudo touch ${marker}` } }, ctx);
+  assert.equal(r.refused, true);
+  assert.match(r.text, /Not run/);
+  assert.equal(existsSync(marker), false);
+});
+
+test('a long shell output is cut for the model and kept whole for the evidence', async () => {
+  const r = await runTool({ name: 'shell', args: { command: 'head -c 100000 /dev/zero | tr "\\0" x; echo END' } }, context());
+  assert.ok(r.text.length < 3600, String(r.text.length));
+  assert.match(r.text, /characters cut/);
+  assert.match(r.text, /END/);
+  assert.ok(r.full.length > 100000);
+});
+
+test('a shell command that runs too long is stopped', async () => {
+  const r = await runTool({ name: 'shell', args: { command: 'sleep 30' } }, context({ shellSecs: 0.2 }));
+  assert.match(r.text, /stopped after/);
+  assert.equal(r.error, true);
+});
+
+test('a command through the openldr launcher counts as CLI', async () => {
+  const ctx = context();
+  writeFileSync(join(ctx.cwd, 'openldr'), '#!/bin/sh\necho users\n', { mode: 0o755 });
+  const r = await runTool({ name: 'shell', args: { command: './openldr users list' } }, ctx);
+  assert.equal(r.via, 'CLI');
+  assert.match(r.text, /users/);
+});
+
+test('an OpenLDR tool reaches the install server', async (t) => {
+  const site = await fake();
+  t.after(() => site.close());
+  const r = await runTool({ name: 'openldr_run', args: { path: 'users list', args: ['--json'] } }, context({ servers: { 'openldr-site': site } }));
+  assert.equal(r.text, 'ran users list ["--json"]');
+  assert.equal(r.via, 'MCP');
+  assert.equal(r.server, 'openldr-site');
+  assert.equal(r.tool, 'run_command');
+  assert.deepEqual(r.toolArgs, { path: 'users list', args: ['--json'] });
+});
+
+test('with two installs the model must say which one', async (t) => {
+  const site = await fake();
+  t.after(() => site.close());
+  const servers = { 'openldr-site': site, 'openldr-central': site };
+  const none = await runTool({ name: 'openldr_search', args: { query: 'users' } }, context({ servers }));
+  assert.equal(none.error, true);
+  assert.match(none.text, /openldr-site.*openldr-central/);
+  const one = await runTool({ name: 'openldr_search', args: { query: 'users', install: 'openldr-central' } }, context({ servers }));
+  assert.equal(one.server, 'openldr-central');
+  assert.deepEqual(one.toolArgs, { query: 'users' });
+});
+
+test('a browser action returns the page after it, and marks the row for the click log', async (t) => {
+  const browser = await fake();
+  t.after(() => browser.close());
+  const ctx = context({ servers: { 'cu-browser': browser } });
+  const r = await runTool({ name: 'open_page', args: { url: 'https://localhost:8444/studio/' } }, ctx);
+  assert.equal(r.via, 'browser');
+  assert.equal(r.server, 'cu-browser');
+  assert.equal(r.tool, 'browser_navigate');
+  assert.match(r.text, /Page URL: https:\/\/localhost:8444\/studio\//);
+  assert.match(r.text, /textbox "Username" \[ref=e2\]/);
+  assert.match(r.text, /browser_snapshot \{"filename":"A1-start\.md"\}[\s\S]*browser_navigate/);
+  assert.equal(ctx.state.startPage, r.text);
+  const again = await runTool({ name: 'look', args: {} }, ctx);
+  assert.equal((again.text.match(/A1-start\.md/g) ?? []).length, 1);
+});
+
+test('typing passes the ref as target and writes what was typed to the journal', async (t) => {
+  const browser = await fake();
+  t.after(() => browser.close());
+  const ctx = context({ servers: { 'cu-browser': browser } });
+  await runTool({ name: 'look', args: {} }, ctx);
+  const r = await runTool({ name: 'type_text', args: { ref: 'e2', text: 'admin', submit: true } }, ctx);
+  assert.match(r.text, /browser_type \{"target":"e2","text":"admin","submit":true\}/);
+  assert.match(ctx.journal.text(), /typed "admin" into textbox "Username"/);
+  const c = await runTool({ name: 'click', args: { ref: 'e4' } }, ctx);
+  assert.match(c.text, /browser_click \{"target":"e4"\}/);
+});
+
+test('a tool whose server is not there says so', async () => {
+  const r = await runTool({ name: 'open_page', args: { url: 'https://x' } }, context());
+  assert.equal(r.error, true);
+  assert.match(r.text, /no browser/i);
+});
+
+test('read_guide lists, reads and searches the guides', async () => {
+  const ctx = context();
+  const docs = join(ctx.cwd, 'docs');
+  mkdirSync(join(docs, 'en'), { recursive: true });
+  writeFileSync(join(docs, 'en', 'install.md'), '# Install\n\nRun the installer.\n\n## Ports\n\nThe site listens on a port you choose.\n\n## Other\n\nNothing here.\n');
+  writeFileSync(join(docs, 'en', 'users.md'), '# Users\n\nAdd a user from the Users page.\n');
+  ctx.guides = [docs];
+  const list = await runTool({ name: 'read_guide', args: {} }, ctx);
+  assert.match(list.text, /en\/install\.md/);
+  assert.match(list.text, /en\/users\.md/);
+  const whole = await runTool({ name: 'read_guide', args: { name: 'en/users.md' } }, ctx);
+  assert.match(whole.text, /Add a user from the Users page/);
+  const found = await runTool({ name: 'read_guide', args: { name: 'install.md', find: 'port' } }, ctx);
+  assert.match(found.text, /## Ports\n\nThe site listens on a port you choose\./);
+  assert.doesNotMatch(found.text, /Nothing here/);
+  const across = await runTool({ name: 'read_guide', args: { find: 'user' } }, ctx);
+  assert.match(across.text, /en\/users\.md/);
+  assert.doesNotMatch(across.text, /Run the installer/);
+  const missing = await runTool({ name: 'read_guide', args: { name: 'nope.md' } }, ctx);
+  assert.equal(missing.error, true);
+  assert.equal(list.via, '');
+});
+
+test('remember writes the journal', async () => {
+  const ctx = context();
+  const r = await runTool({ name: 'remember', args: { fact: 'the site is on port 8444' } }, ctx);
+  assert.equal(r.error, false);
+  assert.equal(ctx.journal.text(), 'the site is on port 8444');
+  assert.equal(readFileSync(join(ctx.cwd, 'notes.txt'), 'utf8'), 'the site is on port 8444\n');
+});
+
+test('a result past the cap is cut, with the cut named', async (t) => {
+  const site = await fake();
+  t.after(() => site.close());
+  const r = await runTool({ name: 'openldr_run', args: { path: 'x' } }, context({ servers: { 'openldr-site': site }, cap: 5 }));
+  assert.ok(r.text.startsWith('ran x'));
+  assert.match(r.text, /characters cut/);
+  assert.equal(r.full, 'ran x []');
+});
+
+test('an unknown tool or a missing argument is an error text, not a throw', async () => {
+  assert.equal((await runTool({ name: 'fly', args: {} }, context())).error, true);
+  const r = await runTool({ name: 'shell', args: {} }, context());
+  assert.equal(r.error, true);
+  assert.match(r.text, /command/);
+});
+
+test('the shell cannot change the scores or the log of its own run', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'results.md'), '| A3 |  |\n');
+  mkdirSync(join(dir, 'evidence'));
+  const ctx = { servers: {}, folders: [join(dir, 'evidence')], guides: [], journal: createJournal(join(dir, 'notes.txt')), cwd: dir, rowId: 'A1', state: {} };
+  const bad = await runTool({ name: 'shell', args: { command: "sed -i 's/| A3 |  |/| A3 | PASS |/' results.md" } }, ctx);
+  assert.equal(bad.refused, true);
+  assert.equal(readFileSync(join(dir, 'results.md'), 'utf8'), '| A3 |  |\n');
+  const ok = await runTool({ name: 'shell', args: { command: 'echo hi > evidence/A1-x.txt && cat evidence/A1-x.txt' } }, ctx);
+  assert.equal(ok.refused, false);
+  assert.match(ok.text, /^hi\n/);
+});

@@ -75,8 +75,12 @@ export function sectionPrompt({ dir, template, checklistMd, notes = {}, letter, 
 }
 
 // The section's limit: each open row's own limit, or the default.
-export function sectionMinutes(timeLimits, todo) {
-  return todo.reduce((sum, id) => sum + (Object.hasOwn(timeLimits, id) ? timeLimits[id] : timeLimits.default), 0);
+// rowMinutes: a floor for every row, for a tester that is slow by design (the local tester).
+export function sectionMinutes(timeLimits, todo, rowMinutes = null) {
+  return todo.reduce((sum, id) => {
+    const own = Object.hasOwn(timeLimits, id) ? timeLimits[id] : timeLimits.default;
+    return sum + (rowMinutes === null ? own : Math.max(own, rowMinutes));
+  }, 0);
 }
 
 // The run's MCP servers, filled with the run's values. A server marked ifExists is left out while its

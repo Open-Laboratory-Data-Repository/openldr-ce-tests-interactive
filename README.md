@@ -28,12 +28,12 @@ npm test
 | Command | What it does |
 |---------|--------------|
 | `ti serve` | Serves the page. See "The page" below. |
-| `ti run <checklist folder> --agent claude\|codex [--model <id>] [--rows <scope>] [--reuse\|--clean] [--keep-raw] [--watch]` | Makes a run folder and runs the checklist, or only some rows, one section at a time. |
+| `ti run <checklist folder> --agent claude\|codex\|local [--model <id>] [--rows <scope>] [--reuse\|--clean] [--keep-raw] [--watch]` | Makes a run folder and runs the checklist, or only some rows, one section at a time. |
 | `ti resume <run folder> [--keep-raw] [--watch]` | Goes on with a stopped, paused or failed run that can be resumed. |
 | `ti stop <run folder>` | Asks the run's runner to stop. It stops the agent and keeps the run resumable. |
 | `ti status` | Lists the runs, whether their runner is alive, how many rows are scored, and the locks. |
 | `ti unlock <key>` or `ti unlock --stale` | Frees locks by hand, after you type `yes`. |
-| `ti probe claude\|codex [--model <id>] [--checklist <folder>]` | Checks that the agent starts with only the setup it is given. |
+| `ti probe claude\|codex\|local [--model <id>] [--checklist <folder>]` | Checks that the agent starts with only the setup it is given. |
 | `ti admit <row>` | Used by the agent itself, from inside a run, before it starts a row. |
 
 `ti` here means `node bin/ti.mjs`.
@@ -97,6 +97,49 @@ that agent as usual; the next run copies the fresh sign-in.
 gives it. A run refuses until the probe passes for the agent and the model it will use. Each agent
 home keeps one probe result: probing a different model with `--model` replaces the earlier pass, so
 probe the default again afterwards.
+
+### A local model as the tester
+
+`--agent local` runs the checklist with a model on this computer, with no account and no network. The
+tester is a program of this repo (`tools/local-agent/`). It asks the model at an address that speaks
+the OpenAI chat format, one row per conversation, and runs the tools itself.
+
+The settings are `run.agents.local` in the checklist's `settings.json`:
+
+| Setting | Means |
+|---------|-------|
+| `model`, `url` | The model's name and the address that serves it. Both are needed. |
+| `keyFile` | A file with the key for that address. It is made with a random key when missing. |
+| `start`, `modelFile` | The command that starts the model engine, as a list of words, and the model's file. `{{MODEL_FILE}}`, `{{KEY_FILE}}` and `{{STATE}}` are filled in. Leave `start` out when you run the engine yourself. |
+| `stage` | `a` gives the model a shell, OpenLDR's command tools and a browser it reads as a list of elements. Stage B (screenshots, uploads, a second browser, the desktop app) is not built yet. |
+| `rowMinutes` | The least time a row may take. The default is 60, because a small model is slow. |
+| `thinkTokens`, `maxSteps` | How much the model may think before each step, and the most steps a row may take. |
+| `guides` | Folders of guides the model may read with its `read_guide` tool. |
+| `preflight` | `true` has the model do the checklist's "Before each run" part first, without a score. |
+
+`ti probe local` starts the engine, checks that the address lists the model, asks the model for one
+tool call (add 17 and 25), and stops the engine. A run refuses until that has passed for the model, the
+address and the model file as they are now.
+
+`ti run <folder> --agent local` starts the engine under the run's locks and stops it on every way out.
+It holds the engine's port as a lock, so two such runs never share an engine. The start refuses when
+the port is taken, or when free memory is less than the model file plus 6 GB. The engine is stopped
+only by the process ID that `ti` started.
+
+What the program does to help a small model, each a switch under `help`:
+
+- It refuses a give-up in the first 8 steps of a row, once.
+- It keeps a short journal of facts between rows (`notes.txt` in the run folder).
+- It does not run the same call a third time, and says so when a result comes back the same three times.
+- It asks for the proof before it accepts the first PASS of a row.
+
+A row the model cannot do with stage A's tools is scored `BLOCKED by stage A (<what is missing>)`.
+For each row the program writes `evidence/<row>-steps.md`: every step the model took and what came
+back. Read it before you trust a PASS.
+
+Limits of stage A: a run of chosen rows (`--rows`) does its setup rows as written, and `--reuse` gives
+the model no note about what an earlier run left. An operator's note reaches the model at the next row,
+not inside the row that is running.
 
 ### Locks
 

@@ -605,3 +605,10 @@ test('a run with no browser log says so once and flags no row', async () => {
   assert.equal(v.clickLog, false);
   assert.ok(v.rows.every((r) => r.clicks === null));
 });
+
+test('the runs list names a run of the local tester', async () => {
+  const made = await fixtureRunFolder({ ...roots(), agent: 'codex' });
+  const file = join(made.dir, 'run.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), agent: 'local' }));
+  assert.equal(runSummary({ dir: made.dir, alive: () => false }).agent, 'local');
+});

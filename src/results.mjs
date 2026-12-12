@@ -202,3 +202,33 @@ export function setStoppedAt(md, text) {
   }
   throw new Error('the results file has no Stopped at line');
 }
+
+// A cell's text as one table cell: no line breaks, pipes escaped.
+const cellText = (text) => String(text ?? '').replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|').trim();
+
+// Writes one row's score, and its Via and Note when given, and changes nothing else. For a tester that
+// is a program: an agent edits the file itself. The row must have exactly one five-cell line.
+export function setRowScore(md, id, { score, via, note }) {
+  const lines = md.split('\n');
+  const found = lines.flatMap((text, i) => (text.match(ROW)?.[1] === id ? [i] : []));
+  if (found.length !== 1) throw new Error(`the results file has ${found.length} lines for ${id}`);
+  const c = cells(lines[found[0]]);
+  if (c.length !== 5) throw new Error(`the results line for ${id} has ${c.length} cells, expected 5`);
+  c[2] = cellText(score);
+  if (via !== undefined) c[3] = cellText(via);
+  if (note !== undefined) c[4] = cellText(note);
+  lines[found[0]] = line(c);
+  return lines.join('\n');
+}
+
+// Fills one line of the "Where a run is" block and changes nothing else.
+export function setWhere(md, key, value) {
+  const lines = md.split('\n');
+  const start = lines.findIndex((l) => l.trim() === '## Where a run is');
+  if (start < 0) throw new Error('the results file has no Where a run is block');
+  for (let i = start + 1; i < lines.length && !lines[i].startsWith('## '); i += 1) {
+    const c = lines[i].startsWith('|') ? cells(lines[i]) : [];
+    if (c[0] === key) { lines[i] = line([key, cellText(value)]); return lines.join('\n'); }
+  }
+  throw new Error(`the results file has no "${key}" line`);
+}

@@ -55,6 +55,42 @@
       "codex": {
         "model": "gpt-6.2-sol",
         "bin": "/usr/lib/chatgpt/resources/codex"
+      },
+      "local": {
+        "model": "gemma-4-e4b-q8",
+        "url": "http://127.0.0.1:18431/v1/chat/completions",
+        "keyFile": "~/.config/ti/local-model.key",
+        "modelFile": "~/Projects/Repositories/custom-mobile-project/devices/samsung-c2s/data/models/gemma-4-E4B-it-Q8_0.gguf",
+        "start": [
+          "~/Projects/Repositories/custom-mobile-project/server/app/kasi",
+          "serve",
+          "-m",
+          "{{MODEL_FILE}}",
+          "--draft",
+          "~/Projects/Repositories/custom-mobile-project/devices/samsung-c2s/data/models/mtp-gemma-4-E4B-it-Q8_0.gguf",
+          "--ctx",
+          "32768",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "18431",
+          "--api-key-file",
+          "{{KEY_FILE}}",
+          "--alias",
+          "gemma-4-e4b-q8",
+          "--state-dir",
+          "{{STATE}}/local-engine",
+          "-t",
+          "16"
+        ],
+        "stage": "a",
+        "rowMinutes": 60,
+        "thinkTokens": 600,
+        "preflight": true,
+        "guides": [
+          "{{CHECKOUT}}/apps/web/src/docs/0.1.8/en",
+          "{{CHECKOUT}}/docs/testing/fixtures"
+        ]
       }
     },
     "checkout": {

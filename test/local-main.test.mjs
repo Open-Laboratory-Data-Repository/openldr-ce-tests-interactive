@@ -1,0 +1,182 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { buildResults, readScores, whereRunIs, stoppedAt, setRowScore } from '../src/results.mjs';
+import { parseChecklist } from '../src/checklist.mjs';
+import { parseProgress } from '../src/progress.mjs';
+import { mapLine } from '../src/events.mjs';
+import { fakeModel } from './fixtures/fake-model.mjs';
+import { tmp } from './helpers.mjs';
+
+const mainPath = fileURLToPath(new URL('../tools/local-agent/main.mjs', import.meta.url));
+const fakeMcp = fileURLToPath(new URL('./fixtures/fake-mcp.mjs', import.meta.url));
+const smoke = readFileSync(new URL('../checklists/smoke/checklist.md', import.meta.url), 'utf8');
+const withPreflight = `${smoke}\n## Before each run (preflight, not scored)\n\nCheck that the shell answers.\n`;
+const sh = (command) => ({ call: { name: 'shell', args: { command } } });
+const fin = (score, note = 'seen') => ({ call: { name: 'finish', args: { score, note } } });
+const helpOff = { noEarlyGiveUp: false, repeatStop: false, proof: false };
+
+function runFolder({ rows = ['A1', 'A2', 'A3'], checklist = smoke, scored = {} } = {}) {
+  const dir = tmp();
+  let md = buildResults(parseChecklist(checklist));
+  for (const [id, score] of Object.entries(scored)) md = setRowScore(md, id, { score, via: 'shell', note: 'earlier' });
+  writeFileSync(join(dir, 'checklist.md'), checklist);
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ timeLimits: { default: 3 }, run: {} }));
+  writeFileSync(join(dir, 'results.md'), md);
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({ state: 'running', agent: 'local', open: { attempt: 'A-1', section: 'A', rows } }));
+  mkdirSync(join(dir, 'evidence'));
+  return dir;
+}
+
+async function section(t, script, { rows = ['A1', 'A2', 'A3'], settings = {}, folder = {} } = {}) {
+  const m = await fakeModel(script);
+  t.after(() => m.close());
+  const dir = runFolder({ rows, ...folder });
+  const local = {
+    url: m.url, keyFile: null, model: 'x', stage: 'a', thinkTokens: 0, rowMinutes: 60, maxSteps: 80, help: helpOff,
+    mcpServers: {}, folders: [dir], guides: [], rootIds: ['A1'], rows, sectionNote: '', preflight: false, retryMs: 0, ...settings,
+  };
+  writeFileSync(join(dir, 'local-A.json'), JSON.stringify(local));
+  const child = spawn(process.execPath, [mainPath], { env: { ...process.env, TI_RUN: dir, TI_ATTEMPT: 'A-1', TI_LOCAL: join(dir, 'local-A.json') } });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (c) => { out += c; });
+  child.stderr.on('data', (c) => { err += c; });
+  child.stdin.end('the section prompt');
+  const code = await new Promise((done) => child.on('close', done));
+  const md = readFileSync(join(dir, 'results.md'), 'utf8');
+  const logText = existsSync(join(dir, 'progress.log')) ? readFileSync(join(dir, 'progress.log'), 'utf8') : '';
+  return { code, out, err, dir, m, md, scores: readScores(md), log: parseProgress(logText), logText };
+}
+
+test('a section of three rows is scored, logged and has its evidence', async (t) => {
+  const r = await section(t, [sh('date +%Y-%m-%d > evidence/A1-date.txt'), fin('PASS', 'the file holds the date'), sh('node --version'), fin('PASS', 'it printed a version'), fin('PASS', 'the file is there')]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(['A1', 'A2', 'A3'].map((id) => r.scores.get(id).score), ['PASS', 'PASS', 'PASS']);
+  assert.equal(r.scores.get('A1').via, 'shell');
+  assert.equal(r.scores.get('A1').note, 'the file holds the date');
+  for (const id of ['A1', 'A2', 'A3']) {
+    assert.ok(r.log.rows.get(id).startedAt && r.log.rows.get(id).endedAt, id);
+    assert.ok(existsSync(join(r.dir, 'evidence', `${id}-steps.md`)), id);
+  }
+  assert.match(readFileSync(join(r.dir, 'evidence', 'A2-steps.md'), 'utf8'), /node --version[\s\S]*v\d+\./);
+  assert.equal(whereRunIs(r.md)['Last row done'], 'A3');
+  assert.equal(existsSync(join(r.dir, 'evidence', 'A1-date.txt')), true);
+});
+
+test('the printed lines are ones the page reads, and the first names the session', async (t) => {
+  const r = await section(t, [sh('echo hi'), fin('PASS')], { rows: ['A1'] });
+  const lines = r.out.trim().split('\n');
+  assert.match(JSON.parse(lines[0]).thread_id, /^local-A-1-[a-z0-9]+$/);
+  assert.deepEqual(lines.flatMap((l) => mapLine('codex', l)).filter((e) => e.kind === 'unknown'), []);
+  assert.equal(JSON.parse(lines.at(-1)).type, 'turn.completed');
+});
+
+test('a whole checklist scored writes the total and RUN-END', async (t) => {
+  // A2 fails, so A3 (which needs A2) is blocked: one PASS, one FAIL, one BLOCKED.
+  const r = await section(t, [fin('PASS'), fin('FAIL', 'no version')]);
+  assert.equal(r.log.runEnd, '0');
+  assert.equal(whereRunIs(r.md)['Total score'], '0');
+  assert.equal(whereRunIs(r.md)['PASS / FAIL / BUG / BLOCKED counts'], '1 / 1 / 0 / 1');
+});
+
+test('a section that leaves rows of the checklist unscored writes no RUN-END', async (t) => {
+  const r = await section(t, [fin('PASS')], { rows: ['A1'] });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.log.runEnd, null);
+});
+
+test('a second start skips the rows that have a score', async (t) => {
+  const r = await section(t, [fin('PASS', 'only A3')], { folder: { scored: { A1: 'PASS', A2: 'PASS' } } });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.m.requests.length, 1);
+  assert.match(r.m.requests[0].messages[1].content, /Row A3/);
+  assert.equal(r.scores.get('A1').note, 'earlier');
+});
+
+test('a row whose needed row did not pass is BLOCKED with no model call', async (t) => {
+  const r = await section(t, [fin('PASS'), fin('FAIL', 'node is missing')]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.scores.get('A3').score, 'BLOCKED by A2 (node is missing)');
+  assert.equal(r.m.requests.length, 2);
+  assert.ok(r.log.rows.get('A3').endedAt);
+});
+
+test('a row blocked by a blocked row names the first cause', async (t) => {
+  const r = await section(t, [fin('PASS')], { rows: ['A3'], folder: { scored: { A1: 'PASS', A2: 'BLOCKED by A9 (no docker)' } } });
+  assert.equal(r.scores.get('A3').score, 'BLOCKED by A9 (no docker)');
+});
+
+test('NEEDS-STAGE-B is written as BLOCKED by stage A', async (t) => {
+  const r = await section(t, [fin('PASS'), fin('NEEDS-STAGE-B', 'a picture of the screen')], { rows: ['A1', 'A2'] });
+  assert.equal(r.scores.get('A2').score, 'BLOCKED by stage A (a picture of the screen)');
+});
+
+test('a root FAIL fills Stopped at and stops before the next row', async (t) => {
+  const r = await section(t, [fin('FAIL', 'no shell')]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.scores.get('A1').score, 'FAIL: no shell');
+  assert.match(stoppedAt(r.md), /^A1 FAIL: no shell/);
+  assert.equal(r.scores.get('A2').score, '');
+  assert.equal(r.m.requests.length, 1);
+});
+
+test('a model address that stops answering gives exit 3 and no score for the open row', async (t) => {
+  const r = await section(t, [fin('PASS'), sh('echo hi'), { status: 503 }, { status: 503 }, { status: 503 }]);
+  assert.equal(r.code, 3);
+  assert.equal(r.scores.get('A1').score, 'PASS');
+  assert.equal(r.scores.get('A2').score, '');
+  assert.equal(r.log.rows.get('A2').endedAt, null);
+  assert.match(r.err, /did not answer|answered 503/);
+});
+
+test('the preflight runs first, unscored, and its note lands in Where a run is', async (t) => {
+  const r = await section(t, [sh('echo ok'), fin('PASS', 'the shell answers'), fin('PASS')], { rows: ['A1'], settings: { preflight: true }, folder: { checklist: withPreflight } });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(whereRunIs(r.md).Preflight, 'the shell answers');
+  assert.match(r.m.requests[0].messages[1].content, /Check that the shell answers\./);
+  assert.match(r.m.requests[2].messages[1].content, /Row A1/);
+  assert.equal(r.log.rows.has('A1'), true);
+  assert.equal(r.logText.includes('preflight'), false);
+});
+
+test('a preflight that fails stops the run before any row', async (t) => {
+  const r = await section(t, [fin('FAIL', 'the release is not published')], { rows: ['A1'], settings: { preflight: true }, folder: { checklist: withPreflight } });
+  assert.equal(r.code, 0, r.err);
+  assert.match(stoppedAt(r.md), /^preflight: the release is not published/);
+  assert.equal(r.scores.get('A1').score, '');
+});
+
+test('a checklist with no preflight part skips the preflight', async (t) => {
+  const m = await section(t, [fin('PASS')], { rows: ['A1'], settings: { preflight: true }, folder: { checklist: smoke } });
+  assert.equal(m.m.requests.length, 1);
+  assert.match(m.m.requests[0].messages[1].content, /Row A1/);
+});
+
+test('an MCP server that cannot start is left out and named', async (t) => {
+  const r = await section(t, [fin('PASS')], { rows: ['A1'], settings: { mcpServers: { 'openldr-site': { command: '/nonexistent/openldr', args: ['mcp'] }, 'cu-browser': { command: process.execPath, args: [fakeMcp] } } } });
+  assert.equal(r.code, 0, r.err);
+  const names = r.m.requests[0].tools.map((d) => d.function.name);
+  assert.ok(names.includes('open_page'));
+  assert.equal(names.includes('openldr_run'), false);
+  assert.match(r.out, /openldr-site did not start/);
+});
+
+test('a refusal to admit the row ends the section without a score', async (t) => {
+  const m = await fakeModel([fin('PASS')]);
+  t.after(() => m.close());
+  const dir = runFolder({ rows: ['A1'] });
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({ state: 'paused', agent: 'local', open: { attempt: 'A-1', section: 'A', rows: ['A1'] } }));
+  writeFileSync(join(dir, 'local-A.json'), JSON.stringify({ url: m.url, model: 'x', help: helpOff, mcpServers: {}, folders: [dir], guides: [], rootIds: ['A1'], rows: ['A1'] }));
+  const child = spawn(process.execPath, [mainPath], { env: { ...process.env, TI_RUN: dir, TI_ATTEMPT: 'A-1', TI_LOCAL: join(dir, 'local-A.json') } });
+  let out = '';
+  child.stdout.on('data', (c) => { out += c; });
+  child.stdin.end('');
+  const code = await new Promise((done) => child.on('close', done));
+  assert.equal(code, 0);
+  assert.equal(m.requests.length, 0);
+  assert.match(out, /run is paused/);
+});
