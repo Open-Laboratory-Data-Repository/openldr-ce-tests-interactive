@@ -19,7 +19,7 @@ const str = (description) => ({ type: 'string', description });
 const openldrServers = (servers) => Object.keys(servers).filter((n) => n.startsWith('openldr-'));
 
 // stage 'b' adds what stage 'a' lacks: a picture of the page, and the second browser.
-export function toolDefs({ servers = {}, stage = 'a' } = {}) {
+export function toolDefs({ servers = {}, stage = 'a', screen = false } = {}) {
   const b = stage === 'b';
   const defs = [
     fn('shell', 'Run one shell command on this computer and get its output and exit code.', { command: str('The command line.') }, ['command']),
@@ -55,6 +55,19 @@ export function toolDefs({ servers = {}, stage = 'a' } = {}) {
       ...which,
     }, ['paths']));
     if (b) defs.push(fn('see_page', 'Take a picture of the page as it looks now. Only for what the list of elements cannot show, such as a colour, a chart or a logo.', { ...which }));
+  }
+  if (b && screen) {
+    const button = { type: 'string', enum: ['left', 'right', 'double'], description: 'Which click. Leave out for a left click.' };
+    defs.push(
+      fn('screen_start', 'Start the screen that a desktop app runs on. Do this once, before the app.'),
+      fn('screen_run', 'Start one program on that screen.', { command: str('The program and its words, as a guide gives them.') }, ['command']),
+      fn('screen_look', 'Show the screen as it is now: a picture, and the words on it with the place of each.'),
+      fn('screen_click_text', 'Click a word or words from the list screen_look gave. Returns the screen after it.', { text: str('The words, as the list shows them.'), button }, ['text']),
+      fn('screen_click_at', 'Click a place on the screen, for what has no words, such as an icon. Returns the screen after it.', { x: { type: 'integer', description: 'Pixels from the left.' }, y: { type: 'integer', description: 'Pixels from the top.' }, button }, ['x', 'y']),
+      fn('screen_type', 'Type text where the cursor is on that screen. Click into the field first.', { text: str('The text to type.') }, ['text']),
+      fn('screen_key', 'Press a key or a combination on that screen, such as Return, Escape, Tab or alt+F4.', { key: str('The key name.') }, ['key']),
+      fn('screen_stop', 'Stop the screen and what was started on it.'),
+    );
   }
   defs.push(
     fn('read_guide', 'Read the product guides. With no name: the list of guides. With a name: that guide. With find: only the parts that hold that word.', { name: str('A guide from the list.'), find: str('A word to look for.') }),
@@ -375,6 +388,27 @@ function readGuide(args, ctx) {
   return result({ ...base, text: capped(full, cap), full });
 }
 
+const whole = (v) => (typeof v === 'string' && /^-?\d+$/.test(v.trim()) ? Number(v) : v);
+
+async function screenTool(name, args, ctx) {
+  const base = { tool: name, toolArgs: args };
+  if (ctx.stage !== 'b' || !ctx.screen) return fault('There is no desktop screen in this run.', base);
+  const s = ctx.screen;
+  const r = await ({
+    screen_start: () => s.start(),
+    screen_run: () => s.run(args.command),
+    screen_look: () => s.look(),
+    screen_click_text: () => s.clickText(args.text, { button: args.button }),
+    screen_click_at: () => s.clickAt(whole(args.x), whole(args.y), { button: args.button }),
+    screen_type: () => s.type(args.text),
+    screen_key: () => s.key(args.key),
+    screen_stop: () => s.stop(),
+  })[name]();
+  const text = capped(r.text, ctx.cap ?? 30000);
+  return result({ ...base, text, full: r.file ? `${r.text}\n[the picture is ${r.file}]` : r.text, error: r.error, via: 'vscreen', ...(r.picture ? { picture: r.picture } : {}) });
+}
+const SCREEN_NAMES = ['screen_start', 'screen_run', 'screen_look', 'screen_click_text', 'screen_click_at', 'screen_type', 'screen_key', 'screen_stop'];
+
 // Runs one tool call. Never throws for a fault of the tool or of the model's arguments.
 export async function runTool(call, ctx) {
   const args = call.args && typeof call.args === 'object' ? call.args : {};
@@ -384,6 +418,7 @@ export async function runTool(call, ctx) {
     if (Object.hasOwn(ACTIONS, call.name)) return await browser(call.name, args, ctx);
     if (call.name === 'see_page') return await seePage(args, ctx);
     if (call.name === 'upload') return await upload(args, ctx);
+    if (SCREEN_NAMES.includes(call.name)) return await screenTool(call.name, args, ctx);
     if (call.name === 'read_guide') return readGuide(args, ctx);
     if (call.name === 'remember') {
       if (typeof args.fact !== 'string' || !args.fact.trim()) return fault('remember needs a "fact" text.', { tool: 'remember' });

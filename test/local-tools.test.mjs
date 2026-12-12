@@ -401,3 +401,49 @@ test('a browser tool shows the model the trimmed page and keeps the whole one fo
   assert.match(r.full, /Username/);
   assert.match(r.text, /\[ref=d2\]/);
 });
+
+function fakeScreen() {
+  const calls = [];
+  const ok = (name) => async (...args) => { calls.push([name, ...args]); return { text: `${name} done`, error: false }; };
+  return {
+    calls,
+    look: async () => { calls.push(['look']); return { text: 'The screen is 96 x 48.', error: false, picture: { width: 48, height: 48, url: 'data:image/x-rgb;w=48;h=48;base64,AAAA' }, file: '/x/shot.png' }; },
+    clickText: ok('clickText'), clickAt: ok('clickAt'), type: ok('type'), key: ok('key'), start: ok('start'), run: ok('run'), stop: ok('stop'),
+  };
+}
+const SCREEN_TOOLS = ['screen_start', 'screen_run', 'screen_look', 'screen_click_text', 'screen_click_at', 'screen_type', 'screen_key', 'screen_stop'];
+
+test('the screen tools are offered only in stage b, and only when the run has a screen', () => {
+  const has = (defs) => SCREEN_TOOLS.filter((n) => names(defs).includes(n));
+  assert.deepEqual(has(toolDefs({ servers: {}, stage: 'b', screen: true })), SCREEN_TOOLS);
+  assert.deepEqual(has(toolDefs({ servers: {}, stage: 'b' })), []);
+  assert.deepEqual(has(toolDefs({ servers: {}, stage: 'a', screen: true })), []);
+});
+
+test('each screen tool reaches the screen with its arguments', async () => {
+  const screen = fakeScreen();
+  const c = context({ stage: 'b', screen });
+  const look = await runTool({ name: 'screen_look', args: {} }, c);
+  assert.equal(look.via, 'vscreen');
+  assert.equal(look.picture.width, 48);
+  assert.match(look.full, /\/x\/shot\.png/);
+  await runTool({ name: 'screen_click_text', args: { text: 'Sign in', button: 'right' } }, c);
+  await runTool({ name: 'screen_click_at', args: { x: 5, y: 6 } }, c);
+  await runTool({ name: 'screen_click_at', args: { x: '7', y: '8', button: 'double' } }, c);
+  await runTool({ name: 'screen_type', args: { text: 'hello' } }, c);
+  await runTool({ name: 'screen_key', args: { key: 'Return' } }, c);
+  await runTool({ name: 'screen_run', args: { command: 'app --x' } }, c);
+  await runTool({ name: 'screen_start', args: {} }, c);
+  const stop = await runTool({ name: 'screen_stop', args: {} }, c);
+  assert.equal(stop.text, 'stop done');
+  assert.deepEqual(screen.calls, [['look'], ['clickText', 'Sign in', { button: 'right' }], ['clickAt', 5, 6, { button: undefined }], ['clickAt', 7, 8, { button: 'double' }],
+    ['type', 'hello'], ['key', 'Return'], ['run', 'app --x'], ['start'], ['stop']]);
+});
+
+test('a screen tool without a screen, or in stage a, is an error text', async () => {
+  const none = await runTool({ name: 'screen_look', args: {} }, context({ stage: 'b' }));
+  assert.equal(none.error, true);
+  assert.match(none.text, /no desktop screen in this run/);
+  const a = await runTool({ name: 'screen_look', args: {} }, context({ stage: 'a', screen: fakeScreen() }));
+  assert.equal(a.error, true);
+});

@@ -20,6 +20,7 @@ import { startMcp } from './mcp.mjs';
 import { createBook } from './book.mjs';
 import { createJournal } from './journal.mjs';
 import { emitter } from './emit.mjs';
+import { createScreen } from './screen.mjs';
 import { runRow } from './row.mjs';
 
 const WAIT_MS = 5 * 60000;
@@ -152,6 +153,8 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
     }
   }
   const ctx = { servers, folders: (cfg.folders ?? [join(runDir, 'evidence')]).map(expandHome), guides, journal, cwd: runDir, state: {}, stage, checkout: cfg.checkout ?? null, evidenceDir: join(runDir, 'evidence'), ...(cfg.cap ? { cap: cfg.cap } : {}) };
+  // The desktop app's screen, through the checklist's own kit, when the run has one.
+  if (stage === 'b' && cfg.kit && existsSync(expandHome(cfg.kit))) ctx.screen = createScreen({ kit: expandHome(cfg.kit), cwd: cfg.checkout ?? runDir, ...(cfg.tesseract ? { tesseract: cfg.tesseract } : {}) });
   const limits = (id) => ({
     minutes: Math.max(cfg.rowMinutes ?? 60, settings.timeLimits?.[id] ?? settings.timeLimits?.default ?? 0),
     steps: cfg.maxSteps ?? 80,

@@ -63,7 +63,7 @@ function forModel(messages, maxChars = DEFAULT_CHARS) {
 // tool: what runs a tool call. Tests pass a stand-in.
 export async function runRow({ id, step, passWhen, rules, sectionNote = '', model, ctx, help, limits, emit, now = Date.now, tool = runTool }) {
   ctx.rowId = id;
-  const tools = toolDefs({ servers: ctx.servers, stage: ctx.stage });
+  const tools = toolDefs({ servers: ctx.servers, stage: ctx.stage, screen: Boolean(ctx.screen) });
   // Stage b has the tools a NEEDS-STAGE-B row was waiting for, so that score is gone there.
   const scores = ctx.stage === 'b' ? SCORES.filter((x) => x !== 'NEEDS-STAGE-B') : SCORES;
   const messages = [
