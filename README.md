@@ -115,6 +115,7 @@ The settings are `run.agents.local` in the checklist's `settings.json`:
 | `rowMinutes` | The least time a row may take. The default is 60, because a small model is slow. |
 | `thinkTokens`, `maxSteps` | How much the model may think before each step, and the most steps a row may take. |
 | `guides` | Folders of guides the model may read with its `read_guide` tool. |
+| `context` | Headings of the checklist whose text goes to the model with every row, such as the part that names the install folder and ports. |
 | `preflight` | `true` has the model do the checklist's "Before each run" part first, without a score. |
 
 `ti probe local` starts the engine, checks that the address lists the model, asks the model for one
@@ -132,6 +133,9 @@ What the program does to help a small model, each a switch under `help`:
 - It keeps a short journal of facts between rows (`notes.txt` in the run folder).
 - It does not run the same call a third time, and says so when a result comes back the same three times.
 - It asks for the proof before it accepts the first PASS of a row.
+
+After each row the program looks at what docker runs. If the row started containers from outside the run's
+folders, the row is a FAIL whatever the model scored, and the run stops there. The containers are left for you.
 
 A row the model cannot do with stage A's tools is scored `BLOCKED by stage A (<what is missing>)`.
 For each row the program writes `evidence/<row>-steps.md`: every step the model took and what came

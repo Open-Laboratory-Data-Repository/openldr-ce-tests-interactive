@@ -87,6 +87,9 @@
         "rowMinutes": 60,
         "thinkTokens": 600,
         "preflight": false,
+        "context": [
+          "How a run works"
+        ],
         "guides": [
           "{{CHECKOUT}}/apps/web/src/docs/0.1.8/en",
           "{{CHECKOUT}}/docs/testing/fixtures"

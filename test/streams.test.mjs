@@ -188,7 +188,7 @@ test('the local tester settings take their defaults and the run\'s own values', 
   assert.deepEqual(d, {
     url: 'http://h/v1/chat/completions', keyFile: null, model: 'm', stage: 'a', thinkTokens: 600, rowMinutes: 60, maxSteps: 80,
     help: { noEarlyGiveUp: true, repeatStop: true, proof: true }, mcpServers: base.mcpServers, folders: ['/runs/r1/evidence', '/runs/r1/checkout', '/home/u/cu-test'],
-    guides: [], checkout: '/runs/r1/checkout', rootIds: ['A1'], rows: ['A1'], sectionNote: 'n', preflight: false,
+    guides: [], checkout: '/runs/r1/checkout', rootIds: ['A1'], rows: ['A1'], sectionNote: 'n', preflight: false, context: [],
   });
   const o = local.localSettings({ ...base, model: 'other', a: { model: 'm', url: 'u', keyFile: '~/k', thinkTokens: 0, rowMinutes: 90, maxSteps: 40, help: { proof: false }, guides: ['{{CHECKOUT}}/docs'], preflight: true } });
   assert.equal(o.model, 'other');

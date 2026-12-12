@@ -180,3 +180,56 @@ test('a refusal to admit the row ends the section without a score', async (t) =>
   assert.equal(m.requests.length, 0);
   assert.match(out, /run is paused/);
 });
+
+// From the first real run: Gemma installed OpenLDR on ports 80 and 443 in the run folder, because a row
+// gives it only the row, and nothing checked what the row left behind.
+test('the parts of the checklist that hold for every row go to the model with each row', async (t) => {
+  const checklist = `${smoke}\n## How a run works\n\n- Every install uses --dir ~/cu-test/site and port 8081.\n\n## Something else\n\nNot for the model.\n`;
+  const r = await section(t, [fin('PASS')], { rows: ['A1'], settings: { context: ['How a run works'] }, folder: { checklist } });
+  assert.equal(r.code, 0, r.err);
+  const system = r.m.requests[0].messages[0].content;
+  assert.match(system, /What the checklist says about every run/);
+  assert.match(system, /--dir ~\/cu-test\/site and port 8081/);
+  assert.doesNotMatch(system, /Not for the model/);
+});
+
+function fakeDocker(dir, lists) {
+  // Prints one list per call: "project<TAB>working dir" lines.
+  const bin = join(dir, 'fake-docker.mjs');
+  writeFileSync(join(dir, 'docker-calls.json'), JSON.stringify({ n: 0, lists }));
+  writeFileSync(bin, `#!${process.execPath}
+import { readFileSync, writeFileSync } from 'node:fs';
+const f = ${JSON.stringify(join(dir, 'docker-calls.json'))};
+const s = JSON.parse(readFileSync(f, 'utf8'));
+process.stdout.write((s.lists[Math.min(s.n, s.lists.length - 1)] ?? []).join('\\n') + '\\n');
+s.n += 1; writeFileSync(f, JSON.stringify(s));
+`, { mode: 0o755 });
+  return bin;
+}
+
+test('a row that starts containers outside the run folders is a FAIL and stops the run', async (t) => {
+  const d = tmp();
+  const bin = fakeDocker(d, [['dev\t/home/u/dev'], ['dev\t/home/u/dev', 'openldr-1\t/home/u/elsewhere/openldr']]);
+  const r = await section(t, [sh('echo installed'), fin('PASS', 'the installer finished')], { rows: ['A2', 'A3'], settings: { dockerBin: bin, rootIds: [] }, folder: { scored: { A1: 'PASS' } } });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.scores.get('A2').score, /^FAIL: the row started containers outside the folders of this run \(openldr-1 in \/home\/u\/elsewhere\/openldr\)/);
+  assert.ok(!r.scores.get('A3')?.score, 'A3 was not tried');
+  assert.match(stoppedAt(r.md), /A2 .*outside the folders of this run/);
+  assert.match(readFileSync(join(r.dir, 'evidence', 'A2-steps.md'), 'utf8'), /the installer finished/);
+});
+
+test('containers inside the run folders, or there before the run, are fine', async (t) => {
+  const d = tmp();
+  const dirOf = (r) => r;
+  const m = await fakeModel([sh('echo ok'), fin('PASS')]);
+  t.after(() => m.close());
+  const dir = runFolder({ rows: ['A2'], scored: { A1: 'PASS' } });
+  const bin = fakeDocker(d, [['dev\t/home/u/dev'], ['dev\t/home/u/dev', `site-1\t${join(dir, 'evidence', 'site')}`]]);
+  writeFileSync(join(dir, 'local-A.json'), JSON.stringify({ url: m.url, keyFile: null, model: 'x', help: helpOff, mcpServers: {}, folders: [join(dir, 'evidence')], guides: [], rootIds: [], rows: ['A2'], retryMs: 0, dockerBin: bin }));
+  const child = spawn(process.execPath, [mainPath], { env: { ...process.env, TI_RUN: dir, TI_ATTEMPT: 'A-1', TI_LOCAL: join(dir, 'local-A.json') } });
+  child.stdin.end('x');
+  const code = await new Promise((done) => child.on('close', done));
+  assert.equal(code, 0);
+  assert.equal(readScores(readFileSync(join(dir, 'results.md'), 'utf8')).get('A2').score, 'PASS');
+  void dirOf;
+});

@@ -6,6 +6,7 @@
 //   stdout: one JSON line per step, in the shape of Codex's stream
 //   exit: 0 the section ended in order, 1 a fault of this program, 3 the model's address is down
 import { readFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -25,14 +26,38 @@ const WAIT_MS = 5 * 60000;
 const NOT_PASSED = ['fail', 'bug', 'blocked'];
 const helpAllOn = { noEarlyGiveUp: true, repeatStop: true, proof: true };
 
-// The text of the checklist's "Before each run" part, or '' when it has none.
-export function preflightText(md) {
+// The text under one "## " heading of the checklist, or '' when it has none.
+export function partText(md, heading) {
   const lines = md.split('\n');
-  const start = lines.findIndex((l) => /^## Before each run\b/.test(l));
+  const start = lines.findIndex((l) => l.startsWith('## ') && l.slice(3).trim().startsWith(heading));
   if (start < 0) return '';
   const rest = lines.slice(start + 1);
   const end = rest.findIndex((l) => l.startsWith('## '));
   return (end < 0 ? rest : rest.slice(0, end)).join('\n').trim();
+}
+
+// The text of the checklist's "Before each run" part, or '' when it has none.
+export const preflightText = (md) => partText(md, 'Before each run');
+
+// The compose projects docker knows, each with the folder it was started from. Empty when docker cannot say.
+export function composeProjects(bin = 'docker') {
+  try {
+    const out = execFileSync(bin, ['ps', '-a', '--format', '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}'], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const seen = new Map();
+    for (const line of out.split('\n')) {
+      const [project, dir] = line.split('\t');
+      if (project && dir) seen.set(project, dir);
+    }
+    return seen;
+  } catch {
+    return new Map();
+  }
+}
+
+// Projects that are new since "before" and were started from outside every folder of the run.
+export function strayProjects(before, after, folders) {
+  const inside = (dir) => folders.some((f) => dir === f || dir.startsWith(`${f}/`));
+  return [...after].filter(([project, dir]) => !before.has(project) && !inside(dir)).map(([project, dir]) => `${project} in ${dir}`);
 }
 
 // Why a row cannot run: the first row it needs that did not pass. A row blocked by another keeps that cause.
@@ -95,9 +120,13 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
   const help = { ...helpAllOn, ...cfg.help };
   const guides = (cfg.guides ?? []).map(expandHome);
   const own = join(runDir, 'local-rules.md');
+  // The parts of the checklist that hold for every row (the install folder and ports, what a tester may do)
+  // go with the rules: a row alone does not say them.
+  const context = (cfg.context ?? []).map((h) => partText(checklistText, h)).filter(Boolean).join('\n\n');
   const rules = readFileSync(existsSync(own) ? own : fileURLToPath(new URL('./rules.md', import.meta.url)), 'utf8')
     .replaceAll('{{GUIDES}}', guides.length ? guides.join(', ') : '(this run has no guides)')
-    .replaceAll('{{CHECKOUT}}', cfg.checkout ?? '(this run has no checkout)');
+    .replaceAll('{{CHECKOUT}}', cfg.checkout ?? '(this run has no checkout)')
+    + (context ? `\n\nWhat the checklist says about every run:\n\n${context}\n` : '');
 
   const servers = {};
   for (const [name, s] of Object.entries(cfg.mcpServers ?? {})) {
@@ -153,6 +182,7 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
       }
 
       ctx.state.startPage = null;
+      const projectsBefore = composeProjects(cfg.dockerBin);
       let waits = 0;
       const timer = setInterval(() => { waits += 1; book.wait(id, `the tester is still on this row (${waits * 5} minutes)`); }, WAIT_MS);
       let out;
@@ -164,13 +194,18 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
       book.evidence(id, 'steps.md', stepsFile(id, out));
       if (ctx.state.startPage) book.evidence(id, 'start.md', ctx.state.startPage);
       const stageB = /^NEEDS-STAGE-B:\s*(.*)$/.exec(out.score);
-      const score = stageB ? `BLOCKED by stage A (${stageB[1] || 'needs a tool stage A does not have'})` : out.score;
+      // What the row left behind is checked before its score stands: containers started from outside the
+      // folders of this run are the tester's mistake, whatever it scored itself, and the run stops there.
+      const stray = strayProjects(projectsBefore, composeProjects(cfg.dockerBin), ctx.folders);
+      const score = stray.length
+        ? `FAIL: the row started containers outside the folders of this run (${stray.join(', ')}). They were left as they are`
+        : stageB ? `BLOCKED by stage A (${stageB[1] || 'needs a tool stage A does not have'})` : out.score;
       book.end(id, score, { via: out.via, note: out.note });
       book.where('Last row done', id);
       journal.add(`Row ${id} ended ${score}${out.note ? `: ${out.note}` : ''}`);
       emit.said(`${id}: ${score}`);
 
-      if ((cfg.rootIds ?? checklist.roots).includes(id) && ['fail', 'bug'].includes(scoreKind(score))) {
+      if (stray.length || ((cfg.rootIds ?? checklist.roots).includes(id) && ['fail', 'bug'].includes(scoreKind(score)))) {
         book.stoppedAt(`${id} ${score}`);
         emit.turn();
         return 0;

@@ -37,5 +37,6 @@ export function localSettings({ a, model, dir, values, mcpServers, todo, roots, 
     rows: todo,
     sectionNote,
     preflight: a.preflight === true,
+    context: a.context ?? [],
   };
 }
