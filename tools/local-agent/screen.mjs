@@ -120,7 +120,7 @@ export function createScreen({ kit, tesseract = 'tesseract', cwd, env = {}, sett
       return after('Typed.');
     },
     async key(name) {
-      if (typeof name !== 'string' || !/^[A-Za-z0-9_+]+$/.test(name)) return fail('screen_key needs "key": one key or a combination, such as Return, Escape or ctrl+shift+l.');
+      if (typeof name !== 'string' || !/^[A-Za-z0-9_+]+$/.test(name)) return fail('screen_key needs "key": one key or a combination, such as Return, Escape or ctrl+a.');
       const r = await call(['key', name]);
       if (r.code !== 0) return fail(said(r) || 'The key press failed.');
       return after(`Pressed ${name}.`);

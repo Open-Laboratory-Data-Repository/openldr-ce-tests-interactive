@@ -65,7 +65,7 @@ export function toolDefs({ servers = {}, stage = 'a', screen = false } = {}) {
       fn('screen_click_text', 'Click a word or words from the list screen_look gave. Returns the screen after it.', { text: str('The words, as the list shows them.'), button }, ['text']),
       fn('screen_click_at', 'Click a place on the screen, for what has no words, such as an icon. Returns the screen after it.', { x: { type: 'integer', description: 'Pixels from the left.' }, y: { type: 'integer', description: 'Pixels from the top.' }, button }, ['x', 'y']),
       fn('screen_type', 'Type text where the cursor is on that screen. Click into the field first.', { text: str('The text to type.') }, ['text']),
-      fn('screen_key', 'Press a key or a combination on that screen, such as Return, Escape, Tab or alt+F4.', { key: str('The key name.') }, ['key']),
+      fn('screen_key', 'Press a key or a combination on that screen, such as Return, Escape, Tab or ctrl+a.', { key: str('The key name.') }, ['key']),
       fn('screen_stop', 'Stop the screen and what was started on it.'),
     );
   }
@@ -201,13 +201,14 @@ function pickBrowser(args, ctx, tool) {
 }
 
 // The first call to a browser in a row saves a named snapshot: the run page finds the row's clicks after it.
-async function markRow({ server, state, second }, ctx) {
+async function markRow({ server, state }, ctx) {
   const first = Boolean(ctx.rowId) && state.markedRow !== ctx.rowId;
   if (first) {
     state.markedRow = ctx.rowId;
     state.startPage = null;
     state.pictures = 0;
-    await server.call('browser_snapshot', { filename: `${ctx.rowId}-start${second ? '-2' : ''}.md` });
+    // The same file name in both browsers: each has its own folder, and the click log reads this name only.
+    await server.call('browser_snapshot', { filename: `${ctx.rowId}-start.md` });
   }
   return first;
 }
@@ -264,12 +265,19 @@ export function trimPage(text) {
     tree.push(body[i]);
   }
   const dialogs = [];
+  // Messages beside a dialog (a toast, an alert) stay: a failed save says so there, not in the dialog.
+  const messages = [];
   for (let i = 0; i < tree.length; i += 1) {
-    if (!/^\s*- (dialog|alertdialog)\b/.test(tree[i])) continue;
     const end = under(tree, i);
-    if (end > i) dialogs.push(...tree.slice(i, end + 1).map((l) => l.slice(indent(tree[i]))));
-    i = end;
+    if (/^\s*- (dialog|alertdialog)\b/.test(tree[i])) {
+      if (end > i) dialogs.push(...tree.slice(i, end + 1).map((l) => l.slice(indent(tree[i]))));
+      i = end;
+    } else if (/^\s*- (region|alert|status|log)\b/.test(tree[i])) {
+      if (end > i || /: \S/.test(tree[i])) messages.push(...tree.slice(i, end + 1).map((l) => l.slice(indent(tree[i]))));
+      i = end;
+    }
   }
+  if (dialogs.length) dialogs.push(...messages);
   return [
     ...lines.slice(0, open),
     ...(dialogs.length ? ['A dialog is open. Only the dialog is shown: (close it to see the rest of the page)'] : []),
@@ -395,6 +403,11 @@ async function screenTool(name, args, ctx) {
   const base = { tool: name, toolArgs: args };
   if (ctx.stage !== 'b' || !ctx.screen) return fault('There is no desktop screen in this run.', base);
   const s = ctx.screen;
+  if (name === 'screen_run' && typeof args.command === 'string') {
+    // The kit starts whatever program it is given, so the command passes the shell's own guard first.
+    const ok = allowed(args.command, { folders: ctx.folders ?? [], cwd: ctx.cwd });
+    if (!ok.ok) return result({ ...base, text: `Not run: ${ok.why}.`, full: `Not run: ${ok.why}.`, error: true, refused: true });
+  }
   const r = await ({
     screen_start: () => s.start(),
     screen_run: () => s.run(args.command),

@@ -303,8 +303,9 @@ test('the browser argument sends a page tool to the second browser, with its own
   assert.match(first.text, /about:blank/);
   assert.match(second.text, /localhost:1\/second/);
   assert.match(first.text, /A1-start\.md/);
-  assert.match(second.text, /A1-start-2\.md/);
-  assert.doesNotMatch(first.text, /start-2/);
+  // The same marker name in both: the click log reads only <row>-start.md, and each browser has its own folder.
+  assert.match(second.text, /browser_snapshot \{"filename":"A1-start\.md"\}/);
+  assert.doesNotMatch(second.text, /start-2/);
   const third = await runTool({ name: 'look', args: { browser: '3' } }, c);
   assert.equal(third.error, true);
   assert.match(third.text, /"1" or "2"/);
@@ -464,4 +465,42 @@ test('upload also takes a file from a folder the settings name', async (t) => {
   const still = await runTool({ name: 'upload', args: { paths: ['/etc/passwd'] } }, c);
   assert.equal(still.error, true);
   assert.ok(still.text.includes(extra), 'the refusal names the folders that are allowed');
+});
+
+test('with a dialog open, a message beside it (a toast, an alert) is still shown', () => {
+  const page = PAGE([
+    '- generic [ref=e1]:',
+    '  - button "Behind" [ref=e2]',
+    '- region "Notifications alt+T":',
+    '  - list:',
+    '    - listitem [ref=e50]: Could not save the mapping',
+    '- alert [ref=e60]: Session ends soon',
+    '- region "Empty"',
+    '- dialog "Map facility" [ref=e40]:',
+    '  - button "Save" [ref=e43]',
+  ]);
+  const out = trimPage(page);
+  assert.match(out, /Only the dialog is shown/);
+  assert.match(out, /- dialog "Map facility" \[ref=e40\]:\n  - button "Save" \[ref=e43\]/);
+  assert.match(out, /- region "Notifications alt\+T":\n  - list:\n    - listitem \[ref=e50\]: Could not save the mapping/);
+  assert.match(out, /- alert \[ref=e60\]: Session ends soon/);
+  assert.doesNotMatch(out, /Behind|Empty/);
+});
+
+test('screen_run goes through the same guard as the shell', async () => {
+  const screen = fakeScreen();
+  const c = context({ stage: 'b', screen });
+  for (const command of ['pkill -f node', 'sudo reboot', 'rm -rf /home/someone/Projects', 'docker rm -f x']) {
+    const r = await runTool({ name: 'screen_run', args: { command } }, c);
+    assert.equal(r.refused, true, command);
+    assert.match(r.text, /^Not run/);
+  }
+  assert.deepEqual(screen.calls, []);
+  await runTool({ name: 'screen_run', args: { command: 'app --x' } }, c);
+  assert.deepEqual(screen.calls, [['run', 'app --x']]);
+});
+
+test('no tool text of the screen names a key that a checklist row tests', () => {
+  const text = JSON.stringify(toolDefs({ servers: {}, stage: 'b', screen: true })) + readFileSync(fileURLToPath(new URL('../tools/local-agent/screen.mjs', import.meta.url)), 'utf8');
+  assert.doesNotMatch(text, /ctrl\+shift\+l|alt\+F4/i);
 });

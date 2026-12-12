@@ -97,8 +97,8 @@ test('a click by position is checked against the screen, and the button is chose
 test('typing and keys go to the kit as given; a key name is checked', async () => {
   const { s, calls } = screen();
   await s.type('hello world; rm -rf /');
-  await s.key('ctrl+shift+l');
-  assert.deepEqual(calls().filter((c) => c[0] !== 'shot'), [['type', 'hello world; rm -rf /'], ['key', 'ctrl+shift+l']]);
+  await s.key('ctrl+a');
+  assert.deepEqual(calls().filter((c) => c[0] !== 'shot'), [['type', 'hello world; rm -rf /'], ['key', 'ctrl+a']]);
   const bad = await s.key('Return; reboot');
   assert.equal(bad.error, true);
   assert.equal(calls().filter((c) => c[0] === 'key').length, 1);
