@@ -41,7 +41,7 @@ export function ensureKey(keyFile) {
 // a: the checklist's run.agents.local. Returns { pid, owner }, or null when the settings name no start
 // command (the operator runs the engine).
 export async function startEngine(a, {
-  stateDir, base = process.env, availableKb = memAvailableKb, spawn = nodeSpawn, portTaken = realPortTaken, waitMs = 120000, pollMs = 1000,
+  stateDir, base = process.env, availableKb = memAvailableKb, spawn = nodeSpawn, portTaken = realPortTaken, waitMs = 120000, pollMs = 1000, onSpawn = null,
 } = {}) {
   if (!Array.isArray(a.start) || a.start.length === 0) return null;
   const port = portOf(a.url);
@@ -78,6 +78,8 @@ export async function startEngine(a, {
   const lastLog = () => { try { return readFileSync(logPath, 'utf8').slice(-600).trim(); } catch { return ''; } };
   if (exited) throw new Error(`the model engine stopped before it answered (${exited}): ${lastLog()}`);
   const handle = { pid: child.pid, owner: ownerNow({ pid: child.pid }) };
+  // Told at once, so a caller killed while the engine loads has already saved who to stop.
+  if (onSpawn) onSpawn(handle);
   child.unref();
   const end = Date.now() + waitMs;
   for (;;) {
@@ -97,10 +99,11 @@ export async function startEngine(a, {
 // Stops the engine this module started, and only while that PID is still the same process.
 export async function stopEngine(handle, { kill = (pid, sig) => process.kill(pid, sig), alive = ownerAlive, waitMs = 10000 } = {}) {
   if (!handle || !alive(handle.owner)) return;
-  try { kill(handle.pid, 'SIGTERM'); } catch { return; }
+  // The engine leads its own process group (it was started detached), so the group is signalled.
+  try { kill(-handle.pid, 'SIGTERM'); } catch { return; }
   const end = Date.now() + waitMs;
   while (alive(handle.owner)) {
-    if (Date.now() > end) { try { kill(handle.pid, 'SIGKILL'); } catch { /* gone */ } break; }
+    if (Date.now() > end) { try { kill(-handle.pid, 'SIGKILL'); } catch { /* gone */ } break; }
     await sleep(100);
   }
   for (let i = 0; i < 20 && alive(handle.owner); i += 1) await sleep(100);

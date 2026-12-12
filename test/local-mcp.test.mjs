@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startMcp } from '../tools/local-agent/mcp.mjs';
 import { tmp } from './helpers.mjs';
@@ -73,4 +74,16 @@ test('the given env reaches the server and the parent env is kept', async (t) =>
   const m = await start({ FAKE_MCP_FLAG: join(tmp(), 'never') });
   t.after(() => m.close());
   assert.equal((await m.call('echo', { text: 'ok' })).text, 'ok');
+});
+
+test('a call the server died in is not sent again', async (t) => {
+  const m = await start();
+  t.after(() => m.close());
+  const file = join(tmp(), 'calls.txt');
+  const r = await m.call('mark_die', { file });
+  assert.equal(r.error, true);
+  assert.match(r.text, /server stopped during this call/);
+  assert.match(r.text, /Check what it did before you repeat it/);
+  assert.equal(readFileSync(file, 'utf8'), 'called\n');
+  assert.deepEqual(await m.call('echo', { text: 'again' }), { text: 'again', error: false });
 });

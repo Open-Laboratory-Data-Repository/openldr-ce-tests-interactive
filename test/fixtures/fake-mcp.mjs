@@ -4,7 +4,7 @@
 // Set FAKE_MCP_FLAG to a file path: "die" with { forever: true } makes that file, and a start that
 // finds it exits at once. That is how a test makes a server that cannot come back.
 import { createInterface } from 'node:readline';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync, appendFileSync } from 'node:fs';
 
 const flag = process.env.FAKE_MCP_FLAG;
 if (flag && existsSync(flag)) process.exit(1);
@@ -12,7 +12,7 @@ if (flag && existsSync(flag)) process.exit(1);
 const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
 const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
 
-const names = ['echo', 'die', 'slow', 'big', 'search_commands', 'describe_command', 'run_command',
+const names = ['echo', 'die', 'mark_die', 'slow', 'big', 'search_commands', 'describe_command', 'run_command',
   'browser_navigate', 'browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_snapshot'];
 
 const page = { url: 'about:blank', log: [] };
@@ -36,6 +36,7 @@ function call(name, args) {
     if (args.forever && flag) writeFileSync(flag, 'dead');
     process.exit(1);
   }
+  if (name === 'mark_die') { appendFileSync(args.file, 'called\n'); process.exit(1); }
   if (name === 'slow') return null;
   if (name === 'search_commands') return text(`found: users list (query ${args.query})`);
   if (name === 'describe_command') return text(`usage of ${args.path}`);

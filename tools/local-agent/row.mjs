@@ -4,6 +4,8 @@ import { ask } from './model.mjs';
 import { toolDefs, runTool } from './tools.mjs';
 
 const OLD_RESULT = 350;
+// About 15,000 tokens of conversation, which leaves room in a 32,768-token context for the tools and the answer.
+const DEFAULT_CHARS = 60000;
 const EARLY = 8;
 const SCORES = ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B'];
 
@@ -28,11 +30,25 @@ function firstMessage({ id, step, passWhen, sectionNote, notes }) {
 }
 
 // Every tool result but the newest is cut: the model has read it, and the room is needed.
-function forModel(messages) {
+// When the whole still passes maxChars, the oldest steps go, and a line says so. The rules and the row stay.
+const REMOVED = { role: 'user', content: '[The earlier steps were removed to save room. Your notes and the latest steps are below.]' };
+const sizeOf = (list) => list.reduce((n, m) => n + (m.content ?? '').length, 0);
+function forModel(messages, maxChars = DEFAULT_CHARS) {
   const last = messages.findLastIndex((m) => m.role === 'tool');
-  return messages.map((m, i) => (m.role === 'tool' && i !== last && m.content.length > OLD_RESULT
+  const cut = messages.map((m, i) => (m.role === 'tool' && i !== last && m.content.length > OLD_RESULT
     ? { ...m, content: `${m.content.slice(0, OLD_RESULT)}\n[older result removed to save room]` }
     : m));
+  if (sizeOf(cut) <= maxChars) return cut;
+  const head = cut.slice(0, 2);
+  let tail = cut.slice(2);
+  while (tail.length > 2 && sizeOf(head) + sizeOf(tail) + REMOVED.content.length > maxChars) {
+    // Drop one whole step: an assistant message and the answers that follow it.
+    let n = 1;
+    while (n < tail.length && tail[n].role !== 'assistant') n += 1;
+    if (n >= tail.length) break;
+    tail = tail.slice(n);
+  }
+  return [...head, REMOVED, ...tail];
 }
 
 export async function runRow({ id, step, passWhen, rules, sectionNote = '', model, ctx, help, limits, emit, now = Date.now }) {
@@ -57,7 +73,14 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', mode
     if (counts.steps >= limits.steps) return done('FAIL: ran out of steps', '');
     if (now() - began > limits.minutes * 60000) return done('FAIL: ran out of time', '');
 
-    const r = await ask({ ...model, messages: forModel(messages), tools });
+    let r;
+    try {
+      r = await ask({ ...model, messages: forModel(messages, limits.chars), tools });
+    } catch (e) {
+      // The address is up but will not take this request (too long, or malformed). The row ends; the run goes on.
+      if (e.status === 400 || e.status === 413 || e.status === 422) return done(`FAIL: ${String(e.message).split('\n')[0].slice(0, 200)}`, '');
+      throw e;
+    }
     counts.steps += 1;
     emit.said(r.text);
 

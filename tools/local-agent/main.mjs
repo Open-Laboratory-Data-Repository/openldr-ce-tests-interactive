@@ -107,7 +107,7 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
       emit.said(`The tool server ${name} did not start: ${e.message}`);
     }
   }
-  const ctx = { servers, folders: (cfg.folders ?? [runDir]).map(expandHome), guides, journal, cwd: runDir, state: {}, ...(cfg.cap ? { cap: cfg.cap } : {}) };
+  const ctx = { servers, folders: (cfg.folders ?? [join(runDir, 'evidence')]).map(expandHome), guides, journal, cwd: runDir, state: {}, ...(cfg.cap ? { cap: cfg.cap } : {}) };
   const limits = (id) => ({
     minutes: Math.max(cfg.rowMinutes ?? 60, settings.timeLimits?.[id] ?? settings.timeLimits?.default ?? 0),
     steps: cfg.maxSteps ?? 80,

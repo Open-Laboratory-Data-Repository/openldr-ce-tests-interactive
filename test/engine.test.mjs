@@ -103,3 +103,20 @@ test('a process that is no longer the one started is not signalled', async () =>
   await stopEngine({ pid: mine.pid, owner: { ...mine, start: mine.start + 1 } }, { kill: (pid, sig) => sent.push([pid, sig]) });
   assert.deepEqual(sent, []);
 });
+
+test('the engine is reported as soon as it is spawned, before it answers', async () => {
+  const { a, dir } = await agent({ start: [process.execPath, '-e', 'setInterval(() => {}, 1000)'] });
+  let seen = null;
+  await assert.rejects(startEngine(a, { ...opts(dir), waitMs: 300, onSpawn: (h) => { seen = { ...h, aliveThen: ownerAlive(h.owner) }; } }), /did not answer/);
+  assert.equal(seen.aliveThen, true);
+  assert.equal(Number.isInteger(seen.pid), true);
+  assert.equal(ownerAlive(seen.owner), false);
+});
+
+test('stopping the engine signals its whole process group', async () => {
+  const sent = [];
+  let alive = true;
+  const mine = ownerNow();
+  await stopEngine({ pid: mine.pid, owner: mine }, { kill: (pid, sig) => { sent.push([pid, sig]); alive = false; }, alive: () => alive });
+  assert.deepEqual(sent, [[-mine.pid, 'SIGTERM']]);
+});

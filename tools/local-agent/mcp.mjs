@@ -83,16 +83,21 @@ export async function startMcp({ command, args = [], env = {} }) {
     },
     // Never throws for a server fault: the model gets a text it can read.
     async call(name, toolArgs = {}, { timeoutMs = 600000 } = {}) {
-      for (let n = 0; n < 2; n += 1) {
-        try {
-          if (conn.dead) conn = await connect(spec);
-          return await attempt(name, toolArgs, timeoutMs);
-        } catch (e) {
-          if (e instanceof Late) return { text: `the tool gave ${e.message}`, error: true };
-          if (n === 1 || !(e instanceof Stopped)) return { text: `the tool's server stopped: ${e.message}`, error: true };
-        }
+      // A server found dead before the call is started again, once. A call the server died in is never
+      // sent again: it may already have done its work.
+      try {
+        if (conn.dead) conn = await connect(spec);
+      } catch (e) {
+        return { text: `the tool's server stopped: ${e.message}`, error: true };
       }
-      return { text: "the tool's server stopped", error: true };
+      try {
+        return await attempt(name, toolArgs, timeoutMs);
+      } catch (e) {
+        if (e instanceof Late) return { text: `the tool gave ${e.message}`, error: true };
+        if (!(e instanceof Stopped)) return { text: `the tool's server stopped: ${e.message}`, error: true };
+        try { conn = await connect(spec); } catch { /* the next call says so */ }
+        return { text: `the tool's server stopped during this call (${e.message}). The call was not sent again. Check what it did before you repeat it.`, error: true };
+      }
     },
     close() { return shut(conn); },
   };

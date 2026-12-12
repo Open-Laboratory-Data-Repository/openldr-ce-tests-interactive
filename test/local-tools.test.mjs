@@ -191,3 +191,16 @@ test('an unknown tool or a missing argument is an error text, not a throw', asyn
   assert.equal(r.error, true);
   assert.match(r.text, /command/);
 });
+
+test('the shell cannot change the scores or the log of its own run', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'results.md'), '| A3 |  |\n');
+  mkdirSync(join(dir, 'evidence'));
+  const ctx = { servers: {}, folders: [join(dir, 'evidence')], guides: [], journal: createJournal(join(dir, 'notes.txt')), cwd: dir, rowId: 'A1', state: {} };
+  const bad = await runTool({ name: 'shell', args: { command: "sed -i 's/| A3 |  |/| A3 | PASS |/' results.md" } }, ctx);
+  assert.equal(bad.refused, true);
+  assert.equal(readFileSync(join(dir, 'results.md'), 'utf8'), '| A3 |  |\n');
+  const ok = await runTool({ name: 'shell', args: { command: 'echo hi > evidence/A1-x.txt && cat evidence/A1-x.txt' } }, ctx);
+  assert.equal(ok.refused, false);
+  assert.match(ok.text, /^hi\n/);
+});

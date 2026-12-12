@@ -141,7 +141,7 @@ async function drive({ dir, id, agent, home, owner, keepRaw, watch = false, root
       try {
         const left = readRunOrNull(dir)?.engine ?? null;
         if (left) await deps.stopEngine(left);
-        engine = await deps.startEngine(a, { stateDir: home });
+        engine = await deps.startEngine(a, { stateDir: home, onSpawn: (h) => { engine = h; writeRun(dir, { engine: h }); } });
         writeRun(dir, { engine });
       } catch (e) {
         const why = `the model engine could not start: ${String(e.message ?? e).split('\n')[0]}`;

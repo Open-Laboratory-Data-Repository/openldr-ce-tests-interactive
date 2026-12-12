@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, basename } from 'node:path';
+import { homedir } from 'node:os';
 import { allowed } from './shell-guard.mjs';
 
 const BROWSER = 'cu-browser';
@@ -73,7 +74,9 @@ function headTail(text) {
 
 function runShell(command, { cwd, shellSecs }) {
   return new Promise((done) => {
-    const child = spawn('bash', ['-lc', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Not a login shell: the operator's profile would print into every result. Their own programs folder is added by hand.
+    const env = { ...process.env, PATH: [join(homedir(), '.local/bin'), process.env.PATH ?? ''].join(':') };
+    const child = spawn('bash', ['-c', command], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let late = false;
     const take = (c) => { if (out.length < 5_000_000) out += c; };
@@ -90,7 +93,7 @@ async function shell(args, ctx) {
   const command = args.command;
   if (typeof command !== 'string' || !command.trim()) return fault('shell needs a "command" text.', { tool: 'shell' });
   const base = { tool: 'shell', toolArgs: { command }, via: /(^|\/)openldr$/.test(command.trim().split(/\s+/)[0]) ? 'CLI' : 'shell' };
-  const ok = allowed(command, { folders: ctx.folders ?? [] });
+  const ok = allowed(command, { folders: ctx.folders ?? [], cwd: ctx.cwd });
   if (!ok.ok) return result({ ...base, text: `Not run: ${ok.why}.`, full: `Not run: ${ok.why}.`, error: true, refused: true, via: '' });
   const shellSecs = ctx.shellSecs ?? 900;
   const { out, code, late } = await runShell(command, { cwd: ctx.cwd, shellSecs });

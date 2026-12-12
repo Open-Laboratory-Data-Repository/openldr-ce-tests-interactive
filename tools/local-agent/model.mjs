@@ -43,7 +43,7 @@ async function once({ url, key, body, timeoutMs }) {
   }
   if (res.status >= 500) throw new ModelDown(`the model's address answered ${res.status}`);
   const text = await res.text();
-  if (!res.ok) throw new Error(`the model's address refused the request (${res.status}): ${text.slice(0, 300)}`);
+  if (!res.ok) throw Object.assign(new Error(`the model's address refused the request (${res.status}): ${text.slice(0, 300)}`), { status: res.status });
   try {
     return JSON.parse(text);
   } catch {

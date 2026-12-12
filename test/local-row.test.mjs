@@ -145,3 +145,28 @@ test('every printed line is one the page can read', async (t) => {
   assert.ok(results.some((e) => e.error === true));
   for (const l of lines) assert.ok(l.endsWith('\n') && !l.slice(0, -1).includes('\n'));
 });
+
+test('a request the address refuses as too long ends the row as a FAIL, not the run', async (t) => {
+  const { out } = await row(t, [sh('echo one'), { status: 400 }]);
+  assert.match(out.score, /^FAIL: the model's address refused the request \(400\)/);
+  assert.equal(out.counts.steps, 1);
+});
+
+test('a refused key still ends the program', async (t) => {
+  await assert.rejects(row(t, [{ status: 401 }]), /refused the request \(401\)/);
+});
+
+test('a long row stays inside the room the model has', async (t) => {
+  const big = 'printf "%03000d" 7';
+  const script = [...Array.from({ length: 12 }, (_, i) => sh(`${big}; echo ${i}`)), fin('PASS')];
+  const { m, out } = await row(t, script, { limits: { minutes: 60, steps: 80, chars: 6000 } });
+  assert.equal(out.score, 'PASS');
+  for (const body of m.requests) {
+    const size = body.messages.reduce((n, x) => n + (x.content ?? '').length, 0);
+    assert.ok(size <= 6000 + 3200, `request of ${size} characters`);
+    assert.equal(body.messages[0].role, 'system');
+    assert.match(body.messages[1].content, /Run the thing/);
+    assert.notEqual(body.messages[2]?.role, 'tool');
+  }
+  assert.match(JSON.stringify(m.requests.at(-1).messages), /earlier steps were removed/);
+});

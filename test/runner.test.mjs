@@ -1361,7 +1361,8 @@ test('a local tester run starts the program with its settings file', async () =>
   assert.equal(cfg.maxSteps, 80);
   assert.equal(cfg.thinkTokens, 600);
   assert.deepEqual(cfg.help, { noEarlyGiveUp: true, repeatStop: true, proof: true });
-  assert.ok(cfg.folders.includes(dir));
+  assert.ok(cfg.folders.includes(join(dir, 'evidence')));
+  assert.equal(cfg.folders.includes(dir), false, 'the run folder holds the scores: the model may not change it');
   assert.deepEqual(cfg.guides, [join(dir, 'checkout', 'docs')]);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'local-B.json'), 'utf8')).rows, ['B1', 'B2']);
 });

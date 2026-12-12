@@ -1,6 +1,7 @@
 // The local tester: a program of this repo that runs a section with a model served at an OpenAI-style
 // address. It prints Codex-shaped lines, so its stream is read with mapCodex.
 import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { fill } from '../run-folder.mjs';
 import { expandHome } from '../paths.mjs';
 
@@ -27,7 +28,9 @@ export function localSettings({ a, model, dir, values, mcpServers, todo, roots, 
     maxSteps: a.maxSteps ?? DEFAULTS.maxSteps,
     help: { ...HELP, ...a.help },
     mcpServers,
-    folders: [dir, ...lockFolders.map(expandHome)],
+    // What the model's shell may change: the run's evidence and checkout, and the checklist's own folders.
+    // Never the run folder itself, which holds the scores and the log.
+    folders: [join(dir, 'evidence'), join(dir, 'checkout'), ...lockFolders.map(expandHome)],
     guides: (a.guides ?? []).map((g) => expandHome(fill(g, values))),
     checkout: values.CHECKOUT ?? null,
     rootIds: roots,
