@@ -71,8 +71,11 @@ export async function startMcp({ command, args = [], env = {} }) {
   async function attempt(name, toolArgs, timeoutMs) {
     const msg = await conn.request('tools/call', { name, arguments: toolArgs }, timeoutMs);
     if (msg.error) return { text: msg.error.message ?? 'the tool failed', error: true };
-    const parts = (msg.result?.content ?? []).filter((p) => p.type === 'text').map((p) => p.text);
-    return { text: parts.join('\n'), error: Boolean(msg.result?.isError) };
+    const content = msg.result?.content ?? [];
+    const parts = content.filter((p) => p.type === 'text').map((p) => p.text);
+    // Pictures (a screenshot) come back beside the text, as the server sent them: base64 and a type.
+    const images = content.filter((p) => p.type === 'image' && typeof p.data === 'string').map((p) => ({ mimeType: p.mimeType ?? '', data: p.data }));
+    return { text: parts.join('\n'), error: Boolean(msg.result?.isError), images };
   }
 
   return {

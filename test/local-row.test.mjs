@@ -13,7 +13,7 @@ const sh = (command) => ({ call: { name: 'shell', args: { command } } });
 const fin = (score, note = 'because') => ({ call: { name: 'finish', args: { score, note } } });
 const allOff = { noEarlyGiveUp: false, repeatStop: false, proof: false };
 
-async function row(t, script, { help = allOff, limits = { minutes: 60, steps: 80 }, sectionNote = '', seed, now } = {}) {
+async function row(t, script, { help = allOff, limits = { minutes: 60, steps: 80 }, sectionNote = '', seed, now, tool } = {}) {
   const m = await fakeModel(script);
   t.after(() => m.close());
   const dir = tmp();
@@ -24,7 +24,7 @@ async function row(t, script, { help = allOff, limits = { minutes: 60, steps: 80
     id: 'A2', step: 'Run the thing.', passWhen: 'The thing ran.', rules: 'You are the tester.', sectionNote,
     model: { url: m.url, key: 'k', model: 'x', thinkTokens: 0, retryMs: 0 },
     ctx: { servers: {}, folders: [dir], guides: [], journal, cwd: dir, state: {} },
-    help, limits, emit: emitter((s) => lines.push(s)), now,
+    help, limits, emit: emitter((s) => lines.push(s)), now, ...(tool ? { tool } : {}),
   });
   return { out, m, lines, journal };
 }
@@ -169,4 +169,45 @@ test('a long row stays inside the room the model has', async (t) => {
     assert.notEqual(body.messages[2]?.role, 'tool');
   }
   assert.match(JSON.stringify(m.requests.at(-1).messages), /earlier steps were removed/);
+});
+
+// A stand-in tool that returns a picture, as the page and screen tools of stage B do.
+const picture = (side, fill) => ({ width: side, height: side, url: `data:image/x-rgb;w=${side};h=${side};base64,${Buffer.alloc(side * side * 3, fill).toString('base64')}` });
+const see = { call: { name: 'see_page', args: {} } };
+const picTool = (side = 48) => {
+  let n = 0;
+  return async (call) => {
+    if (call.name !== 'see_page') return { text: 'ok', full: 'ok', error: false, via: 'shell' };
+    n += 1;
+    return { text: 'A picture of the page follows.', full: 'A picture of the page follows.', error: false, via: 'browser', picture: picture(side, n) };
+  };
+};
+const REMOVED_STEPS = /earlier steps were removed to save room/;
+
+test('a picture from a tool goes to the model right after the tool result', async (t) => {
+  const { m, out } = await row(t, [see, fin('PASS')], { tool: picTool() });
+  const msgs = m.requests[1].messages;
+  assert.equal(msgs.at(-2).role, 'tool');
+  assert.equal(msgs.at(-2).content, 'A picture of the page follows.');
+  assert.deepEqual(msgs.at(-1), { role: 'user', content: [{ type: 'text', text: 'The picture:' }, { type: 'image_url', image_url: { url: picture(48, 1).url } }] });
+  assert.equal(out.score, 'PASS');
+});
+
+test('only the newest picture stays in the conversation', async (t) => {
+  const { m } = await row(t, [see, see, fin('PASS')], { tool: picTool() });
+  const users = m.requests[2].messages.filter((x) => x.role === 'user');
+  assert.equal(users.at(-2).content, '[an earlier picture was removed to save room]');
+  assert.equal(users.at(-1).content[1].image_url.url, picture(48, 2).url);
+  assert.equal(JSON.stringify(m.requests[2]).includes(picture(48, 1).url), false);
+});
+
+test('a picture counts as 1,200 characters of the conversation, not as its bytes', async (t) => {
+  // 480 x 480 is 921,600 characters of base64: far past the limit if it were counted as text.
+  const { m } = await row(t, [see, see, fin('PASS')], { tool: picTool(480) });
+  assert.doesNotMatch(JSON.stringify(m.requests[2].messages.map((x) => (typeof x.content === 'string' ? x.content : ''))), REMOVED_STEPS);
+  // And it is not free either: with room for 1,000 characters, a picture pushes the oldest step out.
+  const tight = await row(t, [see, see, fin('PASS')], { tool: picTool(), limits: { minutes: 60, steps: 80, chars: 1000 } });
+  assert.match(JSON.stringify(tight.m.requests[2].messages), REMOVED_STEPS);
+  const roomy = await row(t, [see, see, fin('PASS')], { tool: async () => ({ text: 'ok', full: 'ok', error: false, via: 'browser' }), limits: { minutes: 60, steps: 80, chars: 1000 } });
+  assert.doesNotMatch(JSON.stringify(roomy.m.requests[2].messages), REMOVED_STEPS);
 });

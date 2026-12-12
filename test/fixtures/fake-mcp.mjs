@@ -5,6 +5,7 @@
 // finds it exits at once. That is how a test makes a server that cannot come back.
 import { createInterface } from 'node:readline';
 import { existsSync, writeFileSync, appendFileSync } from 'node:fs';
+import { deflateSync, crc32 } from 'node:zlib';
 
 const flag = process.env.FAKE_MCP_FLAG;
 if (flag && existsSync(flag)) process.exit(1);
@@ -13,7 +14,20 @@ const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
 const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
 
 const names = ['echo', 'die', 'mark_die', 'slow', 'big', 'search_commands', 'describe_command', 'run_command',
-  'browser_navigate', 'browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_snapshot'];
+  'browser_navigate', 'browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_snapshot', 'browser_take_screenshot'];
+
+// A 2 x 2 PNG of one colour, as the test browser's screenshot.
+function tinyPng([r, g, b]) {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(4); head.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const tail = Buffer.alloc(4); tail.writeUInt32BE(crc32(body) >>> 0);
+    return Buffer.concat([head, body, tail]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(2, 0); ihdr.writeUInt32BE(2, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const row = Buffer.from([0, r, g, b, r, g, b]);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat([row, row]))), chunk('IEND', Buffer.alloc(0))]);
+}
 
 const page = { url: 'about:blank', log: [] };
 const snapshot = () => [
@@ -44,6 +58,10 @@ function call(name, args) {
   if (name === 'browser_snapshot') {
     if (args.filename) page.log.push(`${name} ${JSON.stringify(args)}`);
     return text(snapshot());
+  }
+  if (name === 'browser_take_screenshot') {
+    page.log.push(`${name} ${JSON.stringify(args)}`);
+    return { content: [{ type: 'text', text: '### Result\nTook the screenshot of the page.' }, { type: 'image', mimeType: 'image/png', data: tinyPng([200, 30, 30]).toString('base64') }], isError: false };
   }
   if (name.startsWith('browser_')) {
     if (name === 'browser_navigate') page.url = args.url;
