@@ -27,6 +27,7 @@ import { bootId, startTime, ownerAlive } from './owner.mjs';
 import { expandHome } from './paths.mjs';
 import * as claudeStream from './streams/claude.mjs';
 import * as codexStream from './streams/codex.mjs';
+import * as localStream from './streams/local.mjs';
 
 const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
 const STATES = {
@@ -320,7 +321,11 @@ export async function runChecklist({
       // A Codex note given in this prompt marks the first row this attempt starts.
       let deliverNote = carry?.note ?? null;
       carry = null;
-      const minutes = sectionMinutes(settings.timeLimits, todo);
+      // The local tester is slow by design: every row gets at least its own floor, and the preflight one more.
+      const localAgent = agent === 'local' ? run.agents.local : null;
+      const rowFloor = localAgent ? (localAgent.rowMinutes ?? localStream.DEFAULTS.rowMinutes) : null;
+      const minutes = sectionMinutes(settings.timeLimits, todo, rowFloor)
+        + (localAgent?.preflight === true && L === checklist.sections[0].letter ? rowFloor : 0);
       // Where this attempt's own progress lines begin: the page counts a START only after it.
       const progressFrom = statSync(logPath, { throwIfNoEntry: false })?.size ?? 0;
       save({ state: 'running', open: { attempt, section: L, rows: todo, progressFrom } });
@@ -339,11 +344,22 @@ export async function runChecklist({
         writeFileSync(mcpFile, `${JSON.stringify(cfg, null, 2)}\n`);
         const c2 = claudeStream.command({ bin: a.bin ?? 'claude', model, mcpConfig: mcpFile, addDirs, allowedTools: run.allowedTools ?? [], permissionMode: a.permissionMode, cwd: dir, resume });
         cmd = { bin: c2.bin, args: c2.args, input: claudeStream.input(prompt) };
+      } else if (agent === 'local') {
+        // The program reads its rows and settings from this file. It keeps no session: a try that ended
+        // mid-row starts that row again. The operator's note reaches it here, since it does not read the prompt.
+        const localFile = join(dir, `local-${L}.json`);
+        writeFileSync(localFile, `${JSON.stringify(localStream.localSettings({
+          a, model, dir, values, mcpServers: cfg.mcpServers, todo, roots: checklist.roots,
+          lockFolders: run.environment?.lock?.folders ?? [],
+          sectionNote: deliverNote?.text ? `A note from the operator: ${deliverNote.text}` : '',
+        }), null, 2)}\n`);
+        const c2 = localStream.command();
+        cmd = { bin: c2.bin, args: c2.args, input: prompt, localFile };
       } else {
         const c2 = codexStream.command({ bin: a.bin ?? 'codex', model, mcpServers: cfg.mcpServers, cwd: dir, resume });
         cmd = { bin: c2.bin, args: c2.args, input: prompt };
       }
-      const env = agentEnv(agent, { home, base, extra: { TI_RUN: dir, TI_ATTEMPT: attempt } });
+      const env = agentEnv(agent, { home, base, extra: { TI_RUN: dir, TI_ATTEMPT: attempt, ...(cmd.localFile ? { TI_LOCAL: cmd.localFile } : {}) } });
       const map = agent === 'claude' ? mapClaude : mapCodex;
       const sessions = [];
 
@@ -661,7 +677,8 @@ export async function runChecklist({
       const exit = exitOf(done);
       st.exits.push(exit);
       st.sessions.push(...sessions.filter((id) => !st.sessions.includes(id)));
-      say(`section ${L} try ${interrupted ? st.tries + 1 : st.tries} end, exit ${exit}`, log);
+      // The local tester exits 3 when the model's address stops answering: a fault of the setup, not a score.
+      say(`section ${L} try ${interrupted ? st.tries + 1 : st.tries} end, exit ${exit}${agent === 'local' && exit === 3 ? ': the model stopped answering' : ''}`, log);
 
       // A row is complete when both its END line and a valid score are there, in either order.
       const after = heal(readOrEmpty(resultsPath), log);

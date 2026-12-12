@@ -96,3 +96,17 @@ test('agentEnv keeps only plain variables and sets the agent home and its loadin
   assert.throws(() => agentEnv('claude', { home: '/h', base, extra: { OPENAI_API_KEY: 'x' } }), /OPENAI_API_KEY is not allowed/);
   assert.throws(() => agentEnv('claude', { home: '/h', base, extra: { CLAUDE_CODE_SIMPLE: '1' } }), /CLAUDE_CODE_SIMPLE is not allowed/);
 });
+
+test('the local tester gets a private folder and no sign-in', () => {
+  const root = tmp();
+  const { dir, env } = prepareHome('local', { root });
+  assert.equal(dir, join(root, 'local'));
+  assert.deepEqual(env, {});
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+});
+
+test('the local tester environment holds the run variables and no config folder of another agent', () => {
+  const env = agentEnv('local', { home: '/h/local', base: { PATH: '/usr/bin', SECRET_KEY: 'x' }, extra: { TI_RUN: '/r', TI_ATTEMPT: 'A-1', TI_LOCAL: '/r/local-A.json' } });
+  assert.deepEqual(env, { PATH: '/usr/bin', TI_RUN: '/r', TI_ATTEMPT: 'A-1', TI_LOCAL: '/r/local-A.json' });
+  assert.throws(() => agentEnv('gemini', { home: '/h' }), /not an agent/);
+});

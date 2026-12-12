@@ -9,6 +9,8 @@ import { expandHome, realPath, isInside } from './paths.mjs';
 export const AGENTS = {
   claude: { file: '.credentials.json', source: '~/.claude/.credentials.json', env: 'CLAUDE_CONFIG_DIR', controls: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } },
   codex: { file: 'auth.json', source: '~/.codex/auth.json', env: 'CODEX_HOME', controls: {} },
+  // The local tester is a program of this repo: it has no sign-in to copy. Its folder holds the probe's record.
+  local: { file: null, source: null, env: null, controls: {} },
 };
 
 const mtime = (p) => { try { return statSync(p).mtimeMs; } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
@@ -18,6 +20,12 @@ export function prepareHome(agent, { root = '~/tests-interactive/agent-home', so
   const a = AGENTS[agent];
   const top = expandHome(root);
   const dir = join(top, agent);
+  if (a.file === null) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(top, 0o700);
+    chmodSync(dir, 0o700);
+    return { dir, env: {} };
+  }
   const from = expandHome(source ?? a.source);
   // The private home may not be, hold, or sit inside the folder of the operator's own sign-in.
   const fromDir = realPath(dirname(from));
@@ -59,7 +67,7 @@ export function prepareHome(agent, { root = '~/tests-interactive/agent-home', so
 // keys, tokens and any variable that changes what the CLI loads.
 const PLAIN = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_[A-Z]+|TERM|TZ|TMPDIR|XDG_RUNTIME_DIR)$/;
 // Variables the runner itself may add for a run.
-const RUNNER = /^(DISPLAY|TI_RUN|TI_ATTEMPT)$/;
+const RUNNER = /^(DISPLAY|TI_RUN|TI_ATTEMPT|TI_LOCAL)$/;
 
 // The whole environment of an agent process, for the probe and for section runs alike.
 export function agentEnv(agent, { home, base = process.env, extra = {} }) {
@@ -70,5 +78,6 @@ export function agentEnv(agent, { home, base = process.env, extra = {} }) {
     if (!PLAIN.test(k) && !RUNNER.test(k)) throw new Error(`${k} is not allowed in an agent's environment`);
     env[k] = String(v);
   }
-  return { ...env, [AGENTS[agent].env]: home, ...AGENTS[agent].controls };
+  const a = AGENTS[agent];
+  return { ...env, ...(a.env ? { [a.env]: home } : {}), ...a.controls };
 }

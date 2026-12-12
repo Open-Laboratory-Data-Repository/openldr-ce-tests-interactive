@@ -70,7 +70,7 @@ if (command === 'serve') {
   try {
     if (command === 'run') {
       const { words, opts } = parse(rest, { options: ['agent', 'model', 'rows', 'by', 'runs', 'operator', 'kit'], flags: ['keep-raw', 'reuse', 'clean', 'watch'] });
-      if (words.length !== 1 || !['claude', 'codex'].includes(opts.agent)) fail();
+      if (words.length !== 1 || !['claude', 'codex', 'local'].includes(opts.agent)) fail();
       const install = opts.reuse && opts.clean ? 'both' : opts.reuse ? 'reuse' : 'clean';
       roots = c.expandRoots({ runs: opts.runs && home(opts.runs), operator: opts.operator && home(opts.operator) });
       if (opts.kit) deps = c.realDeps({ kitDir: home(opts.kit) });
@@ -93,7 +93,7 @@ if (command === 'serve') {
       code = await c.cmdUnlock({ key: words[0], stale: Boolean(opts.stale), roots, deps });
     } else if (command === 'probe') {
       const { words, opts } = parse(rest, { options: ['checklist', 'model'] });
-      if (words.length !== 1 || !['claude', 'codex'].includes(words[0])) fail();
+      if (words.length !== 1 || !['claude', 'codex', 'local'].includes(words[0])) fail();
       code = await c.cmdProbe({ agent: words[0], model: opts.model, checklistDir: home(opts.checklist ?? resolve(repo, 'checklists/openldr-ce')), roots, deps });
     } else if (command === 'admit') {
       const { words } = parse(rest);

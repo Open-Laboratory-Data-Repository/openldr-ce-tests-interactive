@@ -414,7 +414,7 @@ function startedHere(text, from) {
 // The run's pinned secret commands: the same list the writer cleaned with.
 const secretCommandsOf = (settings) => (Array.isArray(settings?.run?.secretCommands) ? settings.run.secretCommands.filter((c) => typeof c === 'string' && c !== '') : []);
 
-const agentOf = (record) => (record.agent === 'claude' || record.agent === 'codex' ? record.agent : 'unknown');
+const agentOf = (record) => (['claude', 'codex', 'local'].includes(record.agent) ? record.agent : 'unknown');
 
 function readRecord(dir, problems) {
   try {

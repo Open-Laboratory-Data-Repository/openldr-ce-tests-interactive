@@ -181,3 +181,10 @@ test('both browsers start from the tests repo launcher, which has the headed swi
   assert.match(text, /CU_BROWSER_HEADED/);
   assert.match(text, /@playwright\/mcp@0\.0\.80/);
 });
+
+test('with a row floor, each row counts the larger of its own limit and the floor', () => {
+  const limits = { default: 15, E9: 90 };
+  assert.equal(sectionMinutes(limits, ['A1', 'E9'], 60), 150);
+  assert.equal(sectionMinutes(limits, ['A1', 'E9']), 105);
+  assert.equal(sectionMinutes(limits, ['A1'], null), 15);
+});

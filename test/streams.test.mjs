@@ -171,3 +171,32 @@ test('codex resume keeps every run flag before resume, then the session id and -
   assert.deepEqual(resumed.slice(0, fresh.length - 1), fresh.slice(0, -1));
   assert.deepEqual(resumed.slice(fresh.length - 1), ['resume', 'thread-9', '-']);
 });
+
+// The local tester's command and settings.
+import * as local from '../src/streams/local.mjs';
+
+test('the local tester command is node and the program of this repo', () => {
+  const c = local.command({ node: '/usr/bin/node' });
+  assert.equal(c.bin, '/usr/bin/node');
+  assert.equal(c.args.length, 1);
+  assert.match(c.args[0], /^\/.*\/tools\/local-agent\/main\.mjs$/);
+});
+
+test('the local tester settings take their defaults and the run\'s own values', () => {
+  const base = { dir: '/runs/r1', values: { RUN: '/runs/r1', CHECKOUT: '/runs/r1/checkout' }, mcpServers: { 'cu-browser': { command: '/x', args: [] } }, todo: ['A1'], roots: ['A1'], lockFolders: ['/home/u/cu-test'], sectionNote: 'n' };
+  const d = local.localSettings({ ...base, a: { model: 'm', url: 'http://h/v1/chat/completions' } });
+  assert.deepEqual(d, {
+    url: 'http://h/v1/chat/completions', keyFile: null, model: 'm', stage: 'a', thinkTokens: 600, rowMinutes: 60, maxSteps: 80,
+    help: { noEarlyGiveUp: true, repeatStop: true, proof: true }, mcpServers: base.mcpServers, folders: ['/runs/r1', '/home/u/cu-test'],
+    guides: [], checkout: '/runs/r1/checkout', rootIds: ['A1'], rows: ['A1'], sectionNote: 'n', preflight: false,
+  });
+  const o = local.localSettings({ ...base, model: 'other', a: { model: 'm', url: 'u', keyFile: '~/k', thinkTokens: 0, rowMinutes: 90, maxSteps: 40, help: { proof: false }, guides: ['{{CHECKOUT}}/docs'], preflight: true } });
+  assert.equal(o.model, 'other');
+  assert.equal(o.keyFile, '~/k');
+  assert.equal(o.thinkTokens, 0);
+  assert.equal(o.rowMinutes, 90);
+  assert.equal(o.maxSteps, 40);
+  assert.deepEqual(o.help, { noEarlyGiveUp: true, repeatStop: true, proof: false });
+  assert.deepEqual(o.guides, ['/runs/r1/checkout/docs']);
+  assert.equal(o.preflight, true);
+});
