@@ -9,7 +9,7 @@ import { toolDefs, runTool, trimPage } from '../tools/local-agent/tools.mjs';
 import { tmp } from './helpers.mjs';
 
 const fakeMcp = fileURLToPath(new URL('./fixtures/fake-mcp.mjs', import.meta.url));
-const fake = () => startMcp({ command: process.execPath, args: [fakeMcp] });
+const fake = (env = {}) => startMcp({ command: process.execPath, args: [fakeMcp], env });
 
 function context(extra = {}) {
   const dir = tmp();
@@ -569,4 +569,17 @@ test('a click that opens a file chooser says to upload now, and an upload says i
   assert.match(up.text, /^Done: uploaded logo\.png\. The file chooser is closed; do not upload again\./);
   const twice = await runTool({ name: 'upload', args: { paths: ['fixtures/logo.png'] } }, c);
   assert.match(twice.text, /^Not done\. No file chooser is open\. To upload, first click the button that chooses a file, then call upload\./);
+});
+
+test('an address that ends on another host or port says it is a different site', async (t) => {
+  // Rows D9, E9 and I1: http://localhost:8081 was sent to https://localhost/, another program's site.
+  const b = await fake({ FAKE_MCP_REDIRECT: 'https://localhost/' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b' });
+  const r = await runTool({ name: 'open_page', args: { url: 'http://localhost:8081' } }, c);
+  assert.match(r.text, /You opened http:\/\/localhost:8081 but the browser ended on https:\/\/localhost\/, a different host or port\. That is probably not the site you meant\. Open the address with the port the checklist gives for https\./);
+  const same = await fake({ FAKE_MCP_REDIRECT: 'https://localhost:8444/studio/' });
+  t.after(() => same.close());
+  const r2 = await runTool({ name: 'open_page', args: { url: 'https://localhost:8444' } }, context({ servers: { 'cu-browser': same }, stage: 'b' }));
+  assert.doesNotMatch(r2.text, /different host or port/);
 });

@@ -299,6 +299,17 @@ function whatIsNew(before, after, fallback) {
   return ` Do not repeat it; go on from the page below.\nNew on the page (${fresh.length} line${fresh.length === 1 ? '' : 's'}):\n${shown}\n\n`;
 }
 
+function otherSite(asked, landed) {
+  try {
+    const port = (u) => u.port || (u.protocol === 'https:' ? '443' : '80');
+    const a = new URL(/^[a-z]+:\/\//i.test(asked) ? asked : `http://${asked}`);
+    const b = new URL(landed);
+    if (a.hostname !== b.hostname) return true;
+    // http to https on the same host is normal only when the https port is the default one.
+    return port(a) !== port(b) && !(a.protocol === 'http:' && b.protocol === 'https:' && port(a) === '80');
+  } catch { return false; }
+}
+
 async function pageResult(picked, ctx, { said = '', error = false, first = false, done = false, tool, toolArgs }) {
   const page = await picked.server.call('browser_snapshot', {});
   const before = picked.state.lastPage;
@@ -308,6 +319,12 @@ async function pageResult(picked, ctx, { said = '', error = false, first = false
   if (done && !error) said = said.replace(/ Do not repeat it; go on from the page below\.\n\n$/, (m) => whatIsNew(before, page.text, m));
   // A new section starts with an empty browser, and the model then looks at it again and again.
   if (/^- Page URL: about:blank\s*$/m.test(page.text)) said += 'No page is open in this browser yet. Open the site with open_page before anything else.\n\n';
+  // A gateway that drops the port sends the browser to another program's site (rows D9, E9, I1), and
+  // the model then reads that empty page as OpenLDR.
+  const landed = /^- Page URL: (\S+)/m.exec(page.text)?.[1];
+  if (tool === 'browser_navigate' && toolArgs?.url && landed && otherSite(toolArgs.url, landed)) {
+    said += `You opened ${toolArgs.url} but the browser ended on ${landed}, a different host or port. That is probably not the site you meant. Open the address with the port the checklist gives for https.\n\n`;
+  }
   const text = capped(said + trimPage(page.text), ctx.cap ?? 30000);
   if (first) picked.state.startPage = text;
   return result({ text, full: said + page.text, error: error || page.error, via: 'browser', server: picked.serverName, tool, toolArgs });

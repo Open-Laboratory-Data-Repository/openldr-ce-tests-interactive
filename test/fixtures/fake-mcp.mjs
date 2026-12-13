@@ -80,7 +80,8 @@ function call(name, args) {
     return { content: [{ type: 'text', text: '### Result\nTook the screenshot of the page.' }, { type: 'image', mimeType: 'image/png', data: process.env.FAKE_MCP_BAD_PICTURE ? Buffer.from('not a picture').toString('base64') : tinyPng([200, 30, 30]).toString('base64') }], isError: false };
   }
   if (name.startsWith('browser_')) {
-    if (name === 'browser_navigate') page.url = args.url;
+    // FAKE_MCP_REDIRECT: every address is sent to this one, as a gateway that drops the port does.
+    if (name === 'browser_navigate') page.url = process.env.FAKE_MCP_REDIRECT || args.url;
     // F13 stands for a key the page does not react to.
     if (args.key !== 'F13') page.log.push(`${name} ${JSON.stringify(args)}`);
     return text('### Result\nDone. See the snapshot file.');
