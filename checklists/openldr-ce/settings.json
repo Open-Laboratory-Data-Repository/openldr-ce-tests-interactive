@@ -105,6 +105,7 @@
           "5. How you act"
         ],
         "guides": [
+          "{{CHECKOUT}}/apps/studio/src/docs/0.1.8/en",
           "{{CHECKOUT}}/apps/web/src/docs/0.1.8/en",
           "{{CHECKOUT}}/docs/testing/fixtures"
         ],
