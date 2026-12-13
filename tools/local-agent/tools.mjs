@@ -142,6 +142,24 @@ function runShell(command, { cwd, shellSecs, path }) {
   });
 }
 
+/** The first file named `name` in the checkout, three folders deep at most, skipping node_modules and .git. */
+function findInCheckout(root, name) {
+  const walk = (dir, depth) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+    const hit = entries.find((e) => e.isFile() && e.name === name);
+    if (hit) return join(dir, hit.name);
+    if (depth >= 3) return null;
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === 'node_modules' || e.name.startsWith('.')) continue;
+      const found = walk(join(dir, e.name), depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(root, 0);
+}
+
 async function shell(args, ctx) {
   const command = args.command;
   if (typeof command !== 'string' || !command.trim()) return fault('shell needs a "command" text.', { tool: 'shell' });
@@ -156,7 +174,11 @@ async function shell(args, ctx) {
   }
   const shellSecs = ctx.shellSecs ?? 900;
   const { out, code, late } = await runShell(command, { cwd: ctx.cwd, shellSecs, path });
-  const tail = late ? `\n[stopped after ${shellSecs} s]` : `\n[exit code ${code}]`;
+  let tail = late ? `\n[stopped after ${shellSecs} s]` : `\n[exit code ${code}]`;
+  // "install.sh: command not found", tried three times the same way (row R0). The checkout holds it.
+  const missing = code === 127 ? /(?:^|\n)(?:bash: (?:line \d+: )?)?([^\s:/]+): command not found/.exec(out)?.[1] : null;
+  const there = missing && ctx.checkout ? findInCheckout(ctx.checkout, missing) : null;
+  if (there) tail += `\n${missing} is not on the path. The checkout has ${there}: type that full path.`;
   return result({ ...base, text: headTail(out) + tail, full: out + tail, error: late || code !== 0, exitCode: code });
 }
 

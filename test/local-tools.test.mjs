@@ -607,3 +607,16 @@ test('a click on a group that holds buttons is not sent, and the result names th
   const inner = await runTool({ name: 'click', args: { ref: 'g3' } }, c);
   assert.match(inner.text, /^Done: clicked/);
 });
+
+test('a program that is not on the path but is in the checkout is named by its full path', async () => {
+  // Row R0: "install.sh: command not found" three times; the installer is checkout/install/install.sh.
+  const dir = tmp();
+  const checkout = join(dir, 'checkout');
+  mkdirSync(join(checkout, 'install'), { recursive: true });
+  writeFileSync(join(checkout, 'install', 'install.sh'), '#!/bin/sh\n');
+  mkdirSync(join(dir, 'evidence'));
+  const ctx = { servers: {}, folders: [join(dir, 'evidence'), checkout], guides: [], journal: createJournal(join(dir, 'notes.txt')), cwd: dir, rowId: 'A1', state: {}, checkout };
+  const r = await runTool({ name: 'shell', args: { command: 'install.sh --version 1 --dir x' } }, ctx);
+  assert.equal(r.error, true);
+  assert.match(r.text, new RegExp(`install\\.sh is not on the path\\. The checkout has ${join(checkout, 'install', 'install.sh').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}: type that full path\\.`));
+});
