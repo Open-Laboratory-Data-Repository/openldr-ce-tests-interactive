@@ -43,6 +43,7 @@ const snapshot = () => [
   '- textbox "Username" [ref=e2]',
   '- textbox "Password" [ref=e3]',
   '- button "Sign in" [ref=e4]',
+  ...(process.env.FAKE_MCP_GROUP ? ['- generic [ref=g1]:', '  - button "dhis2-sink plugin" [ref=g2] [cursor=pointer]:', '    - generic [ref=g3]: dhis2-sink', '  - button "hl7v2 plugin" [ref=g4] [cursor=pointer]'] : []),
   ...(process.env.FAKE_MCP_DISABLED ? ['- button "Show data" [disabled] [ref=e9] [cursor=pointer]'] : []),
   ...page.log.map((l) => `- text: ${l}`),
   ...(process.env.FAKE_MCP_DIALOG ? ['- dialog "Confirm" [ref=d1]:', '  - button "Yes" [ref=d2]'] : []),

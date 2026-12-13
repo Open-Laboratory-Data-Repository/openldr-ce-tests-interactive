@@ -595,3 +595,15 @@ test('a click on a disabled button is not sent, and the result says it is disabl
   const ok = await runTool({ name: 'click', args: { ref: 'e4' } }, c);
   assert.match(ok.text, /^Done: clicked/);
 });
+
+test('a click on a group that holds buttons is not sent, and the result names the buttons', async (t) => {
+  // Row O1: Gemma clicked the list that holds the package cards, twice, and nothing opened.
+  const b = await fake({ FAKE_MCP_GROUP: '1' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b' });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  const r = await runTool({ name: 'click', args: { ref: 'g1' } }, c);
+  assert.match(r.text, /^Not done\. That is a group, not something to click\. Inside it: button "dhis2-sink plugin" \[ref=g2\], button "hl7v2 plugin" \[ref=g4\]\. Click one of those\./);
+  const inner = await runTool({ name: 'click', args: { ref: 'g3' } }, c);
+  assert.match(inner.text, /^Done: clicked/);
+});

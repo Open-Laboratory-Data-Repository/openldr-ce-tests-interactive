@@ -384,6 +384,21 @@ async function browser(name, args, ctx) {
       const what = label ? `The ${label[1]}${label[2] ? ` "${label[2]}"` : ''}` : 'That element';
       return pageResult(picked, ctx, { said: `Not done. ${what} is disabled: the page needs something chosen or filled in first. A disabled button is not a fault.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
     }
+    // A click on a box that only holds buttons does nothing, and a small model then reads that as a
+    // fault (row O1). So the click is not sent, and the result names what inside it can be clicked.
+    if (name === 'click' && line && /^\s*- (generic|group|list|region)\b/.test(line)) {
+      const lines = (state.lastPage ?? '').split('\n');
+      const at = lines.indexOf(line);
+      const depth = line.search(/\S/);
+      const inside = [];
+      for (let i = at + 1; i < lines.length && lines[i].search(/\S/) > depth; i++) {
+        const m = /^\s*- (button|link|checkbox|menuitem|tab|radio|combobox|textbox)(?: "([^"]*)")?.*\[ref=([^\]]+)\]/.exec(lines[i]);
+        if (m) inside.push(`${m[1]}${m[2] ? ` "${m[2].slice(0, 60)}"` : ''} [ref=${m[3]}]`);
+      }
+      if (inside.length) {
+        return pageResult(picked, ctx, { said: `Not done. That is a group, not something to click. Inside it: ${inside.slice(0, 6).join(', ')}. Click one of those.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
+      }
+    }
     const r = await server.call(tool, toolArgs);
     error = r.error;
     if (CHOOSER.test(r.text)) {
