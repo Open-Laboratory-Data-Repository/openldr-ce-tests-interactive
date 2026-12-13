@@ -146,6 +146,28 @@ test('an ended OpenLDR sign-in: the tester reconnects, and if it is still ended 
   assert.match(again.text, /^The tester reconnected the OpenLDR tools to use the new sign-in\.\nran user list/);
 });
 
+test('after a row changed the password, a later row typing the one from before is not sent', async (t) => {
+  // Rows D1 to D7: the notes held the old password many times and the kept new one once. Gemma typed
+  // the old one, and the account locked.
+  const browser = await fake({ FAKE_MCP_NEWPW: '1' });
+  t.after(() => browser.close());
+  const b1 = context({ servers: { 'cu-browser': browser }, rowId: 'B1' });
+  await runTool({ name: 'look', args: {} }, b1);
+  await runTool({ name: 'type_text', args: { ref: 'p0', text: 'pw-one' } }, b1);
+  await runTool({ name: 'type_text', args: { ref: 'p1', text: 'pw-two' } }, b1);
+  assert.match(b1.journal.text(), /its password from before \("pw-one"\) no longer works\./);
+  // B1 itself checks that the old one is refused, so there it is sent.
+  const own = await runTool({ name: 'type_text', args: { ref: 'e3', text: 'pw-one' } }, b1);
+  assert.match(own.text, /^Done: typed into textbox "Password"/);
+  const d1 = { ...b1, rowId: 'D1', state: {} };
+  await runTool({ name: 'look', args: {} }, d1);
+  const old = await runTool({ name: 'type_text', args: { ref: 'e3', text: 'pw-one' } }, d1);
+  assert.match(old.text, /^Not typed: "pw-one" is the password from before row B1 changed it\. The account now uses "pw-two"\. Type that instead\./);
+  assert.equal((old.text.match(/browser_type \{"target":"e3","text":"pw-one"\}/g) ?? []).length, 1);
+  const ok = await runTool({ name: 'type_text', args: { ref: 'e3', text: 'pw-two' } }, d1);
+  assert.match(ok.text, /^Done: typed into textbox "Password"/);
+});
+
 test('a kept note stays in the notes after newer lines push the others out', () => {
   // Rows B5 and B6: the password changed in B1 had to be remembered for the rest of the run.
   const j = createJournal(join(tmp(), 'notes.txt'));

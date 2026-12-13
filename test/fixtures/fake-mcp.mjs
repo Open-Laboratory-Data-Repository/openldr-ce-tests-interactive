@@ -49,7 +49,7 @@ const snapshot = () => [
   ...(process.env.FAKE_MCP_GROUP ? ['- generic [ref=g1]:', '  - button "dhis2-sink plugin" [ref=g2] [cursor=pointer]:', '    - generic [ref=g3]: dhis2-sink', '  - button "hl7v2 plugin" [ref=g4] [cursor=pointer]'] : []),
   // FAKE_MCP_REFS_CHANGE: the theme button is drawn again after a click, under a new ref, as Studio's is.
   ...(process.env.FAKE_MCP_REFS_CHANGE ? [page.toggled ? '- button "Switch to light mode" [ref=e8] [cursor=pointer]' : '- button "Switch to dark mode" [ref=e7] [cursor=pointer]'] : []),
-  ...(process.env.FAKE_MCP_NEWPW ? ['- textbox "New password" [ref=p1]'] : []),
+  ...(process.env.FAKE_MCP_NEWPW ? ['- textbox "Current password" [ref=p0]', '- textbox "New password" [ref=p1]'] : []),
   ...(process.env.FAKE_MCP_DISABLED ? ['- button "Show data" [disabled] [ref=e9] [cursor=pointer]'] : []),
   ...page.log.map((l) => `- text: ${l}`),
   ...(process.env.FAKE_MCP_DIALOG ? ['- dialog "Confirm" [ref=d1]:', '  - button "Yes" [ref=d2]'] : []),
@@ -67,7 +67,8 @@ function call(name, args) {
   if (name === 'slow') return null;
   if (name === 'search_commands') return text(`found: users list (query ${args.query})`);
   if (name === 'describe_command') return text(`usage of ${args.path}`);
-  if (staleAtStart && name === 'run_command') return text('This AI connection still holds the sign-in from when it started, and OpenLDR no longer takes it. Restart your AI app to use your new sign-in.', true);
+  // As openldr mcp sends it (row D10): an ordinary result, not an error, with exit code 1 inside.
+  if (staleAtStart && name === 'run_command') return text(JSON.stringify({ exitCode: 1, stdout: '', stderr: 'This AI connection still holds the sign-in from when it started, and OpenLDR no longer takes it. Restart your AI app to use your new sign-in.\n', truncated: false }));
   if (name === 'run_command') return args.path === 'boom' ? text('exit 1: no such command', true) : text(`ran ${args.path} ${JSON.stringify(args.args ?? [])}`);
   if (chooserMode) {
     if (name === 'browser_file_upload') {

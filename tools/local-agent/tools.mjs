@@ -16,6 +16,19 @@ const fn = (name, description, properties = {}, required = []) => ({
 });
 const str = (description) => ({ type: 'string', description });
 
+// A password that a row other than this one replaced, from the kept notes: { row, now }, or null.
+// The row that changed it may type the old one, to check that it is refused.
+function oldPassword(ctx, typed) {
+  let found = null;
+  for (const line of ctx.journal?.kept?.() ?? []) {
+    const m = /^row (\S+) typed the new password "(.*)" into textbox "New password"\..*its password from before \("(.*)"\) no longer works/.exec(line);
+    if (!m) continue;
+    if (m[3] === typed && m[1] !== ctx.rowId) found = { row: m[1], now: m[2] };
+    if (m[2] === typed) found = null;
+  }
+  return found;
+}
+
 // What openldr mcp says when the sign-in it started with has ended.
 const ENDED = /no longer takes it/;
 const openldrServers = (servers) => Object.keys(servers).filter((n) => n.startsWith('openldr-'));
@@ -199,17 +212,18 @@ async function openldr(name, args, ctx) {
   // openldr mcp keeps the sign-in it started with. When that has ended (row C1: B1 changed the
   // password), it says to restart the AI app, which a small model cannot do. The refused call ran
   // nothing, so the tester starts the server again and sends it once more.
-  if (r.error && ENDED.test(r.text) && ctx.servers[server].restart) {
+  // The server sends it as an ordinary result with exit code 1 inside, not as an error (row D10).
+  if (ENDED.test(r.text) && ctx.servers[server].restart) {
     try {
       await ctx.servers[server].restart();
       r = await ctx.servers[server].call(tool, toolArgs);
     } catch (e) {
       r = { text: `the tool's server did not start again: ${e.message}`, error: true };
     }
-    if (r.error && ENDED.test(r.text)) {
+    if (ENDED.test(r.text)) {
       const cli = ctx.openldrPaths?.[server] ?? 'openldr';
       r = { text: `The OpenLDR sign-in on this computer has ended, for example because a password changed. Sign in again in the shell: printf '%s\\n' 'THE-PASSWORD' | ${cli} login --username THE-ACCOUNT --password-stdin . Then call openldr_run again.`, error: true };
-    } else if (!r.error) said = 'The tester reconnected the OpenLDR tools to use the new sign-in.\n';
+    } else said = 'The tester reconnected the OpenLDR tools to use the new sign-in.\n';
   }
   const text = said + r.text;
   return result({ text: capped(text, ctx.cap ?? 30000), full: text, error: r.error, via: 'MCP', server, tool, toolArgs });
@@ -444,6 +458,12 @@ async function browser(name, args, ctx) {
         return pageResult(picked, ctx, { said: `Not done. That is a group, not something to click. Inside it: ${inside.slice(0, 6).join(', ')}. Click one of those.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
       }
     }
+    // The notes held the old password many times and the new one once, and Gemma typed the old one
+    // until the account locked (rows D1 to D7). So after a row changed it, the old one is not sent.
+    if (name === 'type_text' && line && /^\s*- textbox "Password"/.test(line)) {
+      const stale = oldPassword(ctx, args.text);
+      if (stale) return pageResult(picked, ctx, { said: `Not typed: "${args.text}" is the password from before row ${stale.row} changed it. The account now uses "${stale.now}". Type that instead.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
+    }
     // A small model often does an action twice. When the first click redrew the element, the second
     // fails with "Ref not found", and the model reads that as the action failing (rows B3 and B4).
     // So a repeat of the last click, on a ref no longer on the page, is not sent.
@@ -465,8 +485,10 @@ async function browser(name, args, ctx) {
       if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);
       // A changed password must outlast the newest notes, or a later row signs in with the old one,
       // fails, and locks the account (rows B5 and B6).
+      if (typedInto && /^textbox "Current password"/i.test(typedInto)) state.currentPassword = args.text;
       if (typedInto && /^textbox "New password"/i.test(typedInto)) {
-        ctx.journal?.add(`row ${ctx.rowId} typed the new password "${args.text}" into textbox "New password". Once it was saved, the account that was signed in uses "${args.text}", and its password from before no longer works.`, { keep: true });
+        const before = state.currentPassword ? ` ("${state.currentPassword}")` : '';
+        ctx.journal?.add(`row ${ctx.rowId} typed the new password "${args.text}" into textbox "New password". Once it was saved, the account that was signed in uses "${args.text}", and its password from before${before} no longer works.`, { keep: true });
       }
       // A result that is only the new page does not say the action happened, and a small model then
       // does it again. So the result opens with what was done.
