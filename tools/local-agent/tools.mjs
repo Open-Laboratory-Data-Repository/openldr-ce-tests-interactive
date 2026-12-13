@@ -376,6 +376,14 @@ async function browser(name, args, ctx) {
   if (name !== 'look') {
     const on = args.ref ? elementName(state.lastPage, args.ref) : null;
     const typedInto = name === 'type_text' ? on : null;
+    // The browser waits on a disabled element until it times out, and a small model reads the timeout
+    // as a fault in the product (row M5). So the click is not sent, and the result says why.
+    const line = args.ref ? (state.lastPage ?? '').split('\n').find((l) => l.includes(`[ref=${args.ref}]`)) : null;
+    if ((name === 'click' || name === 'type_text' || name === 'select') && line && /\[disabled\]/.test(line)) {
+      const label = /^\s*-\s*(\w+)(?: "([^"]*)")?/.exec(line);
+      const what = label ? `The ${label[1]}${label[2] ? ` "${label[2]}"` : ''}` : 'That element';
+      return pageResult(picked, ctx, { said: `Not done. ${what} is disabled: the page needs something chosen or filled in first. A disabled button is not a fault.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
+    }
     const r = await server.call(tool, toolArgs);
     error = r.error;
     if (CHOOSER.test(r.text)) {

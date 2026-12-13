@@ -583,3 +583,15 @@ test('an address that ends on another host or port says it is a different site',
   const r2 = await runTool({ name: 'open_page', args: { url: 'https://localhost:8444' } }, context({ servers: { 'cu-browser': same }, stage: 'b' }));
   assert.doesNotMatch(r2.text, /different host or port/);
 });
+
+test('a click on a disabled button is not sent, and the result says it is disabled', async (t) => {
+  // Row M5: "Mostrar dados" was [disabled]; the click timed out and Gemma scored it BUG.
+  const b = await fake({ FAKE_MCP_DISABLED: '1' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b' });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  const r = await runTool({ name: 'click', args: { ref: 'e9' } }, c);
+  assert.match(r.text, /^Not done\. The button "Show data" is disabled: the page needs something chosen or filled in first\. A disabled button is not a fault\./);
+  const ok = await runTool({ name: 'click', args: { ref: 'e4' } }, c);
+  assert.match(ok.text, /^Done: clicked/);
+});

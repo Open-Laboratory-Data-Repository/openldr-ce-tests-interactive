@@ -43,6 +43,7 @@ const snapshot = () => [
   '- textbox "Username" [ref=e2]',
   '- textbox "Password" [ref=e3]',
   '- button "Sign in" [ref=e4]',
+  ...(process.env.FAKE_MCP_DISABLED ? ['- button "Show data" [disabled] [ref=e9] [cursor=pointer]'] : []),
   ...page.log.map((l) => `- text: ${l}`),
   ...(process.env.FAKE_MCP_DIALOG ? ['- dialog "Confirm" [ref=d1]:', '  - button "Yes" [ref=d2]'] : []),
   '```',
