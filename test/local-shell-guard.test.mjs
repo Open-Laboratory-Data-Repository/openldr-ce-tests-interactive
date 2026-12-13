@@ -112,3 +112,10 @@ test('the shell starts in a folder the guard knows', () => {
   refused(['sed -i "s/| A3 |  |/| A3 | PASS |/" results.md', 'rm results.md', 'echo x > results.md', 'echo x >> progress.log',
     'rm -rf .', 'mv results.md evidence/', 'cp evidence/x results.md', 'truncate -s 0 run.json'], run);
 });
+
+test('a write outside the run names the full path of the evidence folder to use instead', () => {
+  // Row J1: Gemma wrote ingest_secret.txt in its own folder five times, told only "the evidence folder".
+  const r = allowed('echo "x" > ingest_secret.txt', { folders: ['/home/u/runs/r1/evidence', '/home/u/runs/r1/checkout'], cwd: '/home/u/elsewhere' });
+  assert.equal(r.ok, false);
+  assert.match(r.why, /Write inside the run's evidence folder: give the full path, such as \/home\/u\/runs\/r1\/evidence\/ingest_secret\.txt/);
+});

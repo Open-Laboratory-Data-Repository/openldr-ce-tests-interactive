@@ -212,7 +212,7 @@ function checkHanded(by, rest, folders, state) {
 function checkWords(all, folders, state) {
   for (const target of all.redirs ?? []) {
     if (DEVICES.has(target)) continue;
-    if (!inside(target, folders, state.cwd)) return no(`writing to "${target}" is outside the folders this run owns. Write inside the run's evidence folder`);
+    if (!inside(target, folders, state.cwd)) return no(`writing to "${target}" is outside the folders this run owns. Write inside the run's evidence folder: give the full path, such as ${folders[0]}/${basename(target)}`);
   }
   let words = [...all];
   for (;;) {
