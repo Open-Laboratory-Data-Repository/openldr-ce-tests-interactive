@@ -127,6 +127,27 @@ test('a browser action returns the page after it, and marks the row for the clic
   assert.equal((again.text.match(/A1-start\.md/g) ?? []).length, 1);
 });
 
+test('a kept note stays in the notes after newer lines push the others out', () => {
+  // Rows B5 and B6: the password changed in B1 had to be remembered for the rest of the run.
+  const j = createJournal(join(tmp(), 'notes.txt'));
+  j.add('old fact');
+  j.add('the password changed', { keep: true });
+  for (let i = 0; i < 5; i += 1) j.add(`fact ${i}`);
+  assert.equal(j.text(3), 'Kept: the password changed\nfact 2\nfact 3\nfact 4');
+});
+
+test('typing a new password writes a kept note that the account now uses it', async (t) => {
+  // Rows B5 and B6: B1 saved a new admin password, then Gemma signed in with the one given at the
+  // start, failed, and locked the account.
+  const browser = await fake({ FAKE_MCP_NEWPW: '1' });
+  t.after(() => browser.close());
+  const ctx = context({ servers: { 'cu-browser': browser }, rowId: 'B1' });
+  await runTool({ name: 'look', args: {} }, ctx);
+  await runTool({ name: 'type_text', args: { ref: 'p1', text: 'pw-two' } }, ctx);
+  for (let i = 0; i < 50; i += 1) ctx.journal.add(`later fact ${i}`);
+  assert.match(ctx.journal.text(), /^Kept: row B1 typed the new password "pw-two" into textbox "New password"\. Once it was saved, the account that was signed in uses "pw-two", and its password from before no longer works\./);
+});
+
 test('typing passes the ref as target and writes what was typed to the journal', async (t) => {
   const browser = await fake();
   t.after(() => browser.close());
@@ -606,6 +627,22 @@ test('a click on a group that holds buttons is not sent, and the result names th
   assert.match(r.text, /^Not done\. That is a group, not something to click\. Inside it: button "dhis2-sink plugin" \[ref=g2\], button "hl7v2 plugin" \[ref=g4\]\. Click one of those\./);
   const inner = await runTool({ name: 'click', args: { ref: 'g3' } }, c);
   assert.match(inner.text, /^Done: clicked/);
+});
+
+test('the same click twice, on an element the first click replaced, is not sent again', async (t) => {
+  // Rows B3 and B4: Gemma clicked the theme button, then clicked it again. The page had drawn it anew,
+  // the second click failed with "Ref not found", and Gemma scored a working switch FAIL.
+  const b = await fake({ FAKE_MCP_REFS_CHANGE: '1' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b' });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  const once = await runTool({ name: 'click', args: { ref: 'e7' } }, c);
+  assert.match(once.text, /^Done: clicked button "Switch to dark mode"/);
+  const again = await runTool({ name: 'click', args: { ref: 'e7' } }, c);
+  assert.match(again.text, /^Already done: your last step clicked button "Switch to dark mode"[^,]*, and it worked\. The page changed, so that element is gone\. Do not click it again; go on from the page below\./);
+  assert.equal(again.error, false);
+  assert.doesNotMatch(again.text, /Ref e7 not found/);
+  assert.match(again.text, /Switch to light mode/);
 });
 
 test('a program that is not on the path but is in the checkout is named by its full path', async () => {

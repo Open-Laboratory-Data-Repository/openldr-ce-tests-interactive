@@ -425,6 +425,14 @@ async function browser(name, args, ctx) {
         return pageResult(picked, ctx, { said: `Not done. That is a group, not something to click. Inside it: ${inside.slice(0, 6).join(', ')}. Click one of those.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
       }
     }
+    // A small model often does an action twice. When the first click redrew the element, the second
+    // fails with "Ref not found", and the model reads that as the action failing (rows B3 and B4).
+    // So a repeat of the last click, on a ref no longer on the page, is not sent.
+    const last = state.lastDone;
+    if (last && last.name === name && name === 'click' && last.ref === args.ref && !(state.lastPage ?? '').includes(`[ref=${args.ref}]`)) {
+      return pageResult(picked, ctx, { said: `Already done: your last step clicked ${last.on}, and it worked. The page changed, so that element is gone. Do not click it again; go on from the page below.\n\n`, error: false, first, tool, toolArgs });
+    }
+    state.lastDone = null;
     const r = await server.call(tool, toolArgs);
     error = r.error;
     if (CHOOSER.test(r.text)) {
@@ -434,7 +442,13 @@ async function browser(name, args, ctx) {
     }
     if (r.error) said = `Not done. ${r.text}\n\nThe page now:\n`;
     else {
+      if (name === 'click') state.lastDone = { name, ref: args.ref, on };
       if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);
+      // A changed password must outlast the newest notes, or a later row signs in with the old one,
+      // fails, and locks the account (rows B5 and B6).
+      if (typedInto && /^textbox "New password"/i.test(typedInto)) {
+        ctx.journal?.add(`row ${ctx.rowId} typed the new password "${args.text}" into textbox "New password". Once it was saved, the account that was signed in uses "${args.text}", and its password from before no longer works.`, { keep: true });
+      }
       // A result that is only the new page does not say the action happened, and a small model then
       // does it again. So the result opens with what was done.
       const what = { open_page: `opened ${args.url}`, click: `clicked ${on}`, type_text: `typed into ${on}`, set_size: `set the browser to ${args.width} x ${args.height}`, press_key: `pressed ${args.key}`, select: `chose in ${on}` }[name];
