@@ -646,6 +646,17 @@ test('an address that ends on another host or port says it is a different site',
   assert.doesNotMatch(r2.text, /different host or port/);
 });
 
+test('a page that still says Signing in is read again before the model gets it', async (t) => {
+  // Rows E3, G2 and G6: the first read after open_page said only "Signing in…", and Gemma scored
+  // Studio stuck without looking again.
+  const b = await fake({ FAKE_MCP_BUSY: '2' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b', busyWaitMs: 5 });
+  const r = await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  assert.doesNotMatch(r.text, /Signing in…/);
+  assert.match(r.text, /heading "Sign in"/);
+});
+
 test('a click on a disabled button is not sent, and the result says it is disabled', async (t) => {
   // Row M5: "Mostrar dados" was [disabled]; the click timed out and Gemma scored it BUG.
   const b = await fake({ FAKE_MCP_DISABLED: '1' });

@@ -81,6 +81,11 @@ function call(name, args) {
       return text(`### Result\nClicked.${MODAL}`);
     }
   }
+  // FAKE_MCP_BUSY: the first n page reads show only "Signing in…", as Studio does while it loads.
+  if (name === 'browser_snapshot' && Number(process.env.FAKE_MCP_BUSY) > (page.busyReads ?? 0)) {
+    page.busyReads = (page.busyReads ?? 0) + 1;
+    return text(`- Page URL: ${page.url}\n- Page Title: Fake page\n- Page Snapshot:\n\`\`\`yaml\n- paragraph [ref=b1]: Signing in…\n\`\`\``);
+  }
   if (name === 'browser_snapshot') {
     if (args.filename) page.log.push(`${name} ${JSON.stringify(args)}`);
     return text(snapshot());

@@ -369,8 +369,17 @@ function otherSite(asked, landed) {
   } catch { return false; }
 }
 
+// A page whose only words say it is still starting. The checklist's product shows these while it loads.
+const BUSY = /^\s*- (?:paragraph|generic|status)(?: \[ref=[^\]]+\])?: (?:Signing in|Loading)…\s*$/m;
+
 async function pageResult(picked, ctx, { said = '', error = false, first = false, done = false, tool, toolArgs }) {
-  const page = await picked.server.call('browser_snapshot', {});
+  let page = await picked.server.call('browser_snapshot', {});
+  // Studio shows only "Signing in…" or "Loading…" while it starts, and a small model read that first
+  // look as Studio stuck (rows E3, G2 and G6). So such a page is read again, a few times, first.
+  for (let i = 0; i < 5 && !page.error && BUSY.test(page.text); i++) {
+    await new Promise((done) => setTimeout(done, ctx.busyWaitMs ?? 2000));
+    page = await picked.server.call('browser_snapshot', {});
+  }
   const before = picked.state.lastPage;
   picked.state.lastPage = page.text;
   // A small model does not compare two pages by itself: it clicked "Français", got a French page and
