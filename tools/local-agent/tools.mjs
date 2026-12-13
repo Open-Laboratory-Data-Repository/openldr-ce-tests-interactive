@@ -16,6 +16,8 @@ const fn = (name, description, properties = {}, required = []) => ({
 });
 const str = (description) => ({ type: 'string', description });
 
+// What openldr mcp says when the sign-in it started with has ended.
+const ENDED = /no longer takes it/;
 const openldrServers = (servers) => Object.keys(servers).filter((n) => n.startsWith('openldr-'));
 
 // stage 'b' adds what stage 'a' lacks: a picture of the page, and the second browser.
@@ -192,8 +194,25 @@ async function openldr(name, args, ctx) {
   const { install, ...toolArgs } = args;
   const server = install ?? (installs.length === 1 ? installs[0] : null);
   if (!server || !ctx.servers[server]) return fault(`Say which install to use with "install": ${installs.join(' or ')}.`, { tool });
-  const r = await ctx.servers[server].call(tool, toolArgs);
-  return result({ text: capped(r.text, ctx.cap ?? 30000), full: r.text, error: r.error, via: 'MCP', server, tool, toolArgs });
+  let r = await ctx.servers[server].call(tool, toolArgs);
+  let said = '';
+  // openldr mcp keeps the sign-in it started with. When that has ended (row C1: B1 changed the
+  // password), it says to restart the AI app, which a small model cannot do. The refused call ran
+  // nothing, so the tester starts the server again and sends it once more.
+  if (r.error && ENDED.test(r.text) && ctx.servers[server].restart) {
+    try {
+      await ctx.servers[server].restart();
+      r = await ctx.servers[server].call(tool, toolArgs);
+    } catch (e) {
+      r = { text: `the tool's server did not start again: ${e.message}`, error: true };
+    }
+    if (r.error && ENDED.test(r.text)) {
+      const cli = ctx.openldrPaths?.[server] ?? 'openldr';
+      r = { text: `The OpenLDR sign-in on this computer has ended, for example because a password changed. Sign in again in the shell: printf '%s\\n' 'THE-PASSWORD' | ${cli} login --username THE-ACCOUNT --password-stdin . Then call openldr_run again.`, error: true };
+    } else if (!r.error) said = 'The tester reconnected the OpenLDR tools to use the new sign-in.\n';
+  }
+  const text = said + r.text;
+  return result({ text: capped(text, ctx.cap ?? 30000), full: text, error: r.error, via: 'MCP', server, tool, toolArgs });
 }
 
 const ACTIONS = {

@@ -102,6 +102,11 @@ export async function startMcp({ command, args = [], env = {} }) {
         return { text: `the tool's server stopped during this call (${e.message}). The call was not sent again. Check what it did before you repeat it.`, error: true };
       }
     },
+    // Stop the server and start it again, so it reads the sign-in saved on disk now.
+    async restart() {
+      await shut(conn);
+      conn = await connect(spec);
+    },
     close() { return shut(conn); },
   };
 }

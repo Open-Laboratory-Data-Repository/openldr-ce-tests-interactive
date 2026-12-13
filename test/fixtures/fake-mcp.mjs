@@ -9,6 +9,9 @@ import { deflateSync, crc32 } from 'node:zlib';
 
 const flag = process.env.FAKE_MCP_FLAG;
 if (flag && existsSync(flag)) process.exit(1);
+// FAKE_MCP_STALE_FILE: a file that stands for an ended sign-in. A server that finds it when it starts
+// keeps refusing, as openldr mcp keeps the sign-in it started with.
+const staleAtStart = Boolean(process.env.FAKE_MCP_STALE_FILE && existsSync(process.env.FAKE_MCP_STALE_FILE));
 
 const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
 const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
@@ -64,6 +67,7 @@ function call(name, args) {
   if (name === 'slow') return null;
   if (name === 'search_commands') return text(`found: users list (query ${args.query})`);
   if (name === 'describe_command') return text(`usage of ${args.path}`);
+  if (staleAtStart && name === 'run_command') return text('This AI connection still holds the sign-in from when it started, and OpenLDR no longer takes it. Restart your AI app to use your new sign-in.', true);
   if (name === 'run_command') return args.path === 'boom' ? text('exit 1: no such command', true) : text(`ran ${args.path} ${JSON.stringify(args.args ?? [])}`);
   if (chooserMode) {
     if (name === 'browser_file_upload') {

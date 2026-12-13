@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { writeFileSync, mkdirSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startMcp } from '../tools/local-agent/mcp.mjs';
 import { createJournal } from '../tools/local-agent/journal.mjs';
@@ -125,6 +125,25 @@ test('a browser action returns the page after it, and marks the row for the clic
   assert.equal(ctx.state.startPage, r.text);
   const again = await runTool({ name: 'look', args: {} }, ctx);
   assert.equal((again.text.match(/A1-start\.md/g) ?? []).length, 1);
+});
+
+test('an ended OpenLDR sign-in: the tester reconnects, and if it is still ended says how to sign in', async (t) => {
+  // Row C1: B1 changed the password, every openldr_run said "Restart your AI app", and Gemma could not.
+  const dir = tmp();
+  const ended = join(dir, 'ended');
+  writeFileSync(ended, '');
+  const site = await startMcp({ command: process.execPath, args: [fakeMcp], env: { FAKE_MCP_STALE_FILE: ended } });
+  t.after(() => site.close());
+  const c = context({ servers: { 'openldr-site': site }, openldrPaths: { 'openldr-site': '/x/site/openldr' } });
+  const first = await runTool({ name: 'openldr_run', args: { path: 'user list' } }, c);
+  assert.equal(first.error, true);
+  assert.match(first.text, /The OpenLDR sign-in on this computer has ended, for example because a password changed\. Sign in again in the shell: printf '%s\\n' 'THE-PASSWORD' \| \/x\/site\/openldr login --username THE-ACCOUNT --password-stdin \. Then call openldr_run again\./);
+  // The sign-in is made again (here, the file goes). The server still holds the old one; the tester
+  // starts it again and sends the call once more.
+  rmSync(ended);
+  const again = await runTool({ name: 'openldr_run', args: { path: 'user list' } }, c);
+  assert.equal(again.error, false);
+  assert.match(again.text, /^The tester reconnected the OpenLDR tools to use the new sign-in\.\nran user list/);
 });
 
 test('a kept note stays in the notes after newer lines push the others out', () => {
