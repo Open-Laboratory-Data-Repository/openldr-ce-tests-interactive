@@ -50,6 +50,9 @@ export function toolDefs({ servers = {}, stage = 'a', screen = false } = {}) {
       fn('select', 'Choose in a dropdown. Returns the page after it.', { ref, values: { type: 'array', items: { type: 'string' }, description: 'The options to choose.' }, ...which }, ['ref', 'values']),
       fn('look', 'Show the page as it is now, as a list of elements.', { ...which }),
     );
+    if (b) defs.push(fn('set_size', 'Set the test browser window to a size, such as 375 by 812 for a phone or 1280 by 800 for a computer. Returns the page after it.', {
+      width: { type: 'integer', description: 'Width in pixels.' }, height: { type: 'integer', description: 'Height in pixels.' }, ...which,
+    }, ['width', 'height']));
     if (b) defs.push(fn('upload', 'Give the page one or more files, after you clicked its upload or browse button. Returns the page after it.', {
       paths: { type: 'array', items: { type: 'string' }, description: 'The files. A file in the checkout may be named from the checkout root.' },
       ...which,
@@ -200,6 +203,7 @@ const ACTIONS = {
   press_key: (a) => ['browser_press_key', { key: a.key }, 'key'],
   select: (a) => ['browser_select_option', { target: a.ref, values: a.values }, 'ref'],
   look: () => ['browser_snapshot', {}, null],
+  set_size: (a) => ['browser_resize', { width: Number(a.width), height: Number(a.height) }, 'width'],
 };
 
 // The line of the last shown page that holds this ref, without the ref itself.
@@ -433,7 +437,7 @@ async function browser(name, args, ctx) {
       if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);
       // A result that is only the new page does not say the action happened, and a small model then
       // does it again. So the result opens with what was done.
-      const what = { open_page: `opened ${args.url}`, click: `clicked ${on}`, type_text: `typed into ${on}`, press_key: `pressed ${args.key}`, select: `chose in ${on}` }[name];
+      const what = { open_page: `opened ${args.url}`, click: `clicked ${on}`, type_text: `typed into ${on}`, set_size: `set the browser to ${args.width} x ${args.height}`, press_key: `pressed ${args.key}`, select: `chose in ${on}` }[name];
       said = `Done: ${what}. Do not repeat it; go on from the page below.\n\n`;
     }
   }

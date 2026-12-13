@@ -620,3 +620,16 @@ test('a program that is not on the path but is in the checkout is named by its f
   assert.equal(r.error, true);
   assert.match(r.text, new RegExp(`install\\.sh is not on the path\\. The checkout has ${join(checkout, 'install', 'install.sh').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}: type that full path\\.`));
 });
+
+test('stage b can set the test browser to a phone size, and the page log shows the resize', async (t) => {
+  // Row T2: Gemma found no way to check Studio at a phone width.
+  assert.ok(names(toolDefs({ servers: { 'cu-browser': {} }, stage: 'b' })).includes('set_size'));
+  assert.ok(!names(toolDefs({ servers: { 'cu-browser': {} } })).includes('set_size'));
+  const b = await fake();
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b' });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  const r = await runTool({ name: 'set_size', args: { width: 375, height: 812 } }, c);
+  assert.match(r.text, /^Done: set the browser to 375 x 812\./);
+  assert.match(r.text, /browser_resize \{"width":375,"height":812\}/);
+});

@@ -14,7 +14,7 @@ const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
 const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
 
 const names = ['echo', 'die', 'mark_die', 'slow', 'big', 'search_commands', 'describe_command', 'run_command',
-  'browser_navigate', 'browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_snapshot', 'browser_take_screenshot', 'browser_file_upload'];
+  'browser_navigate', 'browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_snapshot', 'browser_take_screenshot', 'browser_file_upload', 'browser_resize'];
 
 // A 2 x 2 PNG of one colour, as the test browser's screenshot.
 function tinyPng([r, g, b]) {
