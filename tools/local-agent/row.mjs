@@ -79,6 +79,7 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
   const vias = [];
   const lastResults = new Map();
   let lastKey = null;
+  const worked = new Set();
   let sameKey = 0;
 
   const done = (score, note) => ({ score, note, via: [...new Set(vias)].join(', '), steps, counts });
@@ -154,7 +155,8 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
     const key = `${call.name} ${JSON.stringify(call.args)}`;
     sameKey = key === lastKey ? sameKey + 1 : 1;
     lastKey = key;
-    if (help.repeatStop && sameKey >= 3) {
+    // A call that worked is never told it does not work (row F1): the tool says "Already done".
+    if (help.repeatStop && sameKey >= 3 && !worked.has(key)) {
       counts.repeats += 1;
       answer(call, NO_CHANGE);
       steps.push({ name: call.name, args: call.args, text: NO_CHANGE, error: true, notRun: true, ms: r.ms });
@@ -168,7 +170,8 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
     if (res.via) vias.push(res.via);
     let text = res.text;
     // A tool that acts (not notes or guides) and returns the same text a third time has changed nothing.
-    if (help.repeatStop && res.via && sameKey < 3) {
+    if (/^(Done|Already done):/.test(res.text ?? '')) worked.add(key);
+    if (help.repeatStop && res.via && sameKey < 3 && !worked.has(key)) {
       const before = lastResults.get(call.name) ?? [];
       if (before.length === 2 && before[0] === res.text && before[1] === res.text) {
         counts.repeats += 1;

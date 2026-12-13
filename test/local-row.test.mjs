@@ -89,6 +89,21 @@ test('the third identical call in a row is not run', async (t) => {
   assert.equal(out.steps.filter((s) => s.notRun).length, 1);
 });
 
+test('a call that worked is never told it does not work, however often it repeats', async (t) => {
+  // Row F1: the menu opened (Done), the repeat was answered "Already done", and the third same click
+  // was told "It does not work". Gemma scored a working menu FAIL and blocked ten rows.
+  const click = { call: { name: 'click', args: { ref: 'e335' } } };
+  let n = 0;
+  const tool = async () => {
+    n += 1;
+    const text = n === 1 ? 'Done: clicked button "Actions". Do not repeat it.' : 'Already done: your last step clicked button "Actions", and it worked.';
+    return { text, full: text, via: 'browser' };
+  };
+  const { m } = await row(t, [click, click, click, click, fin('PASS')], { help: { ...allOff, repeatStop: true }, tool });
+  assert.equal(n, 4);
+  for (const text of toolTexts(m.requests[4])) assert.doesNotMatch(text, /does not work/);
+});
+
 test('the same result a third time from different calls is flagged too', async (t) => {
   const { m, out } = await row(t, [sh('echo same'), sh('echo  same'), sh('echo   same'), fin('PASS')], { help: { ...allOff, repeatStop: true } });
   assert.match(toolTexts(m.requests[3]).at(-1), /did not change anything three times/);
