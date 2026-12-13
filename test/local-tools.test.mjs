@@ -198,6 +198,22 @@ test('a password used only on another install is not typed where a row changed t
   assert.match(own.text, /^Done: typed into textbox "Password"/);
 });
 
+test('typing the text a box already holds is not sent, and the result names the next empty box', async (t) => {
+  // Row A4 on 2026-12-14: Gemma typed "root" into Username 70 times, with Password empty below it.
+  const browser = await fake({ FAKE_MCP_FILLS: '1' });
+  t.after(() => browser.close());
+  const ctx = context({ servers: { 'cu-browser': browser } });
+  await runTool({ name: 'look', args: {} }, ctx);
+  const first = await runTool({ name: 'type_text', args: { ref: 'e2', text: 'root' } }, ctx);
+  assert.match(first.text, /^Done: typed into textbox "Username"/);
+  const again = await runTool({ name: 'type_text', args: { ref: 'e2', text: 'root' } }, ctx);
+  assert.match(again.text, /^Already done: textbox "Username" already holds "root"\. Do not type it again\. The next empty box is textbox "Password" \[ref=e3\]\./);
+  assert.equal((again.text.match(/browser_type \{"target":"e2","text":"root"\}/g) ?? []).length, 1);
+  // Different text into the same box is still sent.
+  const other = await runTool({ name: 'type_text', args: { ref: 'e2', text: 'admin' } }, ctx);
+  assert.match(other.text, /^Done: typed into textbox "Username"/);
+});
+
 test('a kept note stays in the notes after newer lines push the others out', () => {
   // Rows B5 and B6: the password changed in B1 had to be remembered for the rest of the run.
   const j = createJournal(join(tmp(), 'notes.txt'));

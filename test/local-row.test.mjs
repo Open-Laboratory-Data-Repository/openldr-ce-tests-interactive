@@ -100,8 +100,22 @@ test('a call that worked is never told it does not work, however often it repeat
     return { text, full: text, via: 'browser' };
   };
   const { m } = await row(t, [click, click, click, click, fin('PASS')], { help: { ...allOff, repeatStop: true }, tool });
-  assert.equal(n, 4);
+  // The third and fourth are not sent (row A4), but are never told they do not work.
+  assert.equal(n, 2);
   for (const text of toolTexts(m.requests[4])) assert.doesNotMatch(text, /does not work/);
+});
+
+test('a call that worked, repeated a third time, is not sent and is told to go on', async (t) => {
+  // Row A4 on 2026-12-14: with no stop for a call that worked, Gemma typed "root" 70 times.
+  const type = { call: { name: 'type_text', args: { ref: 'e2', text: 'root' } } };
+  let n = 0;
+  const tool = async () => { n += 1; const text = 'Done: typed into textbox "Username". Do not repeat it.'; return { text, full: text, via: 'browser' }; };
+  const { m, out } = await row(t, [type, type, type, type, fin('PASS')], { help: { ...allOff, repeatStop: true }, tool });
+  assert.equal(n, 2);
+  const told = toolTexts(m.requests[3]).at(-1);
+  assert.match(told, /^Not run: you already did this and it worked\. Doing it again changes nothing\./);
+  assert.doesNotMatch(told, /does not work/);
+  assert.equal(out.counts.repeats, 2);
 });
 
 test('the same result a third time from different calls is flagged too', async (t) => {

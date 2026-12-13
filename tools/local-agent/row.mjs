@@ -12,6 +12,7 @@ const SCORES = ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B'];
 const USE_A_TOOL = 'Use a tool. If the row is done, call finish.';
 const GAVE_UP = 'Not accepted yet: you gave up after very few tries. Read the guide for this step, then try again another way. You may score FAIL or BUG only after that.';
 const NO_CHANGE = 'Not run: this did not change anything three times. It does not work. Think about why and do something different, or read your notes.';
+const WORKED_REPEAT = 'Not run: you already did this and it worked. Doing it again changes nothing. Go on to the next step of the row.';
 const SAME_RESULT = 'This gave the same result again: it did not change anything three times. It does not work. Think about why and do something different, or read your notes.';
 const proofText = (passWhen) => `Before PASS: the row passes when: ${passWhen} Say which result you saw that shows each part holds. Then call finish again with the score you now think is right.`;
 
@@ -155,11 +156,13 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
     const key = `${call.name} ${JSON.stringify(call.args)}`;
     sameKey = key === lastKey ? sameKey + 1 : 1;
     lastKey = key;
-    // A call that worked is never told it does not work (row F1): the tool says "Already done".
-    if (help.repeatStop && sameKey >= 3 && !worked.has(key)) {
+    // A call that worked is never told it does not work (row F1), but its third repeat is not sent
+    // either, or Gemma types the same thing until the step limit (row A4).
+    if (help.repeatStop && sameKey >= 3) {
+      const said = worked.has(key) ? WORKED_REPEAT : NO_CHANGE;
       counts.repeats += 1;
-      answer(call, NO_CHANGE);
-      steps.push({ name: call.name, args: call.args, text: NO_CHANGE, error: true, notRun: true, ms: r.ms });
+      answer(call, said);
+      steps.push({ name: call.name, args: call.args, text: said, error: !worked.has(key), notRun: true, ms: r.ms });
       continue;
     }
 

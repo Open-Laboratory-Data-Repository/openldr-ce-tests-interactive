@@ -32,7 +32,7 @@ function tinyPng([r, g, b]) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat([row, row]))), chunk('IEND', Buffer.alloc(0))]);
 }
 
-const page = { url: 'about:blank', log: [], chooser: false };
+const page = { url: 'about:blank', log: [], chooser: false, values: {} };
 // FAKE_MCP_CHOOSER: a click on e5 opens a file chooser, as the real browser does. While it is open,
 // every tool but browser_file_upload fails, and an upload with none open fails too.
 const chooserMode = Boolean(process.env.FAKE_MCP_CHOOSER);
@@ -43,8 +43,9 @@ const snapshot = () => [
   '- Page Snapshot:',
   '```yaml',
   '- heading "Sign in" [level=1] [ref=e1]',
-  '- textbox "Username" [ref=e2]',
-  '- textbox "Password" [ref=e3]',
+  // FAKE_MCP_FILLS: a box shows what was typed into it, as the real snapshot does.
+  `- textbox "Username" [ref=e2]${page.values.e2 ? `: ${page.values.e2}` : ''}`,
+  `- textbox "Password" [ref=e3]${page.values.e3 ? `: ${page.values.e3}` : ''}`,
   '- button "Sign in" [ref=e4]',
   ...(process.env.FAKE_MCP_GROUP ? ['- generic [ref=g1]:', '  - button "dhis2-sink plugin" [ref=g2] [cursor=pointer]:', '    - generic [ref=g3]: dhis2-sink', '  - button "hl7v2 plugin" [ref=g4] [cursor=pointer]'] : []),
   // FAKE_MCP_REFS_CHANGE: the theme button is drawn again after a click, under a new ref, as Studio's is.
@@ -101,6 +102,7 @@ function call(name, args) {
   if (name.startsWith('browser_')) {
     // FAKE_MCP_REDIRECT: every address is sent to this one, as a gateway that drops the port does.
     if (name === 'browser_navigate') page.url = process.env.FAKE_MCP_REDIRECT || args.url;
+    if (process.env.FAKE_MCP_FILLS && name === 'browser_type') page.values[args.target] = args.text;
     // F13 stands for a key the page does not react to.
     if (args.key !== 'F13') page.log.push(`${name} ${JSON.stringify(args)}`);
     return text('### Result\nDone. See the snapshot file.');

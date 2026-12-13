@@ -500,6 +500,15 @@ async function browser(name, args, ctx) {
       const away = otherInstallPassword(ctx, args.text, origin);
       if (away) return pageResult(picked, ctx, { said: `Not typed: "${args.text}" is a password used on ${away.elsewhere}, a different install. On ${origin} the account row ${away.row} changed uses "${away.now}". Type that instead if you sign in as that account.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
     }
+    // Row A4: Gemma typed "root" into Username 70 times while Password sat empty below it. Text the box
+    // already holds is not typed again, and the result names the next empty box.
+    if (name === 'type_text' && line && /^\s*- textbox\b/.test(line) && line.trimEnd().endsWith(`]: ${args.text}`)) {
+      const lines = (state.lastPage ?? '').split('\n');
+      const next = lines.slice(lines.indexOf(line) + 1).find((l) => /^\s*- textbox\b.*\[ref=[^\]]+\]\s*$/.test(l));
+      const box = /- (textbox(?: "[^"]*")?)/.exec(line)?.[1] ?? 'textbox';
+      const tail = next ? ` The next empty box is ${/- (textbox(?: "[^"]*")?)/.exec(next)[1]} [ref=${/\[ref=([^\]]+)\]/.exec(next)[1]}].` : '';
+      return pageResult(picked, ctx, { said: `Already done: ${box} already holds "${args.text}". Do not type it again.${tail}\n\nThe page now:\n`, error: false, first, tool, toolArgs });
+    }
     // A small model often does an action twice. When the first click redrew the element, the second
     // fails with "Ref not found", and the model reads that as the action failing (rows B3 and B4).
     // So a repeat of the last click, on a ref no longer on the page, is not sent.
