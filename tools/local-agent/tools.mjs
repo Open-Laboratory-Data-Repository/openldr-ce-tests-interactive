@@ -21,12 +21,35 @@ const str = (description) => ({ type: 'string', description });
 function oldPassword(ctx, typed) {
   let found = null;
   for (const line of ctx.journal?.kept?.() ?? []) {
-    const m = /^row (\S+) typed the new password "(.*)" into textbox "New password"\..*its password from before \("(.*)"\) no longer works/.exec(line);
+    const m = /^row (\S+) typed the new password "(.*)" into textbox "New password"(?: on \S+)?\..*its password from before \("(.*)"\) no longer works/.exec(line);
     if (!m) continue;
     if (m[3] === typed && m[1] !== ctx.rowId) found = { row: m[1], now: m[2] };
     if (m[2] === typed) found = null;
   }
   return found;
+}
+
+// The http(s) origin of the page a browser last showed, or null.
+function pageOrigin(state) {
+  const url = /^- Page URL: (\S+)/m.exec(state?.lastPage ?? '')?.[1];
+  try { return url && /^https?:/.test(url) ? new URL(url).origin : null; } catch { return null; }
+}
+
+// A password typed on another install and never on this one, where a row changed the password:
+// { row, now, elsewhere }, or null. Another account's password, used nowhere else, is let through.
+function otherInstallPassword(ctx, typed, origin) {
+  if (!origin) return null;
+  let change = null;
+  const seen = new Set();
+  for (const line of ctx.journal?.all?.() ?? []) {
+    const c = /^row (\S+) typed the new password "(.*)" into textbox "New password" on (\S+)\./.exec(line);
+    if (c && c[3] === origin) change = { row: c[1], now: c[2] };
+    if (c && c[2] === typed) seen.add(c[3]);
+    const p = /^typed "(.*)" into textbox "(?:Current |New )?[Pp]assword"[^"]* on (\S+?)(?: \(second browser\))?$/.exec(line);
+    if (p && p[1] === typed) seen.add(p[2]);
+  }
+  if (!change || change.now === typed || seen.has(origin) || !seen.size) return null;
+  return { ...change, elsewhere: [...seen][0] };
 }
 
 // What openldr mcp says when the sign-in it started with has ended.
@@ -472,6 +495,10 @@ async function browser(name, args, ctx) {
     if (name === 'type_text' && line && /^\s*- textbox "Password"/.test(line)) {
       const stale = oldPassword(ctx, args.text);
       if (stale) return pageResult(picked, ctx, { said: `Not typed: "${args.text}" is the password from before row ${stale.row} changed it. The account now uses "${stale.now}". Type that instead.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
+      // Rows T1, Y1 and U2 typed Central's password (8445) into the Site's Studio (8444).
+      const origin = pageOrigin(state);
+      const away = otherInstallPassword(ctx, args.text, origin);
+      if (away) return pageResult(picked, ctx, { said: `Not typed: "${args.text}" is a password used on ${away.elsewhere}, a different install. On ${origin} the account row ${away.row} changed uses "${away.now}". Type that instead if you sign in as that account.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
     }
     // A small model often does an action twice. When the first click redrew the element, the second
     // fails with "Ref not found", and the model reads that as the action failing (rows B3 and B4).
@@ -491,13 +518,15 @@ async function browser(name, args, ctx) {
     if (r.error) said = `Not done. ${r.text}\n\nThe page now:\n`;
     else {
       if (name === 'click') state.lastDone = { name, ref: args.ref, on };
-      if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${picked.second ? ' (second browser)' : ''}`);
+      // A password note names the install it was typed on, so a later row can tell installs apart.
+      const at = typedInto && /^textbox "(?:Current |New )?[Pp]assword"/.test(typedInto) && pageOrigin(state) ? ` on ${pageOrigin(state)}` : '';
+      if (typedInto) ctx.journal?.add(`typed "${args.text}" into ${typedInto}${at}${picked.second ? ' (second browser)' : ''}`);
       // A changed password must outlast the newest notes, or a later row signs in with the old one,
       // fails, and locks the account (rows B5 and B6).
       if (typedInto && /^textbox "Current password"/i.test(typedInto)) state.currentPassword = args.text;
       if (typedInto && /^textbox "New password"/i.test(typedInto)) {
         const before = state.currentPassword ? ` ("${state.currentPassword}")` : '';
-        ctx.journal?.add(`row ${ctx.rowId} typed the new password "${args.text}" into textbox "New password". Once it was saved, the account that was signed in uses "${args.text}", and its password from before${before} no longer works.`, { keep: true });
+        ctx.journal?.add(`row ${ctx.rowId} typed the new password "${args.text}" into textbox "New password"${at}. Once it was saved, the account that was signed in uses "${args.text}", and its password from before${before} no longer works.`, { keep: true });
       }
       // A result that is only the new page does not say the action happened, and a small model then
       // does it again. So the result opens with what was done.

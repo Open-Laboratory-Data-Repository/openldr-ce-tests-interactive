@@ -15,6 +15,11 @@ export function createJournal(file) {
       const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
       return lines.filter((l) => l.startsWith(KEPT)).map((l) => l.slice(KEPT.length));
     },
+    // Every line, kept ones without their mark, oldest first.
+    all() {
+      const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+      return lines.map((l) => (l.startsWith(KEPT) ? l.slice(KEPT.length) : l));
+    },
     // Every kept line, then the newest other lines, oldest first.
     text(max = 40) {
       const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];

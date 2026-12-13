@@ -168,6 +168,36 @@ test('after a row changed the password, a later row typing the one from before i
   assert.match(ok.text, /^Done: typed into textbox "Password"/);
 });
 
+test('a password used only on another install is not typed where a row changed the password', async (t) => {
+  // Rows T1, Y1 and U2: R0 signed in to Central on 8445. Later rows typed Central's password into the
+  // Site's Studio on 8444, where B1 had changed root's password, and the account locked.
+  const browser = await fake({ FAKE_MCP_NEWPW: '1' });
+  t.after(() => browser.close());
+  const b1 = context({ servers: { 'cu-browser': browser }, rowId: 'B1' });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:8444/studio/' } }, b1);
+  await runTool({ name: 'type_text', args: { ref: 'p0', text: 'pw-one' } }, b1);
+  await runTool({ name: 'type_text', args: { ref: 'p1', text: 'pw-two' } }, b1);
+  assert.match(b1.journal.text(), /typed the new password "pw-two" into textbox "New password" on https:\/\/localhost:8444\./);
+  const r0 = { ...b1, rowId: 'R0', state: {} };
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:8445/' } }, r0);
+  const central = await runTool({ name: 'type_text', args: { ref: 'e3', text: 'central-pw' } }, r0);
+  assert.match(central.text, /^Done: typed into textbox "Password"/);
+  for (let i = 0; i < 50; i += 1) b1.journal.add(`later fact ${i}`);
+  const t1 = { ...b1, rowId: 'T1', state: {} };
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:8444/studio/' } }, t1);
+  const wrong = await runTool({ name: 'type_text', args: { ref: 'e3', text: 'central-pw' } }, t1);
+  assert.match(wrong.text, /^Not typed: "central-pw" is a password used on https:\/\/localhost:8445, a different install\. On https:\/\/localhost:8444 the account row B1 changed uses "pw-two"\./);
+  assert.equal((wrong.text.match(/browser_type \{"target":"e3","text":"central-pw"\}/g) ?? []).length, 1);
+  // A password no row used elsewhere, such as another account's, is sent.
+  const other = await runTool({ name: 'type_text', args: { ref: 'e3', text: 'tech-pw' } }, t1);
+  assert.match(other.text, /^Done: typed into textbox "Password"/);
+  // On Central itself its own password is still sent.
+  const back = { ...b1, rowId: 'X2', state: {} };
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:8445/' } }, back);
+  const own = await runTool({ name: 'type_text', args: { ref: 'e3', text: 'central-pw' } }, back);
+  assert.match(own.text, /^Done: typed into textbox "Password"/);
+});
+
 test('a kept note stays in the notes after newer lines push the others out', () => {
   // Rows B5 and B6: the password changed in B1 had to be remembered for the rest of the run.
   const j = createJournal(join(tmp(), 'notes.txt'));
