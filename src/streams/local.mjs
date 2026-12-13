@@ -42,5 +42,7 @@ export function localSettings({ a, model, dir, values, mcpServers, todo, roots, 
     sectionNote,
     preflight: a.preflight === true,
     context: a.context ?? [],
+    // Plain facts about this computer that a row does not say, such as which address Studio is on.
+    facts: Array.isArray(a.facts) ? a.facts.map((f) => fill(String(f), values)) : [],
   };
 }

@@ -290,3 +290,14 @@ test("a row's own lines of the fixtures list go to the model with the row", asyn
   assert.match(first, /\| A1 \| `examples\/a\.csv` \| Three rows for A1\. \|/);
   assert.doesNotMatch(first, /Not this row/);
 });
+
+test('facts from the settings go to the model with the rules', async (t) => {
+  const m = await fakeModel([fin('PASS')]);
+  t.after(() => m.close());
+  const dir = runFolder({ rows: ['A1'] });
+  writeFileSync(join(dir, 'local-A.json'), JSON.stringify({ url: m.url, keyFile: null, model: 'x', help: helpOff, mcpServers: {}, folders: [join(dir, 'evidence')], guides: [], rootIds: [], rows: ['A1'], facts: ['Studio is at https://localhost:8444/studio/.'] }));
+  const child = spawn(process.execPath, [mainPath], { env: { ...process.env, TI_RUN: dir, TI_ATTEMPT: 'A-1', TI_LOCAL: join(dir, 'local-A.json') } });
+  child.stdin.end('x');
+  await new Promise((done) => child.on('close', done));
+  assert.match(m.requests[0].messages[0].content, /Facts about this computer:\n- Studio is at https:\/\/localhost:8444\/studio\/\./);
+});

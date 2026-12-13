@@ -39,8 +39,12 @@
     "Y12"
   ],
   "clicks": {
-    "K7": ["Save as dataset"],
-    "Y1": ["Save as dataset"]
+    "K7": [
+      "Save as dataset"
+    ],
+    "Y1": [
+      "Save as dataset"
+    ]
   },
   "baseline": {
     "column": "Claude",
@@ -103,6 +107,11 @@
         "guides": [
           "{{CHECKOUT}}/apps/web/src/docs/0.1.8/en",
           "{{CHECKOUT}}/docs/testing/fixtures"
+        ],
+        "facts": [
+          "The site's Studio is at https://localhost:8444/studio/ . Open that address for every Studio step.",
+          "Do not open http://localhost:8081: on this computer it sends the browser to another program's site, which is not OpenLDR.",
+          "Once central is installed (section R), its Studio is at https://localhost:8445/studio/ ."
         ]
       }
     },

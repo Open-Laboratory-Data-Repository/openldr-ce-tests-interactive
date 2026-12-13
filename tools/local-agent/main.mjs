@@ -153,7 +153,8 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
     .replaceAll('{{CHECKOUT}}', cfg.checkout ?? '(this run has no checkout)')
     .replace(/^- NEEDS-STAGE-B:.*\n/m, stage === 'b' ? '' : '$&')
     + (stage === 'b' ? `\n${STAGE_B_RULES}\n` : '')
-    + (context ? `\n\nWhat the checklist says about every run:\n\n${context}\n` : '');
+    + (context ? `\n\nWhat the checklist says about every run:\n\n${context}\n` : '')
+    + ((cfg.facts ?? []).length ? `\n\nFacts about this computer:\n${cfg.facts.map((f) => `- ${f}`).join('\n')}\n` : '');
 
   const servers = {};
   for (const [name, s] of Object.entries(cfg.mcpServers ?? {})) {
