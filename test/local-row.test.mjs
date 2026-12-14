@@ -60,6 +60,14 @@ test('older tool results are cut, the newest is whole', async (t) => {
   assert.ok(texts[1].length > 600);
 });
 
+test('a row adds up its model tokens and model time', async (t) => {
+  // The Bonsai comparison on 2026-12-14 asks for tokens and time per row. The fake answers 10 in, 5 out.
+  const { out } = await row(t, [sh('echo a'), fin('PASS')]);
+  assert.equal(out.counts.tokensIn, 20);
+  assert.equal(out.counts.tokensOut, 10);
+  assert.equal(typeof out.counts.modelMs, 'number');
+});
+
 test('text with no tool call is answered with "Use a tool" and counts as a step', async (t) => {
   const { m, out } = await row(t, [{ text: 'I think it works' }, { rawArgs: 'x' }, fin('PASS')]);
   assert.equal(m.requests[1].messages.at(-1).content, 'Use a tool. If the row is done, call finish.');

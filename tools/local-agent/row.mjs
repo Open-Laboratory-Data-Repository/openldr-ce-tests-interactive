@@ -74,7 +74,7 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
   ];
   const began = now();
   const steps = [];
-  const counts = { steps: 0, refused: 0, repeats: 0, pushed: 0, proofAsked: 0 };
+  const counts = { steps: 0, refused: 0, repeats: 0, pushed: 0, proofAsked: 0, tokensIn: 0, tokensOut: 0, modelMs: 0 };
   // A PASS waiting for its proof, once the proof question was asked.
   let pending = null;
   const vias = [];
@@ -84,7 +84,7 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
   let sameKey = 0;
   const changedPage = new Set();
 
-  const done = (score, note) => ({ score, note, via: [...new Set(vias)].join(', '), steps, counts });
+  const done = (score, note) => ({ score, note, via: [...new Set(vias)].join(', '), steps, counts: { ...counts, rowMs: now() - began } });
   const answer = (call, content) => messages.push({ role: 'tool', tool_call_id: call.id, content });
 
   for (;;) {
@@ -100,6 +100,10 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
       throw e;
     }
     counts.steps += 1;
+    // Tokens and model time per row, for comparing models (Bonsai against Gemma, 2026-12-14).
+    counts.tokensIn += r.promptTokens ?? 0;
+    counts.tokensOut += r.outTokens ?? 0;
+    counts.modelMs += r.ms ?? 0;
     emit.said(r.text);
 
     if (!r.call && pending) {

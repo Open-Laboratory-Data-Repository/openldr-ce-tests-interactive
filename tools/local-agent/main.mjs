@@ -94,8 +94,11 @@ export function blockedBy(row, scores) {
   return null;
 }
 
-function stepsFile(id, out) {
-  const lines = [`# ${id}: the steps`, '', `Score: ${out.score}`, `Note: ${out.note}`, ''];
+export function stepsFile(id, out) {
+  const c = out.counts ?? {};
+  const secs = (ms) => Math.round((ms ?? 0) / 1000);
+  const model = c.steps !== undefined ? [`Model: ${c.steps} calls, ${c.tokensIn ?? 0} tokens in, ${c.tokensOut ?? 0} tokens out, ${secs(c.modelMs)} s in the model, ${secs(c.rowMs)} s for the row.`] : [];
+  const lines = [`# ${id}: the steps`, '', `Score: ${out.score}`, `Note: ${out.note}`, ...model, ''];
   out.steps.forEach((s, i) => {
     lines.push(`## ${i + 1}. ${s.name}${s.notRun ? ' (not run)' : ''}${s.refused ? ' (refused)' : ''}`, '',
       '```json', JSON.stringify(s.args ?? {}), '```', '', '```text', String(s.text ?? ''), '```', '');

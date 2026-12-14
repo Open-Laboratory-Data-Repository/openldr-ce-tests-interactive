@@ -301,3 +301,9 @@ test('facts from the settings go to the model with the rules', async (t) => {
   await new Promise((done) => child.on('close', done));
   assert.match(m.requests[0].messages[0].content, /Facts about this computer:\n- Studio is at https:\/\/localhost:8444\/studio\/\./);
 });
+
+test('a steps file says the row\'s model calls, tokens and time', async () => {
+  const { stepsFile } = await import('../tools/local-agent/main.mjs');
+  const text = stepsFile('A1', { score: 'PASS', note: 'n', steps: [], counts: { steps: 4, tokensIn: 12000, tokensOut: 900, modelMs: 61000, rowMs: 75000 } });
+  assert.match(text, /^Model: 4 calls, 12000 tokens in, 900 tokens out, 61 s in the model, 75 s for the row\.$/m);
+});
