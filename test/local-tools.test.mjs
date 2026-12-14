@@ -703,6 +703,17 @@ test('a page that still says Signing in is read again before the model gets it',
   assert.match(r.text, /heading "Sign in"/);
 });
 
+test('a page that still says Signing in in another language is read again too', async (t) => {
+  // Rows C11, C12, D5, D6 and D10: Studio was in Portuguese and showed only "A iniciar sessão…".
+  // The English-only wait let it through, and Gemma scored the Studio as not signed in.
+  const b = await fake({ FAKE_MCP_BUSY: '2', FAKE_MCP_BUSY_TEXT: 'A iniciar sessão…' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b', busyWaitMs: 5 });
+  const r = await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  assert.doesNotMatch(r.text, /A iniciar sessão…/);
+  assert.match(r.text, /heading "Sign in"/);
+});
+
 test('a click on a disabled button is not sent, and the result says it is disabled', async (t) => {
   // Row M5: "Mostrar dados" was [disabled]; the click timed out and Gemma scored it BUG.
   const b = await fake({ FAKE_MCP_DISABLED: '1' });

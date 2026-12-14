@@ -393,7 +393,11 @@ function otherSite(asked, landed) {
 }
 
 // A page whose only words say it is still starting. The checklist's product shows these while it loads.
-const BUSY = /^\s*- (?:paragraph|generic|status)(?: \[ref=[^\]]+\])?: (?:Signing in|Loading)…\s*$/m;
+// Studio may be in any language ("A iniciar sessão…" in Portuguese, rows C11, C12, D5, D6, D10), so the
+// test is the shape, not the words: a short line ending in "…" and nothing on the page to act on.
+const BUSY_LINE = /^\s*- (?:paragraph|generic|status)(?: \[ref=[^\]]+\])?: [^\n]{1,40}…\s*$/m;
+const ACTIONABLE = /^\s*- (?:button|link|textbox|combobox|checkbox|radio|switch|tab|menuitem|heading)\b/m;
+const BUSY = { test: (text) => BUSY_LINE.test(text) && !ACTIONABLE.test(text) };
 
 async function pageResult(picked, ctx, { said = '', error = false, first = false, done = false, tool, toolArgs }) {
   let page = await picked.server.call('browser_snapshot', {});
