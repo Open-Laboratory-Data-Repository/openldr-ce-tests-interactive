@@ -740,6 +740,35 @@ test('select on a list that is open clicks the shown option', async (t) => {
   assert.match(r.text, /browser_click \{"target":"o1"\}/);
 });
 
+test('select on a closed styled list opens it and clicks the option', async (t) => {
+  // Rows F1 and I1: Studio's list is not a native one, so the browser said "not a <select> element"
+  // until the repeat stop, and Gemma closed the sheet unsaved. 22 rows were blocked behind them.
+  const b = await fake({ FAKE_MCP_LISTBOX_CLOSED: '1' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b' });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  const r = await runTool({ name: 'select', args: { ref: 'k1', values: ['Urine'] } }, c);
+  assert.equal(r.error, false);
+  assert.match(r.text, /^Done: chose option "Urine"/);
+  assert.match(r.text, /browser_click \{"target":"k1"\}[\s\S]*browser_click \{"target":"k4"\}/);
+});
+
+test('a click on Sign in while a box is empty is not sent, and names the empty box', async (t) => {
+  // Rows L1 and G1: Gemma clicked Sign in with both boxes empty, then looked at the same page until
+  // the repeat stop.
+  const b = await fake({ FAKE_MCP_FILLS: '1', FAKE_MCP_LOGIN_PAGE: '1' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b' });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  await runTool({ name: 'type_text', args: { ref: 'e2', text: 'root' } }, c);
+  const r = await runTool({ name: 'click', args: { ref: 'e4' } }, c);
+  assert.match(r.text, /^Not done\. textbox "Password" \[ref=e3\] is empty\. Type into it first, then click Sign in\./);
+  assert.doesNotMatch(r.text, /browser_click/);
+  await runTool({ name: 'type_text', args: { ref: 'e3', text: 'pw' } }, c);
+  const ok = await runTool({ name: 'click', args: { ref: 'e4' } }, c);
+  assert.match(ok.text, /^Done: clicked button "Sign in"/);
+});
+
 test('a click on a disabled button is not sent, and the result says it is disabled', async (t) => {
   // Row M5: "Mostrar dados" was [disabled]; the click timed out and Gemma scored it BUG.
   const b = await fake({ FAKE_MCP_DISABLED: '1' });

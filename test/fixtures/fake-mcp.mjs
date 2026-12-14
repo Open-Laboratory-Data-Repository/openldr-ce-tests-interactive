@@ -42,7 +42,8 @@ const snapshot = () => [
   '- Page Title: Fake page',
   '- Page Snapshot:',
   '```yaml',
-  '- heading "Sign in" [level=1] [ref=e1]',
+  // FAKE_MCP_LOGIN_PAGE: the heading Studio's own sign-in page has.
+  `- heading "${process.env.FAKE_MCP_LOGIN_PAGE ? 'Sign in to OpenLDR' : 'Sign in'}" [level=1] [ref=e1]`,
   // FAKE_MCP_FILLS: a box shows what was typed into it, as the real snapshot does.
   `- textbox "Username" [ref=e2]${page.values.e2 ? `: ${page.values.e2}` : ''}`,
   `- textbox "Password" [ref=e3]${page.values.e3 ? `: ${page.values.e3}` : ''}`,
@@ -55,6 +56,8 @@ const snapshot = () => [
   ...page.log.map((l) => `- text: ${l}`),
   // FAKE_MCP_LISTBOX: a styled list that is open, as Studio's is after a click on it (row D6).
   ...(process.env.FAKE_MCP_LISTBOX ? ['- combobox "Level" [ref=c1] [cursor=pointer]', '- listbox [ref=l1]:', '  - option "Low" [ref=o1] [cursor=pointer]', '  - option "High" [selected] [ref=o2] [cursor=pointer]'] : []),
+  // FAKE_MCP_LISTBOX_CLOSED: a styled list that shows its options only after a click on it (rows F1, I1).
+  ...(process.env.FAKE_MCP_LISTBOX_CLOSED ? ['- combobox "Category" [ref=k1] [cursor=pointer]', ...(page.listOpen ? ['- listbox [ref=k2]:', '  - option "Blood" [ref=k3] [cursor=pointer]', '  - option "Urine" [ref=k4] [cursor=pointer]'] : [])] : []),
   ...(process.env.FAKE_MCP_DIALOG ? ['- dialog "Confirm" [ref=d1]:', '  - button "Yes" [ref=d2]'] : []),
   '```',
 ].join('\n');
@@ -103,6 +106,10 @@ function call(name, args) {
     if (page.toggled) return text('### Error\nError: Ref e7 not found in the current page snapshot. Try capturing new snapshot.', true);
     page.toggled = true;
   }
+  if (process.env.FAKE_MCP_LISTBOX_CLOSED && name === 'browser_select_option') {
+    return text('### Error\nError: browserBackend.callTool: Error: Element is not a <select> element', true);
+  }
+  if (process.env.FAKE_MCP_LISTBOX_CLOSED && name === 'browser_click' && args.target === 'k1') page.listOpen = true;
   if (process.env.FAKE_MCP_LISTBOX && name === 'browser_select_option') {
     return text(`### Error\nError: Ref ${args.target} not found in the current page snapshot. Try capturing new snapshot.`, true);
   }

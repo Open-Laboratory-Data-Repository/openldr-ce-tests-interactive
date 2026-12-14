@@ -515,6 +515,12 @@ async function browser(name, args, ctx) {
       const away = otherInstallPassword(ctx, args.text, origin);
       if (away) return pageResult(picked, ctx, { said: `Not typed: "${args.text}" is a password used on ${away.elsewhere}, a different install. On ${origin} the account row ${away.row} changed uses "${away.now}". Type that instead if you sign in as that account.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
     }
+    // Rows L1 and G1: Gemma clicked Sign in with the boxes empty, then looked at the same page until
+    // the repeat stop. So that click is not sent, and the result names the empty box.
+    if (name === 'click' && line && /^\s*- button "Sign in"/.test(line) && /^\s*- heading "Sign in to /m.test(state.lastPage ?? '')) {
+      const empty = (state.lastPage ?? '').split('\n').map((l) => /^\s*- textbox "([^"]*(?:[Uu]sername|[Ee]mail|[Pp]assword)[^"]*)"(?: \[[^\]]+\])*? \[ref=([^\]]+)\](?: \[[^\]]+\])*\s*$/.exec(l)).find(Boolean);
+      if (empty) return pageResult(picked, ctx, { said: `Not done. textbox "${empty[1]}" [ref=${empty[2]}] is empty. Type into it first, then click Sign in.\n\nThe page now:\n`, error: true, first, tool, toolArgs });
+    }
     // Row A4: Gemma typed "root" into Username 70 times while Password sat empty below it. Text the box
     // already holds is not typed again, and the result names the next empty box.
     if (name === 'type_text' && line && /^\s*- textbox\b/.test(line) && line.trimEnd().endsWith(`]: ${args.text}`)) {
@@ -533,8 +539,18 @@ async function browser(name, args, ctx) {
     }
     // Row D6: Gemma opened Studio's styled list, then sent select to it. The browser said the ref was
     // gone, while the option sat on the page with its own ref. So an option shown on the page is clicked.
+    // Rows F1 and I1: a styled list that is closed is not a native one, and the browser refuses select
+    // on it. So it is clicked open first, and the option is then clicked.
     if (name === 'select' && Array.isArray(args.values) && args.values.length === 1) {
-      const opt = (state.lastPage ?? '').split('\n').map((l) => /^\s*- option "([^"]*)".*\[ref=([^\]]+)\]/.exec(l)).find((m) => m && m[1] === String(args.values[0]));
+      const findOpt = (text) => (text ?? '').split('\n').map((l) => /^\s*- option "([^"]*)".*\[ref=([^\]]+)\]/.exec(l)).find((m) => m && m[1] === String(args.values[0]));
+      let opt = findOpt(state.lastPage);
+      if (!opt && line && /^\s*- combobox\b/.test(line)) {
+        const opened = await server.call('browser_click', { target: args.ref });
+        if (!opened.error) {
+          const now = await server.call('browser_snapshot', {});
+          if (!now.error) { state.lastPage = now.text; opt = findOpt(now.text); }
+        }
+      }
       if (opt) {
         state.lastDone = null;
         const r = await server.call('browser_click', { target: opt[2] });
