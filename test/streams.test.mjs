@@ -206,6 +206,9 @@ test('the local tester settings take their defaults and the run\'s own values', 
   assert.equal(b.tesseract, '/opt/tesseract');
   assert.equal(b.uploadFolders, undefined);
   assert.deepEqual(local.localSettings({ ...base, a: { model: 'm', url: 'u', uploadFolders: ['/data/licensed'] } }).uploadFolders, ['/data/licensed']);
+  // A model that reads text only (Bonsai) gets no picture tools.
+  assert.equal(local.localSettings({ ...base, a: { model: 'm', url: 'u', pictures: false } }).pictures, false);
+  assert.equal(b.pictures, undefined);
 });
 
 test('local settings pass facts through, with values filled in', () => {

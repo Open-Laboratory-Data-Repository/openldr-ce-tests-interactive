@@ -769,6 +769,20 @@ test('a click on Sign in while a box is empty is not sent, and names the empty b
   assert.match(ok.text, /^Done: clicked button "Sign in"/);
 });
 
+test('a model that reads text only gets no picture of the page', async (t) => {
+  const b = await fake();
+  t.after(() => b.close());
+  const names = (o) => toolDefs(o).map((d) => d.function.name);
+  assert.ok(names({ servers: { 'cu-browser': b }, stage: 'b' }).includes('see_page'));
+  assert.ok(!names({ servers: { 'cu-browser': b }, stage: 'b', pictures: false }).includes('see_page'));
+  assert.ok(names({ servers: { 'cu-browser': b }, stage: 'b', pictures: false }).includes('upload'));
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b', pictures: false });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  const r = await runTool({ name: 'see_page', args: {} }, c);
+  assert.equal(r.picture, undefined);
+  assert.match(r.text, /There is no tool named see_page/);
+});
+
 test('a click on a disabled button is not sent, and the result says it is disabled', async (t) => {
   // Row M5: "Mostrar dados" was [disabled]; the click timed out and Gemma scored it BUG.
   const b = await fake({ FAKE_MCP_DISABLED: '1' });

@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync, realpathSyn
 import { join, resolve, basename, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
-import { loadChecklistFolder, parseChecklist } from './checklist.mjs';
+import { loadChecklistFolder, parseChecklist, withProfile } from './checklist.mjs';
 import { createRunFolder, readRun, writeRun } from './run-folder.mjs';
 import { takeLocks, reclaimLocks, freeRunLocks, listLocks, unlockLocks, resourceKey, locksFree } from './locks.mjs';
 import { runChecklist } from './runner.mjs';
@@ -120,7 +120,10 @@ function stillAlive(dir, deps, record = readRunOrNull(dir)) {
 }
 
 // The run settings with the model the run will use, so the probe fingerprint covers exactly that model.
-export const withModel = (run, agent, model) => ({ ...run, agents: { ...run.agents, [agent]: { ...run.agents[agent], model } } });
+export const withModel = (run, agent, model) => {
+  const r = withProfile(run, agent, model);
+  return { ...r, agents: { ...r.agents, [agent]: { ...r.agents[agent], model } } };
+};
 
 const pids = (list) => list.map((pid) => `PID ${pid}`).join(', ');
 

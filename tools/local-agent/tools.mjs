@@ -57,7 +57,8 @@ const ENDED = /no longer takes it/;
 const openldrServers = (servers) => Object.keys(servers).filter((n) => n.startsWith('openldr-'));
 
 // stage 'b' adds what stage 'a' lacks: a picture of the page, and the second browser.
-export function toolDefs({ servers = {}, stage = 'a', screen = false } = {}) {
+// pictures: false is a model that reads text only: it gets no picture of the page.
+export function toolDefs({ servers = {}, stage = 'a', screen = false, pictures = true } = {}) {
   const b = stage === 'b';
   const defs = [
     fn('shell', 'Run one shell command on this computer and get its output and exit code.', { command: str('The command line.') }, ['command']),
@@ -95,7 +96,7 @@ export function toolDefs({ servers = {}, stage = 'a', screen = false } = {}) {
       paths: { type: 'array', items: { type: 'string' }, description: 'The files. A file in the checkout may be named from the checkout root.' },
       ...which,
     }, ['paths']));
-    if (b) defs.push(fn('see_page', 'Take a picture of the page as it looks now. Only for what the list of elements cannot show, such as a colour, a chart or a logo.', { ...which }));
+    if (b && pictures) defs.push(fn('see_page', 'Take a picture of the page as it looks now. Only for what the list of elements cannot show, such as a colour, a chart or a logo.', { ...which }));
   }
   if (b && screen) {
     const button = { type: 'string', enum: ['left', 'right', 'double'], description: 'Which click. Leave out for a left click.' };
@@ -308,7 +309,7 @@ async function markRow({ server, state }, ctx) {
 
 async function seePage(args, ctx) {
   const tool = 'browser_take_screenshot';
-  if (ctx.stage !== 'b') return fault('There is no tool named see_page.', { tool: 'see_page' });
+  if (ctx.stage !== 'b' || ctx.pictures === false) return fault('There is no tool named see_page.', { tool: 'see_page' });
   const picked = pickBrowser(args, ctx, tool);
   if (picked.fault) return picked.fault;
   await markRow(picked, ctx);
@@ -666,7 +667,7 @@ async function screenTool(name, args, ctx) {
     screen_stop: () => s.stop(),
   })[name]();
   const text = capped(r.text, ctx.cap ?? 30000);
-  return result({ ...base, text, full: r.file ? `${r.text}\n[the picture is ${r.file}]` : r.text, error: r.error, via: 'vscreen', ...(r.picture ? { picture: r.picture } : {}) });
+  return result({ ...base, text, full: r.file ? `${r.text}\n[the picture is ${r.file}]` : r.text, error: r.error, via: 'vscreen', ...(r.picture && ctx.pictures !== false ? { picture: r.picture } : {}) });
 }
 const SCREEN_NAMES = ['screen_start', 'screen_run', 'screen_look', 'screen_click_text', 'screen_click_at', 'screen_type', 'screen_key', 'screen_stop'];
 

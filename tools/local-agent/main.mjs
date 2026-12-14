@@ -165,7 +165,7 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
     }
   }
   const openldrPaths = Object.fromEntries(Object.entries(cfg.mcpServers ?? {}).filter(([n]) => n.startsWith('openldr-')).map(([n, s]) => [n, s.command]));
-  const ctx = { servers, openldrPaths, folders: (cfg.folders ?? [join(runDir, 'evidence')]).map(expandHome), guides, journal, cwd: runDir, state: {}, stage, checkout: cfg.checkout ?? null, evidenceDir: join(runDir, 'evidence'), uploadFolders: (cfg.uploadFolders ?? []).map(expandHome), ...(cfg.cap ? { cap: cfg.cap } : {}) };
+  const ctx = { servers, openldrPaths, folders: (cfg.folders ?? [join(runDir, 'evidence')]).map(expandHome), guides, journal, cwd: runDir, state: {}, stage, ...(cfg.pictures === false ? { pictures: false } : {}), checkout: cfg.checkout ?? null, evidenceDir: join(runDir, 'evidence'), uploadFolders: (cfg.uploadFolders ?? []).map(expandHome), ...(cfg.cap ? { cap: cfg.cap } : {}) };
   // The desktop app's screen, through the checklist's own kit, when the run has one.
   if (stage === 'b' && cfg.kit && existsSync(expandHome(cfg.kit))) ctx.screen = createScreen({ kit: expandHome(cfg.kit), cwd: cfg.checkout ?? runDir, ...(cfg.tesseract ? { tesseract: cfg.tesseract } : {}) });
   const limits = (id) => ({

@@ -113,7 +113,61 @@
           "The site's Studio is at https://localhost:8444/studio/ . Open that address for every Studio step.",
           "Do not open http://localhost:8081: on this computer it sends the browser to another program's site, which is not OpenLDR.",
           "Once central is installed (section R), its Studio is at https://localhost:8445/studio/ ."
-        ]
+        ],
+        "profiles": {
+          "bonsai-27b-2.5": {
+            "url": "http://127.0.0.1:18432/v1/chat/completions",
+            "modelFile": "~/.openset-llm/models/27b-2.5/model.gguf",
+            "mmprojFile": null,
+            "pictures": false,
+            "start": [
+              "~/opt/openset-llm/serve",
+              "--model",
+              "27b-2.5",
+              "--host",
+              "127.0.0.1",
+              "--port",
+              "18432",
+              "--ctx",
+              "32768",
+              "--threads",
+              "16",
+              "--think",
+              "--no-webui",
+              "--",
+              "--api-key-file",
+              "{{KEY_FILE}}",
+              "--alias",
+              "bonsai-27b-2.5"
+            ]
+          },
+          "bonsai-9b": {
+            "url": "http://127.0.0.1:18432/v1/chat/completions",
+            "modelFile": "~/.openset-llm/models/9b/model.gguf",
+            "mmprojFile": null,
+            "pictures": false,
+            "start": [
+              "~/opt/openset-llm/serve",
+              "--model",
+              "9b",
+              "--host",
+              "127.0.0.1",
+              "--port",
+              "18432",
+              "--ctx",
+              "32768",
+              "--threads",
+              "16",
+              "--think",
+              "--no-webui",
+              "--",
+              "--api-key-file",
+              "{{KEY_FILE}}",
+              "--alias",
+              "bonsai-9b"
+            ]
+          }
+        }
       }
     },
     "checkout": {

@@ -169,6 +169,18 @@ function checkRun(run, fail) {
       if (!ok) fail('run agents local needs a url: the address of the model, such as http://127.0.0.1:18431/v1/chat/completions');
       if (a.stage !== undefined && a.stage !== 'a' && a.stage !== 'b') fail('run agents local stage must be "a" or "b"');
       if (a.start !== undefined && !(Array.isArray(a.start) && a.start.length > 0 && a.start.every(text))) fail('run agents local start must be a list of words: the command that starts the model engine');
+      if (a.pictures !== undefined && typeof a.pictures !== 'boolean') fail('run agents local pictures must be true or false');
+      // profiles: another engine and model for the same checklist, chosen with --model <name>.
+      if (a.profiles !== undefined && (a.profiles === null || typeof a.profiles !== 'object' || Array.isArray(a.profiles))) fail('run agents local profiles must be an object of named profiles');
+      for (const [pn, p] of Object.entries(a.profiles ?? {})) {
+        const at = `run agents local profiles ${pn}`;
+        let pok = false;
+        try { pok = /^https?:$/.test(new URL(p?.url).protocol); } catch { /* not an address */ }
+        if (!pok) fail(`${at} needs a url: the address of the model`);
+        if (p.stage !== undefined && p.stage !== 'a' && p.stage !== 'b') fail(`${at} stage must be "a" or "b"`);
+        if (p.start !== undefined && !(Array.isArray(p.start) && p.start.length > 0 && p.start.every(text))) fail(`${at} start must be a list of words: the command that starts the model engine`);
+        if (p.pictures !== undefined && typeof p.pictures !== 'boolean') fail(`${at} pictures must be true or false`);
+      }
     }
     if (a.permissionMode !== undefined && (name !== 'claude' || !CLAUDE_PERMISSION_MODES.includes(a.permissionMode))) {
       fail(`run agents ${name} permissionMode must be one of ${CLAUDE_PERMISSION_MODES.join(', ')}, and only for claude`);
@@ -204,10 +216,25 @@ function checkRun(run, fail) {
   if (run.notes.reuse !== undefined && typeof run.notes.reuse !== 'string') fail('run notes reuse must be a text');
   // The engine's start command has its own three placeholders, filled when the engine starts.
   const start = run.agents?.local?.start;
-  const rest = start === undefined ? run : { ...run, agents: { ...run.agents, local: { ...run.agents.local, start: undefined } } };
+  const profiles = Object.entries(run.agents?.local?.profiles ?? {});
+  const starts = [start ?? [], ...profiles.map(([, p]) => p?.start ?? [])];
+  const rest = run.agents?.local === undefined ? run : { ...run, agents: { ...run.agents, local: {
+    ...run.agents.local, start: undefined,
+    profiles: Object.fromEntries(profiles.map(([n, p]) => [n, { ...p, start: undefined }])),
+  } } };
   const bad = [
     ...unknownPlaceholders(JSON.stringify(rest)),
-    ...unknownPlaceholders(JSON.stringify(start ?? [])).filter((k) => !ENGINE_PLACEHOLDERS.includes(k)),
+    ...starts.flatMap((st) => unknownPlaceholders(JSON.stringify(st)).filter((k) => !ENGINE_PLACEHOLDERS.includes(k))),
   ];
   if (bad.length) fail(`run holds an unknown placeholder {{${bad[0]}}}`);
+}
+
+// The run settings with a local profile merged in, when the model names one: the profile's engine, address and
+// options replace the local agent's own, and the model is the profile's name. Otherwise the settings as they are.
+export function withProfile(run, agent, model) {
+  const a = run?.agents?.[agent];
+  const p = agent === 'local' && model ? a?.profiles?.[model] : undefined;
+  if (!p) return run;
+  const { profiles, ...own } = a;
+  return { ...run, agents: { ...run.agents, [agent]: { ...own, ...p, model } } };
 }

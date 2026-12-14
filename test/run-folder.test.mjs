@@ -63,6 +63,30 @@ test('a checklist with no checkout makes no clone', () => {
   assert.equal(existsSync(join(made.dir, 'checkout')), false);
 });
 
+test('a local run whose model names a profile gets that profile in its settings copy', () => {
+  // Bonsai on 2026-12-14: the same checklist runs with another engine. The run folder's copy is what the
+  // engine start, the tester and ti resume all read, so the chosen profile is merged there.
+  const local = {
+    model: 'gemma', url: 'http://127.0.0.1:18431/v1/chat/completions', start: ['kasi', '{{MODEL_FILE}}'], modelFile: '/g.gguf', mmprojFile: '/p.gguf', stage: 'b',
+    profiles: { 'bonsai-9b': { url: 'http://127.0.0.1:18432/v1/chat/completions', start: ['serve', '--model', '9b'], modelFile: '/b.gguf', mmprojFile: null, pictures: false } },
+  };
+  const src = runFolderFixture({ run: { agents: { local } }, brief });
+  const folder = loadChecklistFolder(src);
+  const r = { runsRoot: join(tmp(), 'runs'), operatorRoot: join(tmp(), 'operator') };
+  const made = createRunFolder({ folder, agent: 'local', model: 'bonsai-9b', ...r, now, admitCommand: 'ti-admit', clone: () => 'abc' });
+  const got = JSON.parse(readFileSync(join(made.dir, 'settings.json'), 'utf8')).run.agents.local;
+  assert.equal(got.url, 'http://127.0.0.1:18432/v1/chat/completions');
+  assert.deepEqual(got.start, ['serve', '--model', '9b']);
+  assert.equal(got.modelFile, '/b.gguf');
+  assert.equal(got.mmprojFile, null);
+  assert.equal(got.pictures, false);
+  assert.equal(got.model, 'bonsai-9b');
+  assert.equal(got.stage, 'b');
+  assert.equal(got.profiles, undefined);
+  const plain = createRunFolder({ folder, agent: 'local', model: 'gemma', ...r, now: new Date(2026, 11, 8, 15, 0, 0), admitCommand: 'ti-admit', clone: () => 'abc' });
+  assert.equal(JSON.parse(readFileSync(join(plain.dir, 'settings.json'), 'utf8')).run.agents.local.url, 'http://127.0.0.1:18431/v1/chat/completions');
+});
+
 test('a clash gets -2', () => {
   const first = make();
   assert.equal(first.made.id, '2026-12-08-1400-fixture-claude');

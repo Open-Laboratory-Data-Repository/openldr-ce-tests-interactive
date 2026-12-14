@@ -717,6 +717,14 @@ test('a local tester without an address is refused when the checklist is loaded'
   assert.equal(loadChecklistFolder(localChecklistDir({ stage: 'b' })).settings.run.agents.local.stage, 'b');
 });
 
+test('a local profile is checked like the local agent, with the engine placeholders in its start', () => {
+  loadChecklistFolder(localChecklistDir({ profiles: { b9: { url: 'http://127.0.0.1:18432/v1/chat/completions', start: ['serve', '{{MODEL_FILE}}', '{{STATE}}'], pictures: false } } }));
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ profiles: { b9: { url: 'nope' } } })), /run agents local profiles b9 needs a url/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ profiles: { b9: { url: 'http://h/v1', start: 'serve' } } })), /run agents local profiles b9 start must be a list of words/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ profiles: { b9: { url: 'http://h/v1', start: ['serve', '{{NOPE}}'] } } })), /unknown placeholder \{\{NOPE\}\}/);
+  assert.throws(() => loadChecklistFolder(localChecklistDir({ profiles: { b9: { url: 'http://h/v1', pictures: 'no' } } })), /run agents local profiles b9 pictures must be true or false/);
+});
+
 test('the engine placeholders are allowed in the start command only', () => {
   loadChecklistFolder(localChecklistDir({ start: ['engine', '{{MODEL_FILE}}', '{{KEY_FILE}}', '{{STATE}}', '{{MMPROJ_FILE}}'] }));
   assert.throws(() => loadChecklistFolder(localChecklistDir({ start: ['engine', '{{NOPE}}'] })), /unknown placeholder \{\{NOPE\}\}/);

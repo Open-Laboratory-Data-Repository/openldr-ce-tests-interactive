@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildResults, stripChecklist } from './results.mjs';
 import { expandHome, realPath, isInside } from './paths.mjs';
+import { withProfile } from './checklist.mjs';
 
 // Fills {{NAME}} placeholders that values names, and leaves the others for a later fill.
 export function fill(text, values) {
@@ -93,7 +94,12 @@ export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, 
     writeFileSync(join(dir, 'checklist.md'), stripChecklist(folder.checklistText, folder.stripColumns));
     // The expected clicks stay out of the agent's copy: they go to the operator's folder below.
     const { clicks, ...agentSettings } = JSON.parse(folder.settingsText);
-    writeFileSync(join(dir, 'settings.json'), clicks === undefined ? folder.settingsText : `${JSON.stringify(agentSettings, null, 2)}\n`);
+    // A local model that names a profile runs with that profile's engine: the copy holds it merged, so the
+    // engine start, the tester and ti resume all read the same settings.
+    const merged = withProfile(agentSettings.run, agent, model);
+    const changed = merged !== agentSettings.run;
+    if (changed) agentSettings.run = merged;
+    writeFileSync(join(dir, 'settings.json'), clicks === undefined && !changed ? folder.settingsText : `${JSON.stringify(agentSettings, null, 2)}\n`);
     writeJson(join(dir, 'run.json'), { ...record, state: 'preparing', resumable: false, owner });
     mkdirSync(operatorDir, { mode: 0o700 });
     chmodSync(operatorDir, 0o700);
