@@ -166,6 +166,34 @@
               "--alias",
               "bonsai-9b"
             ]
+          },
+          "bonsai-2.5-27b": {
+            "url": "http://127.0.0.1:18432/v1/chat/completions",
+            "modelFile": "~/Projects/Repositories/custom-mobile-project/devices/samsung-c2s/data/models/Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf",
+            "mmprojFile": null,
+            "pictures": false,
+            "start": [
+              "~/Projects/Repositories/custom-mobile-project/server/app/kasi",
+              "serve",
+              "-m",
+              "{{MODEL_FILE}}",
+              "--ctx",
+              "32768",
+              "--host",
+              "127.0.0.1",
+              "--port",
+              "18432",
+              "--api-key-file",
+              "{{KEY_FILE}}",
+              "--alias",
+              "bonsai-2.5-27b",
+              "--state-dir",
+              "{{STATE}}/local-engine",
+              "--reasoning",
+              "on",
+              "-t",
+              "16"
+            ]
           }
         }
       }
