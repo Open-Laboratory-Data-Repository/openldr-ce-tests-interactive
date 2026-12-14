@@ -88,7 +88,9 @@ export async function startEngine(a, {
   for (;;) {
     if (exited) throw new Error(`the model engine stopped before it answered (${exited}): ${lastLog()}`);
     try {
-      const res = await fetch(modelsUrl(a.url), { signal: AbortSignal.timeout(Math.max(pollMs, 2000)) });
+      // llama-server answers /v1/models only with the key (Bonsai), so the check sends it.
+      const key = keyFile && existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
+      const res = await fetch(modelsUrl(a.url), { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(Math.max(pollMs, 2000)) });
       if (res.ok) return handle;
     } catch { /* not up yet */ }
     if (Date.now() > end) {

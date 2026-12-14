@@ -57,6 +57,25 @@ test('the engine starts, answers, and is stopped by its own process ID', async (
   assert.equal(ownerAlive(handle.owner), false);
 });
 
+// A stand-in that, like llama-server, answers /v1/models only with the key (Bonsai on 2026-12-14).
+const KEYED = `
+const http = require('node:http');
+const fs = require('node:fs');
+const [port, key] = process.argv.slice(1);
+http.createServer((q, s) => {
+  const ok = q.headers.authorization === 'Bearer ' + fs.readFileSync(key, 'utf8').trim();
+  s.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
+  s.end(ok ? '{"data":[{"id":"x"}]}' : '{"error":"Invalid API Key"}');
+}).listen(Number(port), '127.0.0.1');
+`;
+
+test('the ready check sends the key, for an engine that wants it on /v1/models', async () => {
+  const { a, dir, port } = await agent();
+  a.start = [process.execPath, '-e', KEYED, String(port), '{{KEY_FILE}}'];
+  const handle = await startEngine(a, { ...opts(dir), waitMs: 3000 });
+  await stopEngine(handle);
+});
+
 test('a key file that is already there is kept', async () => {
   const { a, dir, out } = await agent();
   writeFileSync(a.keyFile, 'mine\n', { mode: 0o600 });
