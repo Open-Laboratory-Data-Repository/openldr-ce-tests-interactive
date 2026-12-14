@@ -700,6 +700,20 @@ test('ti probe local starts the engine, asks the model, and stops the engine', a
   assert.equal(w.calls.probeAgent.length, 0);
 });
 
+test('ti probe local with a profile model starts that profile\'s engine', async () => {
+  // Bonsai on 2026-12-14: the probe started Gemma's engine and asked it for the Bonsai model.
+  const w = world();
+  const seen = withEngine(w);
+  const probed = [];
+  w.deps.probeLocal = async (a, o) => { probed.push([a, o]); return { pass: true, reasons: [] }; };
+  const dir = localChecklistDir({ profiles: { b9: { url: 'http://127.0.0.1:18432/v1/chat/completions', start: ['serve', '9b'], pictures: false } } });
+  const code = await cmdProbe({ agent: 'local', model: 'b9', checklistDir: dir, deps: w.deps, roots: w.roots });
+  assert.equal(code, 0);
+  assert.equal(probed[0][0].model, 'b9');
+  assert.equal(probed[0][0].url, 'http://127.0.0.1:18432/v1/chat/completions');
+  assert.deepEqual(seen.started[0][0].start, ['serve', '9b']);
+});
+
 test('ti probe local says why it failed', async () => {
   const w = world();
   withEngine(w);

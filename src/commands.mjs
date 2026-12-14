@@ -450,7 +450,7 @@ export async function cmdProbe({ agent, model, checklistDir, roots, deps }) {
   try { folder = deps.loadFolder(checklistDir); } catch (e) { return refuse(deps, `ti probe: ${e.message}`); }
   const run = folder.settings.run;
   if (!run || !Object.hasOwn(run.agents ?? {}, agent)) return refuse(deps, `${agent} is not an agent of this checklist.`);
-  if (agent === 'local') return probeLocalCmd({ a: { ...run.agents.local, model: model ?? run.agents.local.model }, roots, deps });
+  if (agent === 'local') return probeLocalCmd({ a: withModel(run, agent, model ?? run.agents.local.model).agents.local, roots, deps });
   const r = await deps.probeAgent(agent, { run: withModel(run, agent, model ?? run.agents[agent].model), root: roots.homes });
   if (r.pass) { deps.out('pass'); return 0; }
   deps.out(['fail', ...(r.reasons ?? []).map((x) => `  ${x}`)].join('\n'));
