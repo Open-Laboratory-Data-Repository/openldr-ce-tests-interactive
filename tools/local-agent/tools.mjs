@@ -520,6 +520,17 @@ async function browser(name, args, ctx) {
     if (last && last.name === name && name === 'click' && last.ref === args.ref && !(state.lastPage ?? '').includes(`[ref=${args.ref}]`)) {
       return pageResult(picked, ctx, { said: `Already done: your last step clicked ${last.on}, and it worked. The page changed, so that element is gone. Do not click it again; go on from the page below.\n\n`, error: false, first, tool, toolArgs });
     }
+    // Row D6: Gemma opened Studio's styled list, then sent select to it. The browser said the ref was
+    // gone, while the option sat on the page with its own ref. So an option shown on the page is clicked.
+    if (name === 'select' && Array.isArray(args.values) && args.values.length === 1) {
+      const opt = (state.lastPage ?? '').split('\n').map((l) => /^\s*- option "([^"]*)".*\[ref=([^\]]+)\]/.exec(l)).find((m) => m && m[1] === String(args.values[0]));
+      if (opt) {
+        state.lastDone = null;
+        const r = await server.call('browser_click', { target: opt[2] });
+        const chose = r.error ? `Not done. ${r.text}\n\nThe page now:\n` : `Done: chose option "${opt[1]}" by clicking it in the open list. Do not repeat it; go on from the page below.\n\n`;
+        return pageResult(picked, ctx, { said: chose, error: r.error, first, done: true, tool: 'browser_click', toolArgs: { target: opt[2] } });
+      }
+    }
     state.lastDone = null;
     const r = await server.call(tool, toolArgs);
     error = r.error;

@@ -82,6 +82,7 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
   let lastKey = null;
   const worked = new Set();
   let sameKey = 0;
+  const changedPage = new Set();
 
   const done = (score, note) => ({ score, note, via: [...new Set(vias)].join(', '), steps, counts });
   const answer = (call, content) => messages.push({ role: 'tool', tool_call_id: call.id, content });
@@ -158,7 +159,9 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
     lastKey = key;
     // A call that worked is never told it does not work (row F1), but its third repeat is not sent
     // either, or Gemma types the same thing until the step limit (row A4).
-    if (help.repeatStop && sameKey >= 3) {
+    // A click that changed the page each time is a switch going on and off (row D10 asks for on, off,
+    // on), so it is sent again.
+    if (help.repeatStop && sameKey >= 3 && !changedPage.has(key)) {
       const said = worked.has(key) ? WORKED_REPEAT : NO_CHANGE;
       counts.repeats += 1;
       answer(call, said);
@@ -174,6 +177,7 @@ export async function runRow({ id, step, passWhen, rules, sectionNote = '', file
     let text = res.text;
     // A tool that acts (not notes or guides) and returns the same text a third time has changed nothing.
     if (/^(Done|Already done):/.test(res.text ?? '')) worked.add(key);
+    if (/^Done:[^\n]*\nNew on the page/.test(res.text ?? '')) changedPage.add(key); else changedPage.delete(key);
     if (help.repeatStop && res.via && sameKey < 3 && !worked.has(key)) {
       const before = lastResults.get(call.name) ?? [];
       if (before.length === 2 && before[0] === res.text && before[1] === res.text) {

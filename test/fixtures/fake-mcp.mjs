@@ -53,6 +53,8 @@ const snapshot = () => [
   ...(process.env.FAKE_MCP_NEWPW ? ['- textbox "Current password" [ref=p0]', '- textbox "New password" [ref=p1]'] : []),
   ...(process.env.FAKE_MCP_DISABLED ? ['- button "Show data" [disabled] [ref=e9] [cursor=pointer]'] : []),
   ...page.log.map((l) => `- text: ${l}`),
+  // FAKE_MCP_LISTBOX: a styled list that is open, as Studio's is after a click on it (row D6).
+  ...(process.env.FAKE_MCP_LISTBOX ? ['- combobox "Level" [ref=c1] [cursor=pointer]', '- listbox [ref=l1]:', '  - option "Low" [ref=o1] [cursor=pointer]', '  - option "High" [selected] [ref=o2] [cursor=pointer]'] : []),
   ...(process.env.FAKE_MCP_DIALOG ? ['- dialog "Confirm" [ref=d1]:', '  - button "Yes" [ref=d2]'] : []),
   '```',
 ].join('\n');
@@ -98,6 +100,9 @@ function call(name, args) {
   if (process.env.FAKE_MCP_REFS_CHANGE && name === 'browser_click' && args.target === 'e7') {
     if (page.toggled) return text('### Error\nError: Ref e7 not found in the current page snapshot. Try capturing new snapshot.', true);
     page.toggled = true;
+  }
+  if (process.env.FAKE_MCP_LISTBOX && name === 'browser_select_option') {
+    return text(`### Error\nError: Ref ${args.target} not found in the current page snapshot. Try capturing new snapshot.`, true);
   }
   if (name.startsWith('browser_')) {
     // FAKE_MCP_REDIRECT: every address is sent to this one, as a gateway that drops the port does.

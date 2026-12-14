@@ -714,6 +714,19 @@ test('a page that still says Signing in in another language is read again too', 
   assert.match(r.text, /heading "Sign in"/);
 });
 
+test('select on a list that is open clicks the shown option', async (t) => {
+  // Row D6: Gemma opened Studio's list, then sent select to it. The browser said the ref was gone,
+  // three times, while option "Baixo" sat on the page with its own ref.
+  const b = await fake({ FAKE_MCP_LISTBOX: '1' });
+  t.after(() => b.close());
+  const c = context({ servers: { 'cu-browser': b }, stage: 'b' });
+  await runTool({ name: 'open_page', args: { url: 'https://localhost:1/' } }, c);
+  const r = await runTool({ name: 'select', args: { ref: 'c1', values: ['Low'] } }, c);
+  assert.equal(r.error, false);
+  assert.match(r.text, /^Done: chose option "Low"/);
+  assert.match(r.text, /browser_click \{"target":"o1"\}/);
+});
+
 test('a click on a disabled button is not sent, and the result says it is disabled', async (t) => {
   // Row M5: "Mostrar dados" was [disabled]; the click timed out and Gemma scored it BUG.
   const b = await fake({ FAKE_MCP_DISABLED: '1' });

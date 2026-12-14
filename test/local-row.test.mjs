@@ -118,6 +118,19 @@ test('a call that worked, repeated a third time, is not sent and is told to go o
   assert.equal(out.counts.repeats, 2);
 });
 
+test('a click that changes the page each time, like a switch, is sent a third time', async (t) => {
+  // Row D10 asks for on, off, then on again. Each click changed the page, but the third was not sent.
+  const click = { call: { name: 'click', args: { ref: 'e50' } } };
+  let n = 0;
+  const tool = async () => {
+    n += 1;
+    const text = `Done: clicked switch "Raw SQL". Do not repeat it; go on from the page below.\nNew on the page (1 line):\n  - switch "Raw SQL"${n % 2 ? ' [checked]' : ''}`;
+    return { text, full: text, via: 'browser' };
+  };
+  await row(t, [click, click, click, fin('PASS')], { help: { ...allOff, repeatStop: true }, tool });
+  assert.equal(n, 3);
+});
+
 test('the same result a third time from different calls is flagged too', async (t) => {
   const { m, out } = await row(t, [sh('echo same'), sh('echo  same'), sh('echo   same'), fin('PASS')], { help: { ...allOff, repeatStop: true } });
   assert.match(toolTexts(m.requests[3]).at(-1), /did not change anything three times/);
