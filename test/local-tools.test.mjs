@@ -88,6 +88,19 @@ test('a command through the openldr launcher counts as CLI', async () => {
   assert.match(r.text, /users/);
 });
 
+test('a temporary password the CLI prints is kept in the notes', async (t) => {
+  // Row C2: C1 made tech1 and the CLI printed its temporary password. The notes did not hold it, so
+  // Gemma signed in as tech1 with root's password and the row failed.
+  const site = await fake({ FAKE_MCP_TEMP_PW: '1' });
+  t.after(() => site.close());
+  const c = context({ servers: { 'openldr-site': site }, rowId: 'C1' });
+  await runTool({ name: 'openldr_run', args: { path: 'user create', args: ['--username', 'tech1'] } }, c);
+  assert.match(c.journal.text(), /row C1 made the account "tech1" with the temporary password "tmp-pass-1"/);
+  const d = context({ rowId: 'C1' });
+  await runTool({ name: 'shell', args: { command: "printf 'created tech9 (x)\\ntemporary password: tmp-9\\n'" } }, d);
+  assert.match(d.journal.text(), /the account "tech9" with the temporary password "tmp-9"/);
+});
+
 test('an OpenLDR tool reaches the install server', async (t) => {
   const site = await fake();
   t.after(() => site.close());

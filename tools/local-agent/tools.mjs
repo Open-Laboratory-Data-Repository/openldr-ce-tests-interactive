@@ -215,12 +215,22 @@ async function shell(args, ctx) {
   }
   const shellSecs = ctx.shellSecs ?? 900;
   const { out, code, late } = await runShell(command, { cwd: ctx.cwd, shellSecs, path });
+  if (code === 0) keepTemporaryPassword(ctx, out);
   let tail = late ? `\n[stopped after ${shellSecs} s]` : `\n[exit code ${code}]`;
   // "install.sh: command not found", tried three times the same way (row R0). The checkout holds it.
   const missing = code === 127 ? /(?:^|\n)(?:bash: (?:line \d+: )?)?([^\s:/]+): command not found/.exec(out)?.[1] : null;
   const there = missing && ctx.checkout ? findInCheckout(ctx.checkout, missing) : null;
   if (there) tail += `\n${missing} is not on the path. The checkout has ${there}: type that full path.`;
   return result({ ...base, text: headTail(out) + tail, full: out + tail, error: late || code !== 0, exitCode: code });
+}
+
+// Row C2: C1 made tech1 and the CLI printed its temporary password once. The notes did not hold it,
+// and Gemma signed in as tech1 with root's password. So a printed temporary password is kept.
+function keepTemporaryPassword(ctx, text) {
+  let out = text ?? '';
+  try { const j = JSON.parse(out); if (typeof j?.stdout === 'string') out = j.stdout; } catch { /* plain text */ }
+  const m = /created (\S+) \([^)]*\)\s*\ntemporary password: (\S+)/.exec(out);
+  if (m) ctx.journal?.add(`row ${ctx.rowId} made the account "${m[1]}" with the temporary password "${m[2]}". Sign in as ${m[1]} with that; the account must set a new one at first sign-in.`, { keep: true });
 }
 
 async function openldr(name, args, ctx) {
@@ -248,6 +258,7 @@ async function openldr(name, args, ctx) {
       r = { text: `The OpenLDR sign-in on this computer has ended, for example because a password changed. Sign in again in the shell: printf '%s\\n' 'THE-PASSWORD' | ${cli} login --username THE-ACCOUNT --password-stdin . Then call openldr_run again.`, error: true };
     } else said = 'The tester reconnected the OpenLDR tools to use the new sign-in.\n';
   }
+  if (!r.error) keepTemporaryPassword(ctx, r.text);
   const text = said + r.text;
   return result({ text: capped(text, ctx.cap ?? 30000), full: text, error: r.error, via: 'MCP', server, tool, toolArgs });
 }

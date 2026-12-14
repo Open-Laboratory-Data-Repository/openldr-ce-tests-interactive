@@ -72,6 +72,8 @@ function call(name, args) {
   if (name === 'describe_command') return text(`usage of ${args.path}`);
   // As openldr mcp sends it (row D10): an ordinary result, not an error, with exit code 1 inside.
   if (staleAtStart && name === 'run_command') return text(JSON.stringify({ exitCode: 1, stdout: '', stderr: 'This AI connection still holds the sign-in from when it started, and OpenLDR no longer takes it. Restart your AI app to use your new sign-in.\n', truncated: false }));
+  // FAKE_MCP_TEMP_PW: user create prints the temporary password, as openldr does (row C1).
+  if (process.env.FAKE_MCP_TEMP_PW && name === 'run_command' && args.path === 'user create') return text(JSON.stringify({ exitCode: 0, stdout: 'created tech1 (57f6)\ntemporary password: tmp-pass-1\ntech1 must change it at first sign-in.\n', stderr: '', truncated: false }));
   if (name === 'run_command') return args.path === 'boom' ? text('exit 1: no such command', true) : text(`ran ${args.path} ${JSON.stringify(args.args ?? [])}`);
   if (chooserMode) {
     if (name === 'browser_file_upload') {
