@@ -266,6 +266,21 @@ test('a tool whose server is not there says so', async () => {
   assert.match(r.text, /no browser/i);
 });
 
+test('a guide placeholder is said to be a command the web page fills in, in read_guide and the shell', async () => {
+  // Row A2 with Bonsai 27B: the raw guide held {{install:run}}, and the model spent 60 steps looking for
+  // where it was defined instead of running the command the row gives.
+  const ctx = context();
+  const docs = join(ctx.cwd, 'docs');
+  mkdirSync(docs, { recursive: true });
+  writeFileSync(join(docs, 'install.md'), '# Install\n\n## Run the installer\n\n{{install:run}}\n');
+  ctx.guides = [docs];
+  const said = /\{\{install:run\}\} \(the web page puts a command here for the reader's system; the step you are doing gives the command, so use that\)/;
+  const g = await runTool({ name: 'read_guide', args: { name: 'install.md' } }, ctx);
+  assert.match(g.text, said);
+  const s = await runTool({ name: 'shell', args: { command: `grep -n install: ${join(docs, 'install.md')}` } }, ctx);
+  assert.match(s.text, said);
+});
+
 test('read_guide lists, reads and searches the guides', async () => {
   const ctx = context();
   const docs = join(ctx.cwd, 'docs');

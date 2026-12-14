@@ -215,7 +215,8 @@ async function shell(args, ctx) {
     return result({ ...base, text: why, full: why, error: true, refused: true, via: '' });
   }
   const shellSecs = ctx.shellSecs ?? 900;
-  const { out, code, late } = await runShell(command, { cwd: ctx.cwd, shellSecs, path });
+  const { out: raw, code, late } = await runShell(command, { cwd: ctx.cwd, shellSecs, path });
+  const out = explainPlaceholders(raw);
   if (code === 0) keepTemporaryPassword(ctx, out);
   let tail = late ? `\n[stopped after ${shellSecs} s]` : `\n[exit code ${code}]`;
   // "install.sh: command not found", tried three times the same way (row R0). The checkout holds it.
@@ -624,6 +625,11 @@ function partsWith(text, word) {
   return out.join('\n\n');
 }
 
+// Row A2 with Bonsai 27B: the raw web guide holds placeholders such as {{install:run}} that the web page fills
+// with a command, and the model searched for their definition for 60 steps. So each one says what it is.
+const PLACEHOLDER = /\{\{install:[a-z0-9-]+\}\}/g;
+const explainPlaceholders = (text) => (typeof text === 'string' ? text.replace(PLACEHOLDER, (m) => `${m} (the web page puts a command here for the reader's system; the step you are doing gives the command, so use that)`) : text);
+
 function readGuide(args, ctx) {
   const files = guideFiles(ctx.guides);
   const base = { tool: 'read_guide', toolArgs: args };
@@ -635,13 +641,13 @@ function readGuide(args, ctx) {
       const part = partsWith(readFileSync(f.path, 'utf8'), args.find);
       return part ? [`=== ${f.name} ===\n${part}`] : [];
     });
-    const full = hits.length ? hits.join('\n\n') : `No guide holds "${args.find}".`;
+    const full = explainPlaceholders(hits.length ? hits.join('\n\n') : `No guide holds "${args.find}".`);
     return result({ ...base, text: capped(full, cap), full });
   }
   const file = files.find((f) => f.name === args.name) ?? files.find((f) => basename(f.name) === basename(args.name));
   if (!file) return fault(`No guide named "${args.name}". Call read_guide with no name for the list.`, base);
   const whole = readFileSync(file.path, 'utf8');
-  const full = args.find ? (partsWith(whole, args.find) || `"${args.find}" is not in ${file.name}.`) : whole;
+  const full = explainPlaceholders(args.find ? (partsWith(whole, args.find) || `"${args.find}" is not in ${file.name}.`) : whole);
   return result({ ...base, text: capped(full, cap), full });
 }
 
