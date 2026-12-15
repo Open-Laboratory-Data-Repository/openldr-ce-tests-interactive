@@ -90,6 +90,7 @@
           "16"
         ],
         "stage": "b",
+        "requiresPicture": ["B4", "D2", "L2", "T1", "T2"],
         "mmprojFile": "~/Projects/Repositories/custom-mobile-project/devices/samsung-c2s/data/models/mmproj-gemma-4-E4B-it-Q8_0.gguf",
         "kit": "{{CHECKOUT}}/docs/testing/vscreen/vscreen",
         "uploadFolders": [

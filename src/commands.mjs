@@ -1,4 +1,4 @@
-// The ti commands: run, resume, stop, status, unlock, probe and admit. Each takes its outside effects as
+// The ti commands: run, resume, stop, status, unlock, probe, admit and finish. Each takes its outside effects as
 // deps (realDeps() gives the real ones), so the tests drive every path without a real agent or kit.
 // bin/ti.mjs only parses arguments.
 import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
@@ -16,7 +16,7 @@ import { ownerNow, ownerAlive } from './owner.mjs';
 import { prepareHome } from './agent-home.mjs';
 import { probeAgent, probeCommand, probeFingerprint, probePassed, PROBE_PROMPT } from './probe.mjs';
 import { runWorkers } from './agent-process.mjs';
-import { admit } from './admit.mjs';
+import { admit, finish } from './admit.mjs';
 import { unscoredIds, stoppedAt, writeStoppedAt } from './results.mjs';
 import { writeApplied } from './control.mjs';
 import { expandHome } from './paths.mjs';
@@ -90,6 +90,7 @@ export function realDeps({ kitDir = '~/cli-run' } = {}) {
     startEngine,
     stopEngine,
     admit,
+    finish,
     env: process.env,
     out: (line) => console.log(line),
   };
@@ -473,4 +474,14 @@ export async function cmdAdmit({ row, deps }) {
   const skipped = /^the operator skipped (\S+)$/.exec(r.reason);
   if (skipped) return refuse(deps, `refused: ${r.reason}. Leave ${skipped[1]} unscored and ask for the next row.`);
   return refuse(deps, `refused: ${r.reason}. Stop now.`);
+}
+
+export async function cmdFinish({ row, score, via, note, deps }) {
+  const runDir = deps.env.TI_RUN;
+  const attempt = deps.env.TI_ATTEMPT;
+  if (!runDir || !attempt) return refuse(deps, 'ti finish works only inside a run: TI_RUN and TI_ATTEMPT are not set.');
+  const r = deps.finish({ runDir, attempt, row, score, via, note });
+  if (!r.ok) return refuse(deps, `refused: ${r.reason}.`);
+  deps.out(`finished ${row}`);
+  return 0;
 }

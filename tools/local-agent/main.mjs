@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseChecklist } from '../../src/checklist.mjs';
-import { readScores, scoreKind, whereRunIs } from '../../src/results.mjs';
+import { blockedBy, readScores, scoreKind, whereRunIs } from '../../src/results.mjs';
 import { admit } from '../../src/admit.mjs';
 import { kitBusy } from '../../src/preflight.mjs';
 import { expandHome } from '../../src/paths.mjs';
@@ -24,18 +24,23 @@ import { createScreen } from './screen.mjs';
 import { runRow } from './row.mjs';
 
 const WAIT_MS = 5 * 60000;
-const NOT_PASSED = ['fail', 'bug', 'blocked'];
 const helpAllOn = { noEarlyGiveUp: true, repeatStop: true, proof: true };
 
-// Added to the rules in stage b. It names no page, command or value of any row.
-const STAGE_B_RULES = [
-  'More tools:',
-  '',
-  '- When the list of elements cannot show what "Pass when" asks, such as a colour, a chart, a logo or how a page is laid out, call see_page and look at the picture. A picture takes room, so use it only then.',
-  '- To give a page a file, click its upload or browse button first, then call upload with the file.',
-  '- Where a step needs a second person or a second computer, use the second browser: add "browser": "2" to the page tool.',
-  '- A desktop app runs on a screen of its own. Use the screen tools for it. Call screen_look before every click there: windows move.',
-].join('\n');
+// Show only instructions for the tools the tester can actually use.
+export function stageBRules({ browser, secondBrowser, screen, pictures }) {
+  return [
+    'Tool capabilities',
+    '',
+    !pictures
+      ? '- This model is text-only. Element lists and screen text can verify words and controls. For appearance, such as colour, a chart, a logo or layout, score FAIL if you cannot verify what "Pass when" asks and say what could not be seen.'
+      : browser
+        ? '- For a browser appearance check, such as colour, a chart, a logo or layout, call see_page and inspect the returned picture. If it cannot show what "Pass when" asks, score FAIL and say what could not be seen.'
+        : '- The browser screenshot tool (see_page) is unavailable. If you cannot verify an appearance check, score FAIL and say what could not be seen.',
+    ...(browser ? ['- To give a page a file, click its upload or browse button first, then call upload with the file. Check on the page whether it took the file.'] : []),
+    ...(secondBrowser ? ['- Where a step needs a second person or a second computer, use the second browser: add "browser": "2" to the page tool.'] : []),
+    ...(screen ? [`- Use the screen tools for a desktop app. Call screen_look before every click and inspect the returned observations after each action. Use positions from the latest ${pictures ? 'picture or word list' : 'word list'}.`] : []),
+  ].join('\n');
+}
 
 // The text under one "## " heading of the checklist, or '' when it has none.
 export function partText(md, heading) {
@@ -80,18 +85,16 @@ export function strayProjects(before, after, folders) {
   return [...after].filter(([project, dir]) => !before.has(project) && !inside(dir)).map(([project, dir]) => `${project} in ${dir}`);
 }
 
-// Why a row cannot run: the first row it needs that did not pass. A row blocked by another keeps that cause.
-export function blockedBy(row, scores) {
-  for (const need of row.needs) {
-    const score = scores.get(need)?.score ?? '';
-    const kind = scoreKind(score);
-    if (!NOT_PASSED.includes(kind)) continue;
-    const clean = score.replace(/[`*]/g, '').trim();
-    if (kind === 'blocked' && /^BLOCKED by \S+ \(.*\)$/i.test(clean)) return clean;
-    const why = clean.replace(/^(FAIL|BUG|BLOCKED)\b:?\s*/i, '') || kind.toUpperCase();
-    return `BLOCKED by ${need} (${why})`;
-  }
-  return null;
+export { blockedBy };
+
+function callStats(model) {
+  const { ms, promptTokens, outTokens, timings = {} } = model;
+  const measured = [
+    ['cache_n', 'cached tokens'], ['prompt_n', 'prefill tokens'], ['prompt_ms', 'ms prefill'],
+    ['predicted_n', 'decoded tokens'], ['predicted_ms', 'ms decode'],
+    ['draft_n', 'drafted tokens'], ['draft_n_accepted', 'accepted draft tokens'],
+  ].filter(([key]) => timings[key] !== undefined).map(([key, label]) => `${timings[key]} ${label}`);
+  return `Model: ${[ms !== undefined && `${ms} ms elapsed`, `${promptTokens} tokens in`, `${outTokens} tokens out`, ...measured].filter(Boolean).join(', ')}.`;
 }
 
 export function stepsFile(id, out) {
@@ -99,8 +102,15 @@ export function stepsFile(id, out) {
   const secs = (ms) => Math.round((ms ?? 0) / 1000);
   const model = c.steps !== undefined ? [`Model: ${c.steps} calls, ${c.tokensIn ?? 0} tokens in, ${c.tokensOut ?? 0} tokens out, ${secs(c.modelMs)} s in the model, ${secs(c.rowMs)} s for the row.`] : [];
   const lines = [`# ${id}: the steps`, '', `Score: ${out.score}`, `Note: ${out.note}`, ...model, ''];
+  if (out.evidence?.length) {
+    lines.push('Accepted evidence', '');
+    for (const { ref, observation } of out.evidence) lines.push(`- ${ref}: ${observation}`);
+    lines.push('');
+  }
   out.steps.forEach((s, i) => {
     lines.push(`## ${i + 1}. ${s.name}${s.notRun ? ' (not run)' : ''}${s.refused ? ' (refused)' : ''}`, '',
+      ...(s.ref ? [`Evidence ref: ${s.ref}`, ''] : []), ...(s.sameAs ? [`Same result as step ${s.sameAs}.`, ''] : []),
+      ...(s.model ? [callStats(s.model), ''] : []),
       '```json', JSON.stringify(s.args ?? {}), '```', '', '```text', String(s.text ?? ''), '```', '');
   });
   return lines.join('\n');
@@ -151,14 +161,10 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
   const briefFile = join(runDir, 'brief.md');
   const briefText = existsSync(briefFile) ? readFileSync(briefFile, 'utf8') : '';
   const context = (cfg.context ?? []).map((h) => partText(checklistText, h) || partText(briefText, h)).filter(Boolean).join('\n\n');
-  const rules = readFileSync(existsSync(own) ? own : fileURLToPath(new URL('./rules.md', import.meta.url)), 'utf8')
+  const baseRules = readFileSync(existsSync(own) ? own : fileURLToPath(new URL('./rules.md', import.meta.url)), 'utf8')
     .replaceAll('{{GUIDES}}', guides.length ? guides.join(', ') : '(this run has no guides)')
     .replaceAll('{{CHECKOUT}}', cfg.checkout ?? '(this run has no checkout)')
-    .replace(/^- NEEDS-STAGE-B:.*\n/m, stage === 'b' ? '' : '$&')
-    + (stage === 'b' ? `\n${STAGE_B_RULES}\n` : '')
-    + (context ? `\n\nWhat the checklist says about every run:\n\n${context}\n` : '')
-    + ((cfg.facts ?? []).length ? `\n\nFacts about this computer:\n${cfg.facts.map((f) => `- ${f}`).join('\n')}\n` : '');
-
+    .replace(/^- NEEDS-STAGE-B:.*\n/m, stage === 'b' ? '' : '$&');
   const servers = {};
   for (const [name, s] of Object.entries(cfg.mcpServers ?? {})) {
     try {
@@ -169,8 +175,17 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
   }
   const openldrPaths = Object.fromEntries(Object.entries(cfg.mcpServers ?? {}).filter(([n]) => n.startsWith('openldr-')).map(([n, s]) => [n, s.command]));
   const ctx = { servers, openldrPaths, folders: (cfg.folders ?? [join(runDir, 'evidence')]).map(expandHome), guides, journal, cwd: runDir, state: {}, stage, ...(cfg.pictures === false ? { pictures: false } : {}), checkout: cfg.checkout ?? null, evidenceDir: join(runDir, 'evidence'), uploadFolders: (cfg.uploadFolders ?? []).map(expandHome), ...(cfg.cap ? { cap: cfg.cap } : {}) };
+  ctx.requiresPicture = new Set(cfg.requiresPicture ?? []);
   // The desktop app's screen, through the checklist's own kit, when the run has one.
-  if (stage === 'b' && cfg.kit && existsSync(expandHome(cfg.kit))) ctx.screen = createScreen({ kit: expandHome(cfg.kit), cwd: cfg.checkout ?? runDir, ...(cfg.tesseract ? { tesseract: cfg.tesseract } : {}) });
+  const pictures = cfg.pictures !== false;
+  if (stage === 'b' && cfg.kit && existsSync(expandHome(cfg.kit))) ctx.screen = createScreen({ kit: expandHome(cfg.kit), cwd: cfg.checkout ?? runDir, pictures, ...(cfg.tesseract ? { tesseract: cfg.tesseract } : {}) });
+  const browser = Boolean(servers['cu-browser']);
+  const secondBrowser = browser && Boolean(servers['cu-browser-2']);
+  const canSee = stage === 'b' && pictures && (browser || Boolean(ctx.screen));
+  const rules = baseRules
+    + (stage === 'b' ? `\n${stageBRules({ browser, secondBrowser, screen: Boolean(ctx.screen), pictures })}\n` : '')
+    + (context ? `\n\nWhat the checklist says about every run:\n\n${context}\n` : '')
+    + ((cfg.facts ?? []).length ? `\n\nFacts about this computer:\n${cfg.facts.map((f) => `- ${f}`).join('\n')}\n` : '');
   const limits = (id) => ({
     minutes: Math.max(cfg.rowMinutes ?? 60, settings.timeLimits?.[id] ?? settings.timeLimits?.default ?? 0),
     steps: cfg.maxSteps ?? 80,
@@ -207,11 +222,14 @@ export async function main({ env = process.env, write = (s) => process.stdout.wr
         return 0;
       }
 
-      const blocked = blockedBy(row, book.scored());
-      if (blocked) {
-        book.end(id, blocked, { via: '', note: 'Not tried: a row it needs did not pass.' });
+      const dependency = blockedBy(row, book.scored());
+      const needsVision = ctx.requiresPicture.has(id) && !canSee;
+      if (dependency || needsVision) {
+        const score = dependency ?? 'BLOCKED by vision (requires review)';
+        const note = dependency ? 'Not tried: a row it needs did not pass.' : 'This row requires a picture and this run has no picture tool.';
+        book.end(id, score, { via: '', note });
         book.where('Last row done', id);
-        emit.said(`${id}: ${blocked}`);
+        emit.said(`${id}: ${score}`);
         continue;
       }
 

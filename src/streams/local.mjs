@@ -25,6 +25,7 @@ export function localSettings({ a, model, dir, values, mcpServers, todo, roots, 
     stage: a.stage ?? DEFAULTS.stage,
     // A model that reads text only (pictures: false) gets no picture tools.
     ...(a.pictures === false ? { pictures: false } : {}),
+    ...(a.requiresPicture?.length ? { requiresPicture: a.requiresPicture } : {}),
     thinkTokens: a.thinkTokens ?? DEFAULTS.thinkTokens,
     rowMinutes: a.rowMinutes ?? DEFAULTS.rowMinutes,
     maxSteps: a.maxSteps ?? DEFAULTS.maxSteps,

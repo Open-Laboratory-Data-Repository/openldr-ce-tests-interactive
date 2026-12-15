@@ -117,7 +117,7 @@ export function loadChecklistFolder(dir) {
   // agent sees the checklist. The baseline column above is only the one the page compares with.
   const stripColumns = checklist.baselineNames;
   if (settings.run === undefined) return { dir, checklist, settings, stripColumns, brief: null, promptTemplate: null, ...texts };
-  checkRun(settings.run, fail);
+  checkRun(settings.run, fail, checklist.ids);
   const brief = readPart(dir, 'brief.md');
   const promptTemplate = readPart(dir, 'section-prompt.md');
   return { dir, checklist, settings, stripColumns, brief, promptTemplate, ...texts };
@@ -125,7 +125,7 @@ export function loadChecklistFolder(dir) {
 
 // The placeholders a brief, a section prompt or the run settings may hold.
 export const PLACEHOLDERS = ['CHECKOUT', 'RUN', 'TESTS', 'RESULTS', 'CHECKLIST', 'SECTION', 'ROWS_TO_DO', 'SECTION_NOTE',
-  'ROWS', 'LOG', 'MODEL', 'ADMIT', 'FIRST'];
+  'ROWS', 'LOG', 'MODEL', 'ADMIT', 'FINISH', 'FIRST'];
 
 const ENGINE_PLACEHOLDERS = ['MODEL_FILE', 'MMPROJ_FILE', 'KEY_FILE', 'STATE'];
 
@@ -155,8 +155,12 @@ function checkNeeds(checklist, fail) {
 }
 
 
-function checkRun(run, fail) {
+function checkRun(run, fail, rowIds) {
   const text = (v) => typeof v === 'string' && v.trim() !== '';
+  const checkPictureRows = (rows, at) => {
+    if (rows !== undefined && (!Array.isArray(rows) || rows.some((id) => !rowIds.includes(id))
+      || new Set(rows).size !== rows.length)) fail(`${at} requiresPicture must be a list of distinct checklist row IDs`);
+  };
   if (run === null || typeof run !== 'object') fail('run must be an object');
   const agents = Object.entries(run.agents ?? {});
   if (agents.length === 0) fail('run agents must name at least one agent');
@@ -170,6 +174,7 @@ function checkRun(run, fail) {
       if (a.stage !== undefined && a.stage !== 'a' && a.stage !== 'b') fail('run agents local stage must be "a" or "b"');
       if (a.start !== undefined && !(Array.isArray(a.start) && a.start.length > 0 && a.start.every(text))) fail('run agents local start must be a list of words: the command that starts the model engine');
       if (a.pictures !== undefined && typeof a.pictures !== 'boolean') fail('run agents local pictures must be true or false');
+      checkPictureRows(a.requiresPicture, 'run agents local');
       // profiles: another engine and model for the same checklist, chosen with --model <name>.
       if (a.profiles !== undefined && (a.profiles === null || typeof a.profiles !== 'object' || Array.isArray(a.profiles))) fail('run agents local profiles must be an object of named profiles');
       for (const [pn, p] of Object.entries(a.profiles ?? {})) {
@@ -180,6 +185,7 @@ function checkRun(run, fail) {
         if (p.stage !== undefined && p.stage !== 'a' && p.stage !== 'b') fail(`${at} stage must be "a" or "b"`);
         if (p.start !== undefined && !(Array.isArray(p.start) && p.start.length > 0 && p.start.every(text))) fail(`${at} start must be a list of words: the command that starts the model engine`);
         if (p.pictures !== undefined && typeof p.pictures !== 'boolean') fail(`${at} pictures must be true or false`);
+        checkPictureRows(p.requiresPicture, at);
       }
     }
     if (a.permissionMode !== undefined && (name !== 'claude' || !CLAUDE_PERMISSION_MODES.includes(a.permissionMode))) {

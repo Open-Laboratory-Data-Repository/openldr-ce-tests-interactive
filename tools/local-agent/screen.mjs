@@ -45,7 +45,7 @@ function linesOf(words) {
 }
 const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-export function createScreen({ kit, tesseract = 'tesseract', cwd, env = {}, settleMs = 800 }) {
+export function createScreen({ kit, tesseract = 'tesseract', cwd, env = {}, settleMs = 800, pictures = true }) {
   const fullEnv = { ...process.env, ...env };
   const call = (args) => runProgram(kit, args, { cwd, env: fullEnv });
   const said = (r) => (r.out + r.err).trim();
@@ -60,11 +60,12 @@ export function createScreen({ kit, tesseract = 'tesseract', cwd, env = {}, sett
     try { decoded = decodePng(readFileSync(file)); } catch (e) { return fail(`The picture of the screen could not be read (${e.message}).`); }
     const head = `The screen is ${decoded.width} x ${decoded.height}. Places are in screen pixels from the top left, as (x, y).`;
     const read = await runProgram(tesseract, [file, 'stdout', '--psm', '11', 'tsv'], { cwd, env: fullEnv });
-    const picture = fitForModel(decoded);
+    const picture = pictures ? fitForModel(decoded) : undefined;
     if (read.missing || read.code !== 0) {
       last = { width: decoded.width, height: decoded.height, lines: null };
       const why = read.missing ? 'tesseract is not installed' : 'tesseract failed';
-      return { text: `${head}\nThe word list is missing: ${why}. Use the picture and screen_click_at.`, error: false, picture, file };
+      const hint = pictures ? 'Use the picture and screen_click_at.' : 'A text-only model cannot inspect the screen until words can be read.';
+      return { text: `${head}\nThe word list is missing: ${why}. ${hint}`, error: !pictures, picture, file };
     }
     const all = readWords(read.out);
     const lines = linesOf(all.slice(0, MAX_WORDS));
@@ -93,7 +94,9 @@ export function createScreen({ kit, tesseract = 'tesseract', cwd, env = {}, sett
     look,
     async clickText(text, { button } = {}) {
       if (!last) return fail('Call screen_look first.');
-      if (!last.lines) return fail('There is no word list. Use screen_click_at with a place from the picture.');
+      if (!last.lines) {
+        return fail(pictures ? 'There is no word list. Use screen_click_at with a place from the picture.' : 'There is no word list. Call screen_look to try reading it again.');
+      }
       const want = String(text ?? '').trim().split(/\s+/).map(plain).filter(Boolean);
       if (!want.length) return fail('screen_click_text needs "text": a word or words from the list.');
       const hits = [];
@@ -102,7 +105,10 @@ export function createScreen({ kit, tesseract = 'tesseract', cwd, env = {}, sett
           if (want.every((w, k) => plain(line[i + k].text) === w)) hits.push(middle(line.slice(i, i + want.length)));
         }
       }
-      if (!hits.length) return fail(`"${text}" is not among the words read from the screen. Call screen_look again, or use screen_click_at with a place from the picture.`);
+      if (!hits.length) {
+        const hint = pictures ? ', or use screen_click_at with a place from the picture' : '';
+        return fail(`"${text}" is not among the words read from the screen. Call screen_look again${hint}.`);
+      }
       if (hits.length > 1) return fail(`"${text}" is on the screen ${hits.length} times: ${hits.map((h) => `(${h.x}, ${h.y})`).join(', ')}. Use screen_click_at with the one you mean.`);
       return click(hits[0].x, hits[0].y, button, `"${text}" `);
     },

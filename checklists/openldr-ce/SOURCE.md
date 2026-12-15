@@ -29,8 +29,11 @@ changed from them:
 - Every path is a whole reference to this run: `{{RUN}}/results.md`, `{{LOG}}`, `{{RUN}}/evidence/`
   and `{{RUN}}/checklist.md`, in place of `~/cli-run/...` and `~/cu-runs/...`. The checkout is
   `{{CHECKOUT}}` and the model `{{MODEL}}`.
-- Each row starts with `{{ADMIT}} <row>`, which writes the START line. The other log lines (WAIT,
-  END, RUN-END) and every row rule are the kit's, word for word.
+- Each row starts with `{{ADMIT}} <row>`, which writes the START line. Claude and Codex can use
+  `{{FINISH}} <row> <score> <via> <note>` to save the row and append END. The manual scoring and
+  recovery rules still apply, including WAIT and RUN-END.
+- The browser guidance reuses a current action snapshot, groups independent form fields and
+  preserves the row-start snapshot and any required visual evidence.
 - Dropped: the first-message texts, the per-tester checklist column, and `cu-watch`, which are about
   the kit's own way of starting a run.
 
@@ -42,6 +45,8 @@ fixed model name and `{{RUN}}/brief.md` for the brief's path in the checkout.
 - `checkout.commit` is `25389b5dc`, the `v0.1.29` release, so the fixture check against `v0.1.29` holds.
 
 - `notes` are the kit's `section.mjs` texts, word for word, with `{{FIRST}}` for the first row to do.
+- `agents.local.requiresPicture` lists the rows whose appearance criteria require image evidence.
+  A local run without a picture tool marks those rows blocked for review.
 - `environment.lock` is every host resource the rows share with another run: the ports of "Before
   each run" plus 3443, `~/cu-test`, `~/cu-runs`, the virtual screen's display `:99`,
   `~/.config/autostart` (V7), the CLI sign-in folder `~/.config/openldr`, and the desktop app's and

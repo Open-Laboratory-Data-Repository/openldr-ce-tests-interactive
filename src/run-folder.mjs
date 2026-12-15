@@ -18,8 +18,9 @@ const pad = (n) => String(n).padStart(2, '0');
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'checklist';
 const shellWord = (s) => (/^[A-Za-z0-9_/.,:@%+=-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
 
-// The admission command the brief names: this node and this repo's ti, so the agent needs no PATH entry.
-export const admitCommand = () => `${shellWord(process.execPath)} ${shellWord(fileURLToPath(new URL('../bin/ti.mjs', import.meta.url)))} admit`;
+// Pin the ti commands in the brief so the agent needs no PATH entry.
+const tiCommand = (name) => `${shellWord(process.execPath)} ${shellWord(fileURLToPath(new URL('../bin/ti.mjs', import.meta.url)))} ${name}`;
+export const admitCommand = () => tiCommand('admit');
 
 // A pinned clone of the checkout at one commit. Returns the commit it holds.
 export function gitClone(repo, commit, target) {
@@ -107,7 +108,7 @@ export function createRunFolder({ folder, agent, model, runsRoot, operatorRoot, 
     if (clicks !== undefined) writeFileSync(join(operatorDir, 'clicks.json'), `${JSON.stringify(clicks, null, 2)}\n`, { mode: 0o600 });
     writeFileSync(join(dir, 'results.md'), buildResults(folder.checklist));
     mkdirSync(join(dir, 'evidence'));
-    const values = { RUN: dir, LOG: join(dir, 'progress.log'), MODEL: model, ADMIT: admit };
+    const values = { RUN: dir, LOG: join(dir, 'progress.log'), MODEL: model, ADMIT: admit, FINISH: tiCommand('finish') };
     if (run.checkout) {
       const target = join(dir, 'checkout');
       record.checkoutCommit = clone(expandHome(run.checkout.repo), run.checkout.commit, target);

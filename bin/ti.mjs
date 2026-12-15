@@ -10,6 +10,7 @@
 // ti unlock <key> | --stale
 // ti probe claude|codex [--model <id>] [--checklist checklists/openldr-ce]
 // ti admit <row>          (for the agent, inside a run)
+// ti finish <row> <score> <via> <note> (for Claude or Codex, inside a run)
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +25,8 @@ const USAGE = `usage:
   ti status
   ti unlock <key> | --stale
   ti probe claude|codex [--model <id>] [--checklist checklists/openldr-ce]
-  ti admit <row>`;
+  ti admit <row>
+  ti finish <row> <score> <via> <note>`;
 
 function fail(text) {
   console.error(text ?? USAGE);
@@ -99,6 +101,10 @@ if (command === 'serve') {
       const { words } = parse(rest);
       if (words.length !== 1) fail();
       code = await c.cmdAdmit({ row: words[0], deps });
+    } else if (command === 'finish') {
+      if (rest.length !== 4) fail();
+      const [row, score, via, note] = rest;
+      code = await c.cmdFinish({ row, score, via, note, deps });
     } else {
       fail();
     }

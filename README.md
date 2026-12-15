@@ -35,6 +35,7 @@ npm test
 | `ti unlock <key>` or `ti unlock --stale` | Frees locks by hand, after you type `yes`. |
 | `ti probe claude\|codex\|local [--model <id>] [--checklist <folder>]` | Checks that the agent starts with only the setup it is given. |
 | `ti admit <row>` | Used by the agent itself, from inside a run, before it starts a row. |
+| `ti finish <row> <score> <via> <note>` | Lets Claude or Codex save the current admitted row and add its END line. Quote multiword scores and notes. Use `''` for Via when a blocked row used no tools. |
 
 `ti` here means `node bin/ti.mjs`.
 

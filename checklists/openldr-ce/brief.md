@@ -75,21 +75,35 @@ does not count.
 
 ## 5. How you act
 
-- **CLI first.** For each step, look for a command with `search_commands`, read it with
-  `describe_command`, and run it with `run_command`. `openldr` typed in the shell counts as the CLI
-  too. If `search_commands` finds nothing but a guide gives an `openldr` command for the step, run
-  that command in the shell, and say in the note that the search missed it.
+- **CLI first.** When the step permits the CLI, look for a command with `search_commands`. Use the
+  full arguments and options from the search result when it includes them for the chosen command.
+  Otherwise call `describe_command` for that command. Run it with `run_command`. If search misses a
+  command that a guide gives for the step, run it with the install's own `openldr` in the shell and
+  mention the search miss in the note. That counts as the CLI too.
 - **The browser** only when no command does the step, or when the step is about a screen (how a page
   looks, a phone view, a sign-in page). Never call the API yourself, and never use any other browser.
 - **A row that names a page or a method is done that way.** If the step says "in Studio", "on the
   Users page", "with the installer" or "from the tray", use that, not a command.
 - **"Pass when"** may be met by CLI output, or by the browser when only a screen shows it. A row
   whose "Pass when" names something on screen needs the screen.
-- Run commands only as a guide or `describe_command` gives them, changing only the values the guide
-  says to fill in. No scripts or code of your own. Do not read OpenLDR's source code to find an
+- Run commands only as a guide or the full command metadata gives them, changing only the values
+  the instructions say to fill in. No scripts or code of your own. Do not read OpenLDR's source code to find an
   answer, and do not use its databases in a way no guide describes. Load data only from the files in
   `docs/testing/fixtures/README.md`. The guides are what a real person has: Studio's in-app guides
   (the book icon) and the website docs in `apps/web/src/docs/0.1.8/en/` in your checkout.
+- Reuse the current browser result when it shows the controls or outcome you need. Look again when
+  an observation is missing, stale or incomplete.
+
+## Browser observations for Claude and Codex
+
+- Reuse an action's returned snapshot when it is current and shows the controls or outcome you need.
+  Take a fresh snapshot when the result is missing, stale or incomplete. With `browser_fill_form`,
+  group independent fields from the same form and submit separately. Check the page between fields
+  when one changes the choices or controls for another.
+- Keep the row-start snapshot and take any required screenshots. Inspect the returned image for
+  appearance or layout checks. If the screenshot tool returns only a file path, open that file and
+  inspect the saved image. If you cannot inspect an image, report what you could not verify.
+  Verify the file upload on the page after giving it the file.
 
 ## 6. The virtual screen (section V only)
 
@@ -150,6 +164,13 @@ Rules for the screen:
 
 ## 8. Scoring
 
+- Claude and Codex should use `{{FINISH}} <row> <score> <via> <note>` after the row is admitted and
+  started. Quote the score and note when they contain spaces. For example,
+  `{{FINISH}} A2 PASS CLI 'The version matched the checklist.'` writes the score, Via, Note and
+  Last row done, then adds the END line. When it succeeds, do not write the score or END again.
+  Pass `''` for Via when a row is blocked and you used no tools. If the command says a score was
+  saved but END is missing, check the log and add the missing END by hand. The manual scoring and
+  recovery steps below still apply.
 - Score every row in `{{RUN}}/results.md`, in the `CLI run` cell, as the checklist's "Scores" table
   says: `PASS`, `FAIL: ...`, `BUG: ...`, `BLOCKED by <id> (<cause>)`.
 - Fill the `Via` cell with what you used: `MCP`, `CLI`, `browser`, `shell`, `vscreen`, or a mix
@@ -159,7 +180,7 @@ Rules for the screen:
   message and the evidence file. Write a `|` inside a cell as `\|`.
 - Keep secrets out of every cell, the log and every kept file: passwords (C1, C7, R6), client
   secrets and keys (R1, R11, C9). Describe them instead ("the temporary password was shown once").
-- After each row, update "Last row done" in the results file's "Where a run is" block. Fill the
+- When scoring manually, update "Last row done" after each row. Fill the
   model, start time, releases, install settings and preflight lines there at the start of section A.
 - Do not change a cell of a row you are not scoring. Do not change the table's layout. Do not change
   the checklist's rows, the fixtures or the kit. If something in them is wrong, write it in your

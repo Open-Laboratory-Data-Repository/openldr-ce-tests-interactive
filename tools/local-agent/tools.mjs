@@ -53,7 +53,7 @@ function otherInstallPassword(ctx, typed, origin) {
 }
 
 // What openldr mcp says when the sign-in it started with has ended.
-const ENDED = /no longer takes it/;
+const ENDED = /This AI connection still holds the sign-in from when it started, and OpenLDR no longer takes it\./;
 const openldrServers = (servers) => Object.keys(servers).filter((n) => n.startsWith('openldr-'));
 
 // stage 'b' adds what stage 'a' lacks: a picture of the page, and the second browser.
@@ -68,8 +68,8 @@ export function toolDefs({ servers = {}, stage = 'a', screen = false, pictures =
     const which = installs.length > 1 ? { install: { type: 'string', enum: installs, description: 'Which install to use.' } } : {};
     const need = installs.length > 1 ? ['install'] : [];
     defs.push(
-      fn('openldr_search', "Find commands of an install's own command line. Every word must appear in the command's path or description.", { query: str('Words to look for.'), ...which }, ['query', ...need]),
-      fn('openldr_describe', 'Show one command in full: its arguments and options.', { path: str('The command path, as openldr_search gave it.'), ...which }, ['path', ...need]),
+      fn('openldr_search', "Find commands of an install's own command line using words from the task. Results may give full arguments and options for the first match.", { query: str('Words to look for.'), ...which }, ['query', ...need]),
+      fn('openldr_describe', 'Show the full arguments and options of the selected command when search lists only a summary for it.', { path: str('The command path, as openldr_search gave it.'), ...which }, ['path', ...need]),
       fn('openldr_run', 'Run one command of an install, as the signed-in account. Returns its exit code and output.', {
         path: str('The command path.'),
         args: { type: 'array', items: { type: 'string' }, description: 'The words after the path.' },
@@ -103,7 +103,7 @@ export function toolDefs({ servers = {}, stage = 'a', screen = false, pictures =
     defs.push(
       fn('screen_start', 'Start the screen that a desktop app runs on. Do this once, before the app.'),
       fn('screen_run', 'Start one program on that screen.', { command: str('The program and its words, as a guide gives them.') }, ['command']),
-      fn('screen_look', 'Show the screen as it is now: a picture, and the words on it with the place of each.'),
+      fn('screen_look', pictures ? 'Show a picture of the current screen and the words read from it with their positions.' : 'Show the words read from the current screen with their positions.'),
       fn('screen_click_text', 'Click a word or words from the list screen_look gave. Returns the screen after it.', { text: str('The words, as the list shows them.'), button }, ['text']),
       fn('screen_click_at', 'Click a place on the screen, for what has no words, such as an icon. Returns the screen after it.', { x: { type: 'integer', description: 'Pixels from the left.' }, y: { type: 'integer', description: 'Pixels from the top.' }, button }, ['x', 'y']),
       fn('screen_type', 'Type text where the cursor is on that screen. Click into the field first.', { text: str('The text to type.') }, ['text']),
@@ -119,6 +119,17 @@ export function toolDefs({ servers = {}, stage = 'a', screen = false, pictures =
         ? { type: 'string', enum: ['PASS', 'FAIL', 'BUG'], description: 'PASS: every part of "Pass when" holds. FAIL: you could not do the step. BUG: the product did something wrong.' }
         : { type: 'string', enum: ['PASS', 'FAIL', 'BUG', 'NEEDS-STAGE-B'], description: 'PASS: every part of "Pass when" holds. FAIL: you could not do the step. BUG: the product did something wrong. NEEDS-STAGE-B: the step needs a picture of the screen, a file upload, a second browser or a desktop app window.' },
       note: str('One or two lines: what you saw that decides the score.'),
+      evidence: {
+        type: 'array', description: 'For PASS, cite the tool observations that show each part of "Pass when".',
+        items: {
+          type: 'object',
+          properties: {
+            ref: str('The evidence reference, such as E1, from a tool result.'),
+            observation: str('Quote the observation verbatim for a text reference. For a picture reference, describe what you saw in the image.'),
+          },
+          required: ['ref', 'observation'],
+        },
+      },
     }, ['score', 'note']),
   );
   return defs;
@@ -235,6 +246,48 @@ function keepTemporaryPassword(ctx, text) {
   if (m) ctx.journal?.add(`row ${ctx.rowId} made the account "${m[1]}" with the temporary password "${m[2]}". Sign in as ${m[1]} with that; the account must set a new one at first sign-in.`, { keep: true });
 }
 
+function parseJson(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+const runData = (data) => Number.isInteger(data?.exitCode) && typeof data.stdout === 'string' && typeof data.stderr === 'string';
+
+function commandResult(reply) {
+  const structured = reply.structuredContent;
+  if (typeof structured?.refused === 'string') return { text: structured.refused || reply.text, error: true, refused: true };
+  const data = runData(structured) ? structured : parseJson(reply.text);
+  if (!runData(data)) return reply;
+  const { stdout, stderr, exitCode, truncated } = data;
+  const text = [`[exit code ${exitCode}]`];
+  if (truncated) text.push('[OpenLDR truncated the command output.]');
+  if (stdout) text.push(`stdout:\n${stdout.trimEnd()}`);
+  if (stderr) text.push(`stderr:\n${stderr.trimEnd()}`);
+  // Structured replies carry the same result in a text block for older clients.
+  for (const part of reply.textParts ?? []) {
+    if (!runData(parseJson(part))) text.push(part);
+  }
+  return { text: text.join('\n'), stdout, stderr, exitCode, error: Boolean(reply.error) || exitCode !== 0 };
+}
+
+const hasCommandDetails = (command) => typeof command?.path === 'string'
+  && Array.isArray(command.arguments) && Array.isArray(command.options);
+
+function searchText(reply) {
+  const { matches, bestMatch } = reply.structuredContent ?? {};
+  if (reply.error || !Array.isArray(matches)) return reply.text;
+  const complete = hasCommandDetails(bestMatch);
+  const text = [matches.length ? `Matching commands:\n${JSON.stringify(matches)}` : 'No matching commands.'];
+  if (complete) text.push(`Full details for ${bestMatch.path}:\n${JSON.stringify(bestMatch)}`);
+  for (const [i, part] of (reply.textParts ?? (reply.text || '').split('\n')).entries()) {
+    if (!part) continue;
+    const parsed = parseJson(part);
+    if (i === 0 && Array.isArray(parsed)) continue;
+    if (complete && hasCommandDetails(parsed) && parsed.path === bestMatch.path) continue;
+    text.push(part);
+  }
+  return text.join('\n\n');
+}
+
 async function openldr(name, args, ctx) {
   const tool = { openldr_search: 'search_commands', openldr_describe: 'describe_command', openldr_run: 'run_command' }[name];
   const installs = openldrServers(ctx.servers);
@@ -242,27 +295,37 @@ async function openldr(name, args, ctx) {
   const { install, ...toolArgs } = args;
   const server = install ?? (installs.length === 1 ? installs[0] : null);
   if (!server || !ctx.servers[server]) return fault(`Say which install to use with "install": ${installs.join(' or ')}.`, { tool });
-  let r = await ctx.servers[server].call(tool, toolArgs);
+  const call = () => ctx.servers[server].call(tool, toolArgs);
+  const base = { via: 'MCP', server, tool, toolArgs };
+  let r = await call();
+  if (name !== 'openldr_run') {
+    const text = name === 'openldr_search' ? searchText(r) : r.text;
+    return result({ ...base, text: capped(text, ctx.cap ?? 30000), full: text, error: r.error });
+  }
+  r = commandResult(r);
+  const stale = (reply) => reply.error && ENDED.test(reply.stderr ?? reply.text);
   let said = '';
   // openldr mcp keeps the sign-in it started with. When that has ended (row C1: B1 changed the
   // password), it says to restart the AI app, which a small model cannot do. The refused call ran
   // nothing, so the tester starts the server again and sends it once more.
   // The server sends it as an ordinary result with exit code 1 inside, not as an error (row D10).
-  if (ENDED.test(r.text) && ctx.servers[server].restart) {
+  if (stale(r) && ctx.servers[server].restart) {
     try {
       await ctx.servers[server].restart();
-      r = await ctx.servers[server].call(tool, toolArgs);
+      r = commandResult(await call());
+      if (!stale(r)) said = 'The tester reconnected the OpenLDR tools to use the new sign-in.\n';
     } catch (e) {
       r = { text: `the tool's server did not start again: ${e.message}`, error: true };
     }
-    if (ENDED.test(r.text)) {
+    if (stale(r)) {
       const cli = ctx.openldrPaths?.[server] ?? 'openldr';
-      r = { text: `The OpenLDR sign-in on this computer has ended, for example because a password changed. Sign in again in the shell: printf '%s\\n' 'THE-PASSWORD' | ${cli} login --username THE-ACCOUNT --password-stdin . Then call openldr_run again.`, error: true };
-    } else said = 'The tester reconnected the OpenLDR tools to use the new sign-in.\n';
+      r = { ...r, text: `The OpenLDR sign-in on this computer has ended, for example because a password changed. Sign in again in the shell: printf '%s\\n' 'THE-PASSWORD' | ${cli} login --username THE-ACCOUNT --password-stdin . Then call openldr_run again.` };
+    }
   }
-  if (!r.error) keepTemporaryPassword(ctx, r.text);
+  if (!r.error) keepTemporaryPassword(ctx, r.stdout ?? r.text);
   const text = said + r.text;
-  return result({ text: capped(text, ctx.cap ?? 30000), full: text, error: r.error, via: 'MCP', server, tool, toolArgs });
+  const { error, refused = false, exitCode } = r;
+  return result({ ...base, text: capped(text, ctx.cap ?? 30000), full: text, error, refused, ...(exitCode !== undefined ? { exitCode } : {}) });
 }
 
 const ACTIONS = {
@@ -383,14 +446,21 @@ export function trimPage(text) {
 }
 
 // The page after an action, as the model sees it (trimmed) and as the evidence keeps it (whole).
-const pageLines = (text) => (text ?? '').split('\n').map((l) => l.replace(/ \[(ref|active|cursor)[^\]]*\]/g, '').trim()).filter((l) => l.startsWith('- ') && !/^- Page (URL|Title|Snapshot)/.test(l));
+const pageLines = (text) => text.split('\n')
+  .filter((line) => /^\s*- /.test(line))
+  .map((line) => line.trimEnd().replace(/ \[(?:ref=[^\]]*|active|cursor=[^\]]*)\]/g, ''));
 
 function whatIsNew(before, after, fallback) {
   if (before == null) return fallback;
-  const old = new Set(pageLines(before));
-  const fresh = [...new Set(pageLines(after))].filter((l) => !old.has(l));
-  if (!fresh.length) return pageLines(after).length === old.size ? ' Nothing on the page changed.\n\n' : fallback;
-  const shown = fresh.slice(0, 6).map((l) => `  ${l.slice(0, 160)}`).join('\n');
+  const previous = pageLines(trimPage(before));
+  const current = pageLines(after);
+  if (previous.length === current.length && current.every((line, i) => previous[i] === line)) {
+    return ' Nothing on the page changed.\n\n';
+  }
+  const old = new Set(previous);
+  const fresh = [...new Set(current)].filter((line) => !old.has(line));
+  if (!fresh.length) return ' Do not repeat it; go on from the page below.\nThe page changed: items were removed or reordered.\n\n';
+  const shown = fresh.slice(0, 6).map((line) => `  ${line.trimStart().slice(0, 160)}`).join('\n');
   return ` Do not repeat it; go on from the page below.\nNew on the page (${fresh.length} line${fresh.length === 1 ? '' : 's'}):\n${shown}\n\n`;
 }
 
@@ -421,10 +491,11 @@ async function pageResult(picked, ctx, { said = '', error = false, first = false
     page = await picked.server.call('browser_snapshot', {});
   }
   const before = picked.state.lastPage;
-  picked.state.lastPage = page.text;
+  const view = trimPage(page.text);
+  if (!page.error) picked.state.lastPage = page.text;
   // A small model does not compare two pages by itself: it clicked "Français", got a French page and
   // clicked again. So an action's result says what is new, or that nothing is.
-  if (done && !error) said = said.replace(/ Do not repeat it; go on from the page below\.\n\n$/, (m) => whatIsNew(before, page.text, m));
+  if (done && !error && !page.error) said = said.replace(/ Do not repeat it; go on from the page below\.\n\n$/, (m) => whatIsNew(before, view, m));
   // A new section starts with an empty browser, and the model then looks at it again and again.
   if (/^- Page URL: about:blank\s*$/m.test(page.text)) said += 'No page is open in this browser yet. Open the site with open_page before anything else.\n\n';
   // A gateway that drops the port sends the browser to another program's site (rows D9, E9, I1), and
@@ -433,7 +504,7 @@ async function pageResult(picked, ctx, { said = '', error = false, first = false
   if (tool === 'browser_navigate' && toolArgs?.url && landed && otherSite(toolArgs.url, landed)) {
     said += `You opened ${toolArgs.url} but the browser ended on ${landed}, a different host or port. That is probably not the site you meant. Open the address with the port the checklist gives for https.\n\n`;
   }
-  const text = capped(said + trimPage(page.text), ctx.cap ?? 30000);
+  const text = capped(said + view, ctx.cap ?? 30000);
   if (first) picked.state.startPage = text;
   return result({ text, full: said + page.text, error: error || page.error, via: 'browser', server: picked.serverName, tool, toolArgs });
 }
@@ -608,16 +679,51 @@ function guideFiles(guides) {
   return out;
 }
 
-// The paragraphs that hold the word, each under the heading it sits below.
+// Keep fenced examples together and recognize headings even without surrounding blank lines.
+function guideBlocks(text) {
+  const blocks = [];
+  const pending = [];
+  const flush = () => {
+    if (pending.length) blocks.push({ text: pending.splice(0).join('\n').trim() });
+  };
+  let fence = '';
+  for (const line of text.split(/\r?\n/)) {
+    const edge = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      pending.push(line);
+      if (edge && edge[1].startsWith(fence) && !edge[2].trim()) {
+        fence = '';
+        flush();
+      }
+    } else if (edge) {
+      flush();
+      fence = edge[1];
+      pending.push(line);
+    } else if (/^ {0,3}#{1,6}\s/.test(line)) {
+      flush();
+      blocks.push({ text: line.trim(), heading: true });
+    } else if (!line.trim()) {
+      flush();
+    } else {
+      pending.push(line);
+    }
+  }
+  flush();
+  return blocks;
+}
+
+// The paragraphs and examples that hold the word, each under the heading it sits below.
 function partsWith(text, word) {
   const want = word.toLowerCase();
   const out = [];
   let heading = '';
   let shown = null;
-  for (const para of text.split(/\n\s*\n/)) {
-    const p = para.trim();
-    if (!p) continue;
-    if (/^#{1,6}\s/.test(p)) { heading = p; if (p.toLowerCase().includes(want)) { out.push(p); shown = heading; } continue; }
+  for (const { text: p, heading: isHeading } of guideBlocks(text)) {
+    if (isHeading) {
+      heading = p;
+      if (p.toLowerCase().includes(want)) { out.push(p); shown = heading; }
+      continue;
+    }
     if (!p.toLowerCase().includes(want)) continue;
     if (heading && shown !== heading) { out.push(heading); shown = heading; }
     out.push(p);

@@ -2,18 +2,26 @@
 // admits/<attempt>.jsonl is the record of every answer, and the authority on what was admitted: a yes is
 // written there first, with where the progress log ended, and its START is written after. A retry finds
 // a START lost between the two and writes it once. run.json is the runner's alone and is only read here.
-import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, appendFileSync, mkdirSync, writeFileSync, renameSync, rmSync, openSync, closeSync, fstatSync, constants } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { parseChecklist } from './checklist.mjs';
-import { readScores, scoreKind, rootStop, stoppedAt, problems } from './results.mjs';
+import { blockedBy, readScores, scoreKind, rootStop, stoppedAt, problems, setRowScore, setWhere } from './results.mjs';
 import { parseProgress } from './progress.mjs';
 import { localStamp } from './preflight.mjs';
 import { withMutex } from './locks.mjs';
 import { readControl, TERMINAL } from './control.mjs';
+import { readRegular, withDir } from './run-view.mjs';
 
 const ROW_ID = /^[A-Z][0-9]+$/;
 const ATTEMPT = /^[A-Z]-[0-9]+$/;
 const SCORED = ['pass', 'fail', 'bug', 'blocked', 'given'];
+const FRONTIER = ['claude', 'codex'];
+const VIA = ['MCP', 'CLI', 'browser', 'shell', 'vscreen'];
+const FINISH_SCORE = /^(?:PASS|(?:FAIL|BUG): \S.*|BLOCKED by [A-Z][0-9]+ \(\S.*\))$/;
+const BLOCKER = /^BLOCKED by ([A-Z][0-9]+) \(/i;
+const CONTROL_TEXT = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+const no = (reason) => ({ ok: false, reason });
 
 function readOrEmpty(path) {
   try { return readFileSync(path, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; }
@@ -23,6 +31,17 @@ function readRecords(text) {
   return text.split('\n').flatMap((l) => {
     try { const r = JSON.parse(l); return r && typeof r.row === 'string' ? [r] : []; } catch { return []; }
   });
+}
+
+function activeSection(run, attempt, checklist) {
+  const open = run?.open;
+  if (!open) return no('no attempt is open');
+  if (open.attempt !== attempt) return no(`attempt ${attempt} is not the open one`);
+  if (run.state !== 'running') return no(`run is ${run.state}`);
+  const section = checklist.sections.find((s) => s.letter === open.section);
+  if (!section || attempt[0] !== open.section || !Array.isArray(open.rows) || open.rows.length === 0
+    || open.rows.some((id) => !section.ids.includes(id))) return no('the open attempt does not match the checklist');
+  return { ok: true, open, section };
 }
 
 // The reason the row may not start now, or null. Files that cannot be read refuse it.
@@ -40,13 +59,8 @@ function refusal({ runDir, attempt, row, kitBusy, records, logText }) {
   } catch (e) {
     return `the run's files cannot be read (${e.code ?? e.message})`;
   }
-  const open = run?.open ?? null;
-  if (!open) return 'no attempt is open';
-  if (open.attempt !== attempt) return `attempt ${attempt} is not the open one`;
-  if (run.state !== 'running') return `run is ${run.state}`;
-  const section = checklist.sections.find((s) => s.letter === open.section);
-  if (!section || attempt[0] !== open.section || !Array.isArray(open.rows) || open.rows.length === 0
-    || open.rows.some((id) => !section.ids.includes(id))) return 'the open attempt does not match the checklist';
+  const { ok, reason, open, section } = activeSection(run, attempt, checklist);
+  if (!ok) return reason;
   const broken = problems(md, checklist.ids).filter((p) => open.rows.includes(p.split(':')[0]));
   if (broken.length) return `the results are broken: ${broken.join('; ')}`;
   const root = rootStop(md, checklist.roots);
@@ -133,4 +147,117 @@ export function admit({ runDir, attempt, row, kitBusy, now = new Date() }) {
     if (!started) appendFileSync(logPath, `${localStamp(now)} START ${row}\n`);
     return { ok: true };
   }, { name: `${attempt}.lock` });
+}
+
+function finishAdmitted({ run, admits, attempt, row, score, via, note, now }) {
+  const read = (name) => readRegular(join(run, name));
+  const record = JSON.parse(read('run.json'));
+  const checklist = parseChecklist(read('checklist.md'));
+  const active = activeSection(record, attempt, checklist);
+  if (!active.ok) return active;
+  if (!FRONTIER.includes(record.agent)) return no('ti finish is available for Claude or Codex runs');
+  const { open } = active;
+  if (!open.rows.includes(row)) return no(`${row} is outside the open attempt's section or rows`);
+
+  const md = read('results.md');
+  if (stoppedAt(md).trim()) return no('Stopped at is filled');
+  const root = rootStop(md, checklist.roots);
+  const control = readControl(run);
+  const stopping = record.control?.kind === 'stop' || control.requests.some((r) =>
+    r.attempt === attempt && r.kind === 'stop' && !TERMINAL.includes(control.applied.get(r.id)?.outcome));
+  if (stopping) return no('the operator asked to stop this run');
+  const skipped = new Set(control.marks.filter((m) => m.kind === 'skip').map((m) => m.row));
+  if (skipped.has(row)) return no(`the operator skipped ${row}`);
+  const broken = problems(md, checklist.ids).filter((p) => open.rows.includes(p.split(':')[0]));
+  if (broken.length) return no(`the results need repair: ${broken.join('; ')}`);
+  const scores = readScores(md);
+  if (scoreKind(scores.get(row)?.score ?? '') !== 'empty') return no(`${row} is already scored. If its END is missing, add it by hand.`);
+  if (root) return no(`root row ${root} scored FAIL or BUG`);
+  const next = open.rows.find((id) => !skipped.has(id) && scoreKind(scores.get(id)?.score ?? '') === 'empty');
+  if (row !== next) return no(`${row} is not the next row: ${next ?? 'none'} is`);
+  const dependency = blockedBy(checklist.rows.get(row), scores);
+  const proposedBlocker = BLOCKER.exec(score)?.[1];
+  const actualBlocker = BLOCKER.exec(dependency ?? '')?.[1]?.toUpperCase();
+  if (!dependency && proposedBlocker) return no(`${row} has no failed prerequisite to score as BLOCKED`);
+  if (dependency && !checklist.rows.has(actualBlocker)) {
+    return no(`${row}'s prerequisite score does not name a checklist row. Check the dependency chain before scoring by hand`);
+  }
+  if (dependency && proposedBlocker !== actualBlocker) return no(`${row} must be scored BLOCKED by ${actualBlocker}`);
+
+  let records;
+  try {
+    records = readRecords(readRegular(join(admits, `${attempt}.jsonl`)));
+  } catch (e) {
+    if (e.code === 'ENOENT') return no(`admit ${row} before finishing it`);
+    throw e;
+  }
+  const yes = records.find((r) => r.row === row && r.ok === true);
+  if (!yes) return no(`admit ${row} before finishing it`);
+  let fd;
+  try {
+    fd = openSync(join(run, 'progress.log'), constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    if (e.code === 'ENOENT') return no(`${row} has no START in this attempt`);
+    throw e;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) return no('progress.log must be a regular file within the run');
+    const bytes = readFileSync(fd);
+    const end = bytes.lastIndexOf(0x0a) + 1;
+    const progress = parseProgress(bytes.subarray(0, end).toString('utf8'));
+    const sinceAdmit = Number.isInteger(yes.logAt) && yes.logAt >= 0 && yes.logAt < end
+      ? parseProgress(bytes.subarray(yes.logAt, end).toString('utf8')).rows.get(row)
+      : null;
+    if (sinceAdmit?.endedAt) return no(`${row} already ended`);
+    if (!sinceAdmit?.startedAt) return no(`${row} has no START in this attempt`);
+    if (progress.open?.id !== row) return no(`${row} is not the row currently open in the progress log`);
+    const before = records.filter((r) => r.ok === true && r.row !== row).at(-1);
+    if (before && !progress.rows.get(before.row)?.endedAt) return no(`${before.row} has no END yet`);
+
+    const mdPath = join(run, 'results.md');
+    const tmp = join(run, `.results-finish-${randomUUID()}.tmp`);
+    const updated = setWhere(setRowScore(md, row, { score, via, note }), 'Last row done', row);
+    try {
+      writeFileSync(tmp, updated, { flag: 'wx' });
+      renameSync(tmp, mdPath);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    try {
+      appendFileSync(fd, `${end < bytes.length ? '\n' : ''}${localStamp(now)} END ${row} ${scoreKind(score).toUpperCase()}\n`);
+    } catch (e) {
+      return no(`${row}'s score was saved but its END could not be written (${e.code ?? 'write failed'}). Check the log and add the missing END by hand.`);
+    }
+    return { ok: true };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// The same attempt mutex used by admit guards both the results rename and END append.
+export function finish({ runDir, attempt, row, score, via, note, now = new Date() }) {
+  if (typeof row !== 'string' || !ROW_ID.test(row)) return no('finish needs a valid row ID');
+  if (typeof attempt !== 'string' || !ATTEMPT.test(attempt)) return no('finish needs a valid attempt');
+  if (typeof score !== 'string' || CONTROL_TEXT.test(score) || !FINISH_SCORE.test(score.trim())) {
+    return no('score must be PASS, FAIL: <reason>, BUG: <reason>, or BLOCKED by <row> (<cause>)');
+  }
+  const methods = typeof via === 'string' ? via.split('+') : [];
+  const blankVia = via === '' && scoreKind(score) === 'blocked';
+  if (!blankVia && (!methods.length || methods.some((m) => !VIA.includes(m)) || new Set(methods).size !== methods.length)) {
+    return no('Via must use MCP, CLI, browser, shell or vscreen, joined with + when needed');
+  }
+  if (typeof note !== 'string' || !note.trim() || CONTROL_TEXT.test(note)) return no('finish needs a nonempty, single-line note');
+  return withDir(runDir, (run) => {
+    let opened = false;
+    try {
+      return withDir(join(run, 'admits'), (admits) => {
+        opened = true;
+        return withMutex(admits, () => finishAdmitted({ run, admits, attempt, row, score: score.trim(), via, note: note.trim(), now }), { name: `${attempt}.lock` });
+      });
+    } catch (e) {
+      if (!opened && e.code === 'ENOENT') return no(`admit ${row} before finishing it`);
+      throw e;
+    }
+  });
 }

@@ -51,9 +51,11 @@ test('a tool runs and its result goes back to the model', async (t) => {
   assert.match(out.steps[0].text, /hello/);
 });
 
-test('older tool results are cut, the newest is whole', async (t) => {
+test('older tool results are cut when the row runs low on room, the newest is whole', async (t) => {
   const long = 'printf "%0600d" 7';
-  const { m } = await row(t, [sh(long), sh(`${long}; echo second`), fin('PASS')]);
+  const { m } = await row(t, [sh(long), sh(`${long}; echo second`), fin('PASS')], {
+    limits: { minutes: 60, steps: 80, chars: 1380 },
+  });
   const texts = toolTexts(m.requests[2]);
   assert.ok(texts[0].length < 400, String(texts[0].length));
   assert.match(texts[0], /older result removed to save room/);
@@ -159,7 +161,10 @@ test('the first PASS gets the proof question, the second finish stands', async (
 
 test('a PASS whose proof comes back as text, with no second finish, still stands', async (t) => {
   // Row F13 on 2026-12-13: Gemma gave its proof in words, then said the row was done, 74 times.
-  const { out } = await row(t, [fin('PASS', 'it printed Indexed 60 orders'), { text: 'It printed Indexed 60 orders, as the guide says.' }, { text: 'I have already called finish.' }, { text: 'Done.' }], { help: { ...allOff, proof: true } });
+  const { out } = await row(t, [{ call: { name: 'look', args: {} } }, fin('PASS', 'it printed The thing ran'), { text: 'The page showed The thing ran.' }, { text: 'I have already called finish.' }], {
+    help: { ...allOff, proof: true },
+    tool: async () => ({ text: 'The thing ran', full: 'The thing ran', via: 'browser' }),
+  });
   assert.equal(out.score, 'PASS');
   assert.ok(out.counts.steps <= 3, `took ${out.counts.steps} steps`);
 });

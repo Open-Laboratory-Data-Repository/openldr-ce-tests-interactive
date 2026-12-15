@@ -179,6 +179,20 @@ export function rootStop(md, rootIds) {
   return rootIds.find((id) => ['fail', 'bug'].includes(scoreKind(scores.get(id)?.score ?? ''))) ?? null;
 }
 
+// A blocked row carries the first unsuccessful prerequisite's original cause.
+export function blockedBy(row, scores) {
+  for (const need of row.needs) {
+    const score = scores.get(need)?.score ?? '';
+    const kind = scoreKind(score);
+    if (!['fail', 'bug', 'blocked'].includes(kind)) continue;
+    const clean = score.replace(/[`*]/g, '').trim();
+    if (kind === 'blocked' && /^BLOCKED by \S+ \(.*\)$/i.test(clean)) return clean;
+    const why = clean.replace(/^(FAIL|BUG|BLOCKED)\b:?\s*/i, '') || kind.toUpperCase();
+    return `BLOCKED by ${need} (${why})`;
+  }
+  return null;
+}
+
 // Read from the "Where a run is" block only, so a row note cannot fake it.
 export function stoppedAt(md) {
   return whereRunIs(md)[STOPPED] ?? '';

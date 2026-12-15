@@ -75,7 +75,11 @@ export async function startMcp({ command, args = [], env = {} }) {
     const parts = content.filter((p) => p.type === 'text').map((p) => p.text);
     // Pictures (a screenshot) come back beside the text, as the server sent them: base64 and a type.
     const images = content.filter((p) => p.type === 'image' && typeof p.data === 'string').map((p) => ({ mimeType: p.mimeType ?? '', data: p.data }));
-    return { text: parts.join('\n'), error: Boolean(msg.result?.isError), images };
+    const { structuredContent } = msg.result ?? {};
+    return {
+      text: parts.join('\n'), error: Boolean(msg.result?.isError), images,
+      ...(structuredContent !== undefined ? { structuredContent, textParts: parts } : {}),
+    };
   }
 
   return {

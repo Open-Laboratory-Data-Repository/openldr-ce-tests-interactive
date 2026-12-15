@@ -149,7 +149,7 @@ function filledPrompt(letter) {
   const rows = stripped.split('\n').filter((l) => section.ids.some((id) => l.startsWith(`| ${id} |`))).join('\n');
   const values = {
     RUN: run, LOG: `${run}/progress.log`, CHECKOUT: `${run}/checkout`, MODEL: 'claude-sonnet-5-5',
-    ADMIT: 'ti admit', RESULTS: `${run}/results.md`, CHECKLIST: `${run}/checklist.md`,
+    ADMIT: 'ti admit', FINISH: 'ti finish', RESULTS: `${run}/results.md`, CHECKLIST: `${run}/checklist.md`,
     SECTION: `${section.letter}. ${section.title}`, ROWS_TO_DO: section.ids.join(', '), SECTION_NOTE: '', ROWS: rows,
   };
   return { f, text: fill(f.promptTemplate, values) + '\n' + fill(f.brief, values), run, section };

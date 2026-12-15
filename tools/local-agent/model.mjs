@@ -9,6 +9,14 @@ export class ModelDown extends Error {
 }
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const TIMINGS = ['cache_n', 'prompt_n', 'prompt_ms', 'prompt_per_token_ms', 'prompt_per_second',
+  'predicted_n', 'predicted_ms', 'predicted_per_token_ms', 'predicted_per_second', 'draft_n', 'draft_n_accepted'];
+
+function modelTimings(data) {
+  const values = { ...data.timings, cache_n: data.timings?.cache_n ?? data.usage?.prompt_tokens_details?.cached_tokens };
+  const present = TIMINGS.filter((name) => Number.isFinite(values[name]) && values[name] >= 0);
+  return present.length ? Object.fromEntries(present.map((name) => [name, values[name]])) : undefined;
+}
 
 function parseCall(raw) {
   if (!raw?.function?.name) return { call: null, badArgs: false };
@@ -72,6 +80,7 @@ export async function ask({ url, key, model, messages, tools, thinkTokens = 0, t
         text: typeof msg.content === 'string' ? msg.content : '',
         promptTokens: data.usage?.prompt_tokens ?? 0,
         outTokens: data.usage?.completion_tokens ?? 0,
+        timings: modelTimings(data),
         ms: Date.now() - began,
       };
     } catch (e) {
